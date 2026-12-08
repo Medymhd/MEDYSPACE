@@ -231,7 +231,7 @@ export default function Home() {
           </h1>
           <p className="hero-sub">
             {firstRun
-              ? "Capture your first conversation and Velari turns it into grounded answers, scored delivery and a personal question bank."
+              ? "Capture your first conversation and MEDYSPACE turns it into grounded answers, scored delivery and a personal question bank."
               : "Pick up a live session, drill the weak spots, or review what the last conversation taught you."}
           </p>
           <div className="hero-actions">

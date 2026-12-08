@@ -147,7 +147,7 @@ export default function Work() {
   return (
     <div className="col">
       <PageHeader
-        kicker="Velari Work"
+        kicker="MEDYSPACE Work"
         title="Tasks & automation"
         description="Author work, gate it with policy, run bounded browser automation with approval or auto-approve."
       />

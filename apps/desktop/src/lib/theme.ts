@@ -20,7 +20,7 @@ export interface ThemeDef {
 import { STORAGE_PREFIX } from "brand";
 
 export const THEMES: ThemeDef[] = [
-  { id: "ocean", name: "Ocean", hint: "Azure → cyan on deep blue — the Velari default", swatch: ["#4d8dff", "#22d3ee"], surface: "#0e141f" },
+  { id: "ocean", name: "Ocean", hint: "Azure → cyan on deep blue — the MEDYSPACE default", swatch: ["#4d8dff", "#22d3ee"], surface: "#0e141f" },
   { id: "violet", name: "Violet", hint: "The original periwinkle → violet signature", swatch: ["#6c7bff", "#a06bff"], surface: "#101218" },
   { id: "midnight", name: "Midnight", hint: "Enterprise navy with a steel accent", swatch: ["#5e8bd9", "#8fb8f0"], surface: "#0d1220" },
 ];

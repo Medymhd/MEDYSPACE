@@ -1,4 +1,4 @@
-// Velari platform schema — mirrors VELARI ARCHITECTURE.md §4.
+// MEDYSPACE platform schema — mirrors MEDYSPACE ARCHITECTURE.md §4.
 // UUID PKs, UTC timestamps, tenant (workspace_id) scoping on owned records.
 
 generator client {
