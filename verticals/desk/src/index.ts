@@ -1,14 +1,9 @@
-import type { VerticalRegistration } from "@app/agent-sdk";
-import { deskManifest } from "./manifest.js";
-
 export * from "./manifest.js";
 export * from "./agents.js";
+export * from "./backend.js";
 
 /**
- * Registered with the platform at boot. Routes and tools are added as the
- * Desk workflow lands; the manifest and agent registry are the first
- * stable surface.
+ * The mounted vertical. `backend.ts` exports the full registration (manifest +
+ * routes), so the platform discovers the real handlers at boot.
  */
-export const vertical: VerticalRegistration = {
-  manifest: deskManifest,
-};
+export { vertical } from "./backend.js";

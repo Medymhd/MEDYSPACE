@@ -1,5 +1,19 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { APP_NAME } from "brand";
+import {
+  apiEnabled,
+  clearSession,
+  getToken,
+  listDrafts,
+  listLeads,
+  listThreads,
+  sendDraft,
+  signIn,
+  updateDraft,
+  type Draft,
+  type Lead,
+  type Thread,
+} from "./api";
 
 type Screen = "pipeline" | "inbox" | "campaigns" | "approvals" | "settings";
 
@@ -11,20 +25,39 @@ const NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "settings", label: "Settings", hint: "Persona and channels" },
 ];
 
-const LEADS = [
-  { name: "Leo's Salon, Barber & Spa", category: "Salon", area: "Westlands", source: "Instagram", stage: "New", tone: "info" as const },
-  { name: "Beauty With Jackie Kenya", category: "Salon & spa", area: "Westlands", source: "Instagram", stage: "Replied", tone: "good" as const },
-  { name: "Keren Hammam & Spa", category: "Spa", area: "Kilimani", source: "Directory", stage: "New", tone: "info" as const },
-  { name: "Prini Kids Spa & Barber", category: "Kids salon", area: "Lavington", source: "Directory", stage: "New", tone: "info" as const },
-  { name: "Aurora Spa", category: "Spa", area: "Riverside", source: "Directory", stage: "Call booked", tone: "good" as const },
-  { name: "Ace Dental Care", category: "Dental", area: "Chiromo", source: "Directory", stage: "New", tone: "info" as const },
+const PREVIEW_LEADS: Lead[] = [
+  { id: "p1", business: "Leo's Salon, Barber & Spa", category: "Salon", area: "Westlands", source: "Instagram", stage: "New" },
+  { id: "p2", business: "Beauty With Jackie Kenya", category: "Salon & spa", area: "Westlands", source: "Instagram", stage: "Replied" },
+  { id: "p3", business: "Keren Hammam & Spa", category: "Spa", area: "Kilimani", source: "Directory", stage: "New" },
+  { id: "p4", business: "Prini Kids Spa & Barber", category: "Kids salon", area: "Lavington", source: "Directory", stage: "New" },
+  { id: "p5", business: "Aurora Spa", category: "Spa", area: "Riverside", source: "Directory", stage: "Call booked" },
+  { id: "p6", business: "Ace Dental Care", category: "Dental", area: "Chiromo", source: "Directory", stage: "New" },
 ];
 
-const THREADS = [
-  { name: "Beauty With Jackie", channel: "Instagram", preview: "Yes, send the concept. WhatsApp is best.", stage: "Replied", tone: "good" as const },
-  { name: "Leo's Salon", channel: "WhatsApp", preview: "Who is this? We already have Instagram.", stage: "Needs reply", tone: "warn" as const },
-  { name: "Divas Beauty Spot", channel: "Email", preview: "Interesting — can you send pricing?", stage: "Interested", tone: "good" as const },
-  { name: "Prini Kids Spa", channel: "WhatsApp", preview: "Not now, maybe next quarter.", stage: "Not now", tone: "neutral" as const },
+const PREVIEW_THREADS: Thread[] = [
+  { id: "t1", channel: "instagram", status: "replied", subject: "Beauty With Jackie — yes, send the concept. WhatsApp is best." },
+  { id: "t2", channel: "whatsapp", status: "needs_reply", subject: "Leo's Salon — who is this? We already have Instagram." },
+  { id: "t3", channel: "email", status: "open", subject: "Divas Beauty Spot — interesting, can you send pricing?" },
+  { id: "t4", channel: "whatsapp", status: "closed", subject: "Prini Kids Spa — not now, maybe next quarter." },
+];
+
+const PREVIEW_DRAFTS: Draft[] = [
+  {
+    id: "d1",
+    channel: "email",
+    subject: "A single page for four locations",
+    body: "Your Instagram lists Sarit, Victoria Plaza, Garden City and Two Rivers. One page could show all four with booking.",
+    status: "pending",
+    agentId: "reach",
+  },
+  {
+    id: "d2",
+    channel: "email",
+    subject: "The hammam experience, online",
+    body: "You offer hammam rituals, massage and facials in Kilimani. A simple page could explain the ritual and take bookings.",
+    status: "pending",
+    agentId: "reach",
+  },
 ];
 
 const SEQUENCE = [
@@ -34,12 +67,89 @@ const SEQUENCE = [
   { day: "Day 14", channel: "Email", title: "Close the loop, leave the door open" },
 ];
 
+function toneForStatus(status: string): "neutral" | "good" | "warn" | "info" {
+  if (["Replied", "replied", "approved", "Call booked", "Won"].includes(status)) return "good";
+  if (["needs_reply", "pending", "Needs reply"].includes(status)) return "warn";
+  if (["New", "open", "draft"].includes(status)) return "info";
+  return "neutral";
+}
+
 function Pill({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "good" | "warn" | "info" }) {
   return <span className={`fd-pill fd-pill--${tone}`}>{children}</span>;
 }
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("pipeline");
+  const [leads, setLeads] = useState<Lead[] | null>(null);
+  const [threads, setThreads] = useState<Thread[] | null>(null);
+  const [drafts, setDrafts] = useState<Draft[] | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const live = Boolean(getToken() && (leads || threads || drafts));
+
+  async function load() {
+    if (!apiEnabled() || !getToken()) return;
+    const [l, t, d] = await Promise.all([listLeads(), listThreads(), listDrafts()]);
+    setLeads(l);
+    setThreads(t);
+    setDrafts(d);
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const stats = useMemo(() => {
+    if (!leads) return null;
+    const replied = leads.filter((l) => l.stage === "Replied" || l.stage === "Call booked" || l.stage === "Won").length;
+    const meetings = leads.filter((l) => l.stage === "Call booked" || l.stage === "Won").length;
+    const needsYou = drafts?.filter((d) => d.status === "pending").length ?? 0;
+    return { leads: leads.length, replied, meetings, needsYou };
+  }, [leads, drafts]);
+
+  async function onSignIn(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setNotice(null);
+    const ok = await signIn(email.trim());
+    setBusy(false);
+    if (!ok) {
+      setNotice("Could not reach the Desk API. Preview data stays on.");
+      return;
+    }
+    await load();
+    setNotice("Connected to the Desk API.");
+  }
+
+  async function onApprove(draft: Draft) {
+    const updated = await updateDraft(draft.id, { status: "approved" });
+    if (!updated) {
+      setNotice("Approve failed — the draft is unchanged.");
+      return;
+    }
+    setDrafts((rows) => rows?.map((d) => (d.id === draft.id ? updated : d)) ?? rows);
+    setNotice("Draft approved. Connect the channel, then send.");
+  }
+
+  async function onSend(draft: Draft) {
+    const result = await sendDraft(draft.id);
+    if (result.ok) {
+      setDrafts((rows) => rows?.map((d) => (d.id === draft.id ? { ...d, status: "sent" } : d)) ?? rows);
+      setNotice("Sent.");
+      return;
+    }
+    setNotice(
+      result.error === "channel_not_connected"
+        ? `Nothing sent: ${draft.channel} is not connected yet.`
+        : `Nothing sent (${result.error}). The draft is still here.`,
+    );
+  }
+
+  const shownLeads = leads ?? PREVIEW_LEADS;
+  const shownThreads = threads ?? PREVIEW_THREADS;
+  const shownDrafts = drafts ?? PREVIEW_DRAFTS;
 
   return (
     <div className="shell">
@@ -64,8 +174,8 @@ export default function App() {
         ))}
 
         <div className="foot small muted">
-          <div>Scaffold · v0.1.0</div>
-          <div>Preview data</div>
+          <div>v0.1.0</div>
+          <div>{live ? "Live data" : "Preview data"}</div>
         </div>
       </aside>
 
@@ -73,8 +183,16 @@ export default function App() {
         <div className="content-inner">
           <div className="fd-topline">
             <span className="kicker">MEDYSPACE Desk</span>
-            <span className="small muted">Scaffold · preview data · API wiring next</span>
+            <span className="small muted">
+              {live ? "Connected" : apiEnabled() ? "Preview data · not signed in" : "Preview data · API URL not set"}
+            </span>
           </div>
+
+          {notice && (
+            <div className="card col" style={{ padding: "10px 14px" }}>
+              <span className="small">{notice}</span>
+            </div>
+          )}
 
           {screen === "pipeline" && (
             <section className="col">
@@ -84,21 +202,21 @@ export default function App() {
                   <h2>Who we are talking to.</h2>
                 </div>
                 <div className="actions">
-                  <button className="primary" type="button">Import leads</button>
+                  <button className="primary" type="button" disabled={!live}>Import leads</button>
                 </div>
               </div>
 
               <div className="fd-grid">
-                <div className="card stat"><span className="label">Leads</span><span className="value">41</span></div>
-                <div className="card stat"><span className="label">Replies</span><span className="value">12</span></div>
-                <div className="card stat"><span className="label">Meetings</span><span className="value">3</span></div>
-                <div className="card stat"><span className="label">Needs you</span><span className="value">5</span></div>
+                <div className="card stat"><span className="label">Leads</span><span className="value">{stats?.leads ?? shownLeads.length}</span></div>
+                <div className="card stat"><span className="label">Replies</span><span className="value">{stats?.replied ?? 12}</span></div>
+                <div className="card stat"><span className="label">Meetings</span><span className="value">{stats?.meetings ?? 3}</span></div>
+                <div className="card stat"><span className="label">Needs you</span><span className="value">{stats?.needsYou ?? 5}</span></div>
               </div>
 
               <div className="card col">
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <span className="kicker">Priority leads</span>
-                  <span className="small muted">From growth/prospects.csv</span>
+                  <span className="small muted">{live ? "From the Desk database" : "Preview sample"}</span>
                 </div>
                 <div className="fd-table-wrap">
                   <table className="fd-table">
@@ -106,13 +224,13 @@ export default function App() {
                       <tr><th>Business</th><th>Category</th><th>Area</th><th>Source</th><th>Stage</th></tr>
                     </thead>
                     <tbody>
-                      {LEADS.map((lead) => (
-                        <tr key={lead.name}>
-                          <td><b>{lead.name}</b></td>
-                          <td className="muted">{lead.category}</td>
-                          <td className="muted">{lead.area}</td>
-                          <td className="muted">{lead.source}</td>
-                          <td><Pill tone={lead.tone}>{lead.stage}</Pill></td>
+                      {shownLeads.map((lead) => (
+                        <tr key={lead.id}>
+                          <td><b>{lead.business}</b></td>
+                          <td className="muted">{lead.category ?? "—"}</td>
+                          <td className="muted">{lead.area ?? "—"}</td>
+                          <td className="muted">{lead.source ?? "—"}</td>
+                          <td><Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill></td>
                         </tr>
                       ))}
                     </tbody>
@@ -134,13 +252,13 @@ export default function App() {
               <div className="fd-split">
                 <div className="card col">
                   <span className="kicker">Threads</span>
-                  {THREADS.map((thread) => (
-                    <div className="fd-thread" key={thread.name}>
+                  {shownThreads.map((thread) => (
+                    <div className="fd-thread" key={thread.id}>
                       <div className="row" style={{ justifyContent: "space-between" }}>
-                        <b>{thread.name}</b>
-                        <Pill tone={thread.tone}>{thread.stage}</Pill>
+                        <b>{thread.subject ?? thread.channel}</b>
+                        <Pill tone={toneForStatus(thread.status)}>{thread.status.replace("_", " ")}</Pill>
                       </div>
-                      <span className="small muted">{thread.channel} · “{thread.preview}”</span>
+                      <span className="small muted">{thread.channel}</span>
                     </div>
                   ))}
                 </div>
@@ -152,10 +270,12 @@ export default function App() {
                     If it is useful, we can walk through the booking flow on a short call.
                   </p>
                   <div className="row">
-                    <button className="primary" type="button">Approve and send</button>
-                    <button className="ghost" type="button">Edit</button>
+                    <button className="primary" type="button" disabled={!live}>Approve and send</button>
+                    <button className="ghost" type="button" disabled={!live}>Edit</button>
                   </div>
-                  <span className="fd-note">Preview only — sending is wired in the next milestone.</span>
+                  <span className="fd-note">
+                    {live ? "Sending needs a connected channel." : "Preview only — sign in and connect a channel to send."}
+                  </span>
                 </div>
               </div>
             </section>
@@ -174,7 +294,7 @@ export default function App() {
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <div className="col" style={{ gap: 2 }}>
                     <b>Salon presence — Westlands</b>
-                    <span className="small muted">23 leads · email first · WhatsApp after reply</span>
+                    <span className="small muted">email first · WhatsApp after reply</span>
                   </div>
                   <Pill tone="good">Running</Pill>
                 </div>
@@ -204,25 +324,38 @@ export default function App() {
               </div>
 
               <div className="fd-grid fd-grid--2">
-                {[
-                  { to: "Leo’s Salon", subject: "A single page for four locations", body: "Your Instagram lists Sarit, Victoria Plaza, Garden City and Two Rivers. One page could show all four with booking." },
-                  { to: "Keren Hammam & Spa", subject: "The hammam experience, online", body: "You offer hammam rituals, massage and facials in Kilimani. A simple page could explain the ritual and take bookings." },
-                ].map((draft) => (
-                  <div className="card col" key={draft.to}>
+                {shownDrafts.map((draft) => (
+                  <div className="card col" key={draft.id}>
                     <div className="row" style={{ justifyContent: "space-between" }}>
-                      <b>{draft.to}</b>
-                      <Pill tone="warn">Awaiting approval</Pill>
+                      <b>{draft.agentId ?? "Desk"}</b>
+                      <Pill tone={toneForStatus(draft.status)}>{draft.status}</Pill>
                     </div>
-                    <span className="small muted">Subject: {draft.subject}</span>
+                    <span className="small muted">Subject: {draft.subject ?? "—"} · {draft.channel}</span>
                     <p className="small">{draft.body}</p>
                     <div className="row">
-                      <button className="primary" type="button">Approve</button>
-                      <button className="ghost" type="button">Edit</button>
+                      <button
+                        className="primary"
+                        type="button"
+                        disabled={!live || draft.status !== "pending"}
+                        onClick={() => void onApprove(draft)}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        className="ghost"
+                        type="button"
+                        disabled={!live || draft.status !== "approved"}
+                        onClick={() => void onSend(draft)}
+                      >
+                        Send
+                      </button>
                     </div>
                   </div>
                 ))}
               </div>
-              <span className="fd-note">Preview only — the approval queue is wired in the next milestone.</span>
+              <span className="fd-note">
+                {live ? "Approved drafts send only through a connected channel." : "Preview only — sign in to use the approval queue."}
+              </span>
             </section>
           )}
 
@@ -250,7 +383,44 @@ export default function App() {
                 </div>
 
                 <div className="card col">
-                  <span className="kicker">Channels</span>
+                  <span className="kicker">Connection</span>
+                  {!apiEnabled() && <span className="small muted">API URL is not configured for this build.</span>}
+                  {apiEnabled() && !getToken() && (
+                    <form className="col" onSubmit={onSignIn} style={{ gap: 8 }}>
+                      <span className="small muted">Sign in to load live Desk data.</span>
+                      <input
+                        type="email"
+                        required
+                        placeholder="you@medyspace.co.ke"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      />
+                      <button className="primary" type="submit" disabled={busy}>
+                        {busy ? "Connecting…" : "Connect"}
+                      </button>
+                    </form>
+                  )}
+                  {apiEnabled() && getToken() && (
+                    <div className="col" style={{ gap: 8 }}>
+                      <Pill tone="good">Connected</Pill>
+                      <button
+                        className="ghost"
+                        type="button"
+                        onClick={() => {
+                          clearSession();
+                          setLeads(null);
+                          setThreads(null);
+                          setDrafts(null);
+                          setNotice("Signed out. Preview data is back.");
+                        }}
+                      >
+                        Sign out
+                      </button>
+                    </div>
+                  )}
+
+                  <span className="kicker" style={{ marginTop: 12 }}>Channels</span>
                   {[
                     ["Email (Gmail)", "Not connected"],
                     ["Calendar", "Not connected"],
@@ -262,15 +432,14 @@ export default function App() {
                       <Pill tone={status === "Manual" ? "neutral" : "warn"}>{status}</Pill>
                     </div>
                   ))}
-                  <button className="primary" type="button">Connect workspace</button>
-                  <span className="fd-note">Preview only — integrations land after the API milestone.</span>
+                  <span className="fd-note">Channel adapters land next; until then nothing sends.</span>
                 </div>
               </div>
             </section>
           )}
 
           <footer className="fd-footer small muted">
-            {APP_NAME} Desk · scaffold · no live sending
+            {APP_NAME} Desk · v0.1.0 · {live ? "live data" : "preview data"}
           </footer>
         </div>
       </main>

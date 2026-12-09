@@ -9,6 +9,7 @@
     "outDir": "dist",
     "rootDir": "src",
     "strict": true,
+    "types": ["vite/client"],
     "noEmit": false
   },
   "include": ["src"]

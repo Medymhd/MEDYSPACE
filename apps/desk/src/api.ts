@@ -1,0 +1,186 @@
+/**
+ * Desk API client.
+ *
+ * The Desk is web-first and talks to the MEDYSPACE API. When no API URL is
+ * configured (or the API is unreachable) the UI keeps its preview data and
+ * says so — it never pretends to be live.
+ */
+
+const API_URL: string = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ?? "";
+
+const TOKEN_KEY = "desk.token";
+const WORKSPACE_KEY = "desk.workspaceId";
+
+export interface Lead {
+  id: string;
+  business: string;
+  category?: string | null;
+  area?: string | null;
+  source?: string | null;
+  stage: string;
+  contactName?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  website?: string | null;
+  notes?: string | null;
+  ownerAgent?: string | null;
+  optOut?: boolean;
+  createdAt?: string;
+}
+
+export interface Thread {
+  id: string;
+  leadId?: string | null;
+  channel: string;
+  subject?: string | null;
+  status: string;
+  lastActivityAt?: string;
+}
+
+export interface Draft {
+  id: string;
+  leadId?: string | null;
+  channel: string;
+  subject?: string | null;
+  body: string;
+  agentId?: string | null;
+  status: string;
+  createdAt?: string;
+}
+
+export interface Campaign {
+  id: string;
+  name: string;
+  channel: string;
+  status: string;
+  sequenceJson?: unknown;
+}
+
+export function apiEnabled(): boolean {
+  return Boolean(API_URL);
+}
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function getWorkspaceId(): string | null {
+  try {
+    return localStorage.getItem(WORKSPACE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function clearSession(): void {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(WORKSPACE_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T | null> {
+  if (!API_URL) return null;
+  const token = getToken();
+  try {
+    const res = await fetch(`${API_URL}${path}`, {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Dev bootstrap. This endpoint is replaced by real auth before the API is
+ *  public; the client is written to accept any bearer it is given. */
+export async function signIn(email: string): Promise<boolean> {
+  if (!API_URL) return false;
+  try {
+    const res = await fetch(`${API_URL}/v1/auth/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, workspaceName: "MEDYSPACE Desk" }),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { token?: string; workspaceId?: string };
+    if (!data.token || !data.workspaceId) return false;
+    localStorage.setItem(TOKEN_KEY, data.token);
+    localStorage.setItem(WORKSPACE_KEY, data.workspaceId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ws(): string {
+  return getWorkspaceId() ?? "";
+}
+
+export async function listLeads(): Promise<Lead[] | null> {
+  const data = await request<{ leads: Lead[] }>(`/v1/verticals/desk/leads?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.leads ?? null;
+}
+
+export async function listThreads(): Promise<Thread[] | null> {
+  const data = await request<{ threads: Thread[] }>(`/v1/verticals/desk/threads?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.threads ?? null;
+}
+
+export async function listDrafts(): Promise<Draft[] | null> {
+  const data = await request<{ drafts: Draft[] }>(`/v1/verticals/desk/drafts?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.drafts ?? null;
+}
+
+export async function listCampaigns(): Promise<Campaign[] | null> {
+  const data = await request<{ campaigns: Campaign[] }>(`/v1/verticals/desk/campaigns?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.campaigns ?? null;
+}
+
+export async function updateDraft(id: string, patch: Partial<Pick<Draft, "status" | "subject" | "body">>): Promise<Draft | null> {
+  const data = await request<{ draft: Draft }>(`/v1/verticals/desk/drafts/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ ...patch, workspaceId: ws() }),
+  });
+  return data?.draft ?? null;
+}
+
+export async function updateLead(id: string, patch: Partial<Lead>): Promise<Lead | null> {
+  const data = await request<{ lead: Lead }>(`/v1/verticals/desk/leads/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ ...patch, workspaceId: ws() }),
+  });
+  return data?.lead ?? null;
+}
+
+/** Returns an error code so the UI can explain why a send did not happen. */
+export async function sendDraft(id: string): Promise<{ ok: true } | { ok: false; error: string; hint?: string }> {
+  if (!API_URL) return { ok: false, error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/verticals/desk/drafts/${encodeURIComponent(id)}/send`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify({ workspaceId: ws() }),
+    });
+    if (res.ok) return { ok: true };
+    const data = (await res.json().catch(() => ({}))) as { error?: string; hint?: string };
+    return { ok: false, error: data.error ?? "send_failed", hint: data.hint };
+  } catch {
+    return { ok: false, error: "network_error" };
+  }
+}
