@@ -38,7 +38,7 @@ pub fn synthesize_wav(text: &str) -> Result<String, String> {
     let model = piper_model().ok_or("PIPER_MODEL_PATH not set")?;
     let config = piper_config();
 
-    let output = std::env::temp_dir().join(format!("velari-tts-{:x}.wav", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()));
+    let output = std::env::temp_dir().join(format!("medyspace-tts-{:x}.wav", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()));
 
     let mut cmd = Command::new(&binary);
     cmd.arg("--model").arg(&model);
@@ -78,7 +78,7 @@ pub fn speak_wav(app: &AppHandle, wav_base64: &str) -> Result<(), String> {
     let _ = app.emit("tts://speaking", true);
 
     // Write temp file and play via PowerShell (Windows) — no extra crate needed.
-    let tmp = std::env::temp_dir().join("velari-tts-play.wav");
+    let tmp = std::env::temp_dir().join("medyspace-tts-play.wav");
     let wav = base64::engine::general_purpose::STANDARD
         .decode(wav_base64)
         .map_err(|e| format!("decode: {e}"))?;

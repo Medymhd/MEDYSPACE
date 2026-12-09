@@ -1,4 +1,4 @@
-// Velari platform schema — mirrors VELARI ARCHITECTURE.md §4.
+// MEDYSPACE platform schema — mirrors MEDYSPACE ARCHITECTURE.md §4.
 // UUID PKs, UTC timestamps, tenant (workspace_id) scoping on owned records.
 
 generator client {
@@ -381,4 +381,106 @@ model AnswerCacheEntry {
   @@unique([workspaceId, keyHash])
   @@index([workspaceId, createdAt])
   @@map("answer_cache_entries")
+}
+
+// ── MEDYSPACE Desk ────────────────────────────────────────────────────────
+// A digital front office: leads, conversations, drafts awaiting approval and
+// outbound sequences. Every record is workspace-scoped. Nothing here sends by
+// itself — drafts move to a channel adapter only when a human approves them
+// and the channel is actually connected.
+
+model DeskLead {
+  id          String   @id @default(uuid())
+  workspaceId String   @map("workspace_id")
+  business    String
+  category    String?
+  area        String?
+  source      String?
+  stage       String   @default("New") // New | Contacted | Replied | Call booked | Won | Lost | Not now
+  contactName String?  @map("contact_name")
+  email       String?
+  phone       String?
+  website     String?
+  notes       String?
+  ownerAgent  String?  @map("owner_agent") // reach | follow-up | reception | supervisor
+  optOut      Boolean  @default(false) @map("opt_out")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  threads  DeskThread[]
+  drafts   DeskDraft[]
+
+  @@index([workspaceId, stage])
+  @@index([workspaceId, createdAt])
+  @@map("desk_leads")
+}
+
+model DeskThread {
+  id             String   @id @default(uuid())
+  workspaceId    String   @map("workspace_id")
+  leadId         String?  @map("lead_id")
+  channel        String // email | whatsapp | linkedin | instagram | phone
+  subject        String?
+  status         String   @default("open") // open | needs_reply | replied | closed
+  lastActivityAt DateTime @default(now()) @map("last_activity_at") @db.Timestamptz
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  lead     DeskLead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  messages DeskMessage[]
+
+  @@index([workspaceId, lastActivityAt])
+  @@index([leadId])
+  @@map("desk_threads")
+}
+
+model DeskMessage {
+  id        String   @id @default(uuid())
+  threadId  String   @map("thread_id")
+  direction String // inbound | outbound | note
+  channel   String
+  body      String
+  agentId   String?  @map("agent_id")
+  sentAt    DateTime @default(now()) @map("sent_at") @db.Timestamptz
+
+  thread DeskThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  @@index([threadId, sentAt])
+  @@map("desk_messages")
+}
+
+model DeskDraft {
+  id          String   @id @default(uuid())
+  workspaceId String   @map("workspace_id")
+  leadId      String?  @map("lead_id")
+  threadId    String?  @map("thread_id")
+  channel     String
+  subject     String?
+  body        String
+  agentId     String?  @map("agent_id") // authoring role: reach | follow-up | reception
+  status      String   @default("pending") // pending | approved | sent | rejected
+  reviewedBy  String?  @map("reviewed_by")
+  reviewedAt  DateTime? @map("reviewed_at") @db.Timestamptz
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  lead DeskLead? @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, createdAt])
+  @@map("desk_drafts")
+}
+
+model DeskCampaign {
+  id          String   @id @default(uuid())
+  workspaceId String   @map("workspace_id")
+  name        String
+  channel     String   @default("email")
+  status      String   @default("draft") // draft | running | paused | done
+  filtersJson Json     @default("{}") @map("filters_json")
+  sequenceJson Json    @default("[]") @map("sequence_json")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([workspaceId, status])
+  @@map("desk_campaigns")
 }

@@ -26,7 +26,7 @@ import { registerRealtime, bootWarmStt } from "./realtime/ws.js";
 // ("The requested API version [27] is not available"). The STT chain skips
 // the sherpa rung entirely; Moonshine → REST remains the local→cloud path.
 // Module scope so every import path (routes, realtime, tests) inherits it.
-process.env.VELARI_DISABLE_SHERPA ??= "1";
+process.env.MEDYSPACE_DISABLE_SHERPA ??= process.env.VELARI_DISABLE_SHERPA ?? "1";
 import { logger } from "@app/observability";
 import { VerticalManifest } from "@app/contracts";
 import { validateRegistration, type VerticalRegistration } from "@app/agent-sdk";

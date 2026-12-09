@@ -28,6 +28,7 @@
     "@app/domain": "workspace:*",
     "@app/observability": "workspace:*",
     "@app/security": "workspace:*",
+    "@app/vertical-desk": "workspace:*",
     "@app/vertical-interview-intelligence": "workspace:*",
     "@app/vertical-research": "workspace:*",
     "@app/vertical-work-assistant": "workspace:*",

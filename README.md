@@ -1,6 +1,6 @@
-# Velari — Modular AI Agent Platform
+# MEDYSPACE — Modular AI Agent Platform
 
-Velari is a unified AI workspace with specialized agents built on one foundation: identity, memory, permissions, model routing, and audit. The flagship vertical, **Interview Intelligence**, now serves both sides of the table via a sidebar persona switch (candidate is default): **Candidate mode** delivers real-time live-interview support — dual-channel transcription (you + the interviewer), coached answers in about a second, prepared-answer recall, deterministic speech analytics, and a capture-excluded stealth overlay — plus **Arena** practice with scored rounds and a story bank. **Interviewer mode** flips the table for recruiters/HR: a laddered question sheet crafted from the candidate's CV + JD, live follow-up probes, an answer-signal read, and talk-time tracking. **Velari Work** adds a persisted task lifecycle, policy-gated browser automation, annotation with agreement metrics, and Studio authoring.
+MEDYSPACE is a unified AI workspace with specialized agents built on one foundation: identity, memory, permissions, model routing, and audit. The flagship vertical, **Interview Intelligence**, now serves both sides of the table via a sidebar persona switch (candidate is default): **Candidate mode** delivers real-time live-interview support — dual-channel transcription (you + the interviewer), coached answers in about a second, prepared-answer recall, deterministic speech analytics, and a capture-excluded stealth overlay — plus **Arena** practice with scored rounds and a story bank. **Interviewer mode** flips the table for recruiters/HR: a laddered question sheet crafted from the candidate's CV + JD, live follow-up probes, an answer-signal read, and talk-time tracking. **MEDYSPACE Work** adds a persisted task lifecycle, policy-gated browser automation, annotation with agreement metrics, and Studio authoring.
 
 Brand is configured in one place: `packages/brand/src/index.ts`. Change the values there to rebrand the entire workspace.
 
@@ -52,7 +52,7 @@ Flip the `Candidate | Interviewer` switch in the sidebar footer (blocked mid-liv
 
 ## Model routing: BYOK + benchmark-driven ranking
 
-Velari is model-agnostic. Keys stay in your workspace vault (AES-256-GCM sealed); managed keys are optional.
+MEDYSPACE is model-agnostic. Keys stay in your workspace vault (AES-256-GCM sealed); managed keys are optional.
 
 - **Bring your own OpenAI-compatible endpoint** — base URL + key is all it takes; the platform tests your models against the real coach prompt
 - **Built-in test-and-ranker** — `pnpm bench:models` discovers every live model on your configured gateways (Groq, OpenRouter, OpenAI-compat, Gemini), benchmarks streaming TTFT, total latency and strict-JSON reliability, and writes the winners into the router (`COACH_MODEL_*`). Deprecated, renamed or rate-limited models are replaced automatically on the next run. Schedule it at launch (default), hourly, every 4 hours, daily, or off — or run **Settings → Probe now** for an on-demand ranked table and apply a winner manually (same-gateway runners-up become fallbacks; effective on the next session connect, no restart). At request time, a 429 with `Retry-After` excludes that candidate for exactly the provider's window — no blind re-picks against a rate-limited tier.
@@ -160,8 +160,8 @@ Capture invisibility (`SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE`), taskba
 Three verticals ship on one binary:
 
 - **Interview Intelligence** — real-time dual-channel live support as described above, deterministic speech analytics with cross-session trends, post-interview follow-up drafting, and interviewer mode (question sheets + live probes) behind the persona switch; post-session review with search and export.
-- **Velari Work** — persisted task lifecycle (Prisma), policy-gated browser automation with approval/auto-approve and durable run history, annotation service with Krippendorff's alpha agreement metrics, coding review, Studio authoring in the web console, agent runner with kill switch.
-- **Velari Copilot** — durable conversational research chat (Postgres-backed threads that survive restarts, markdown-rendered answers, workspace-scoped history; user-facing name, stable `research` id).
+- **MEDYSPACE Work** — persisted task lifecycle (Prisma), policy-gated browser automation with approval/auto-approve and durable run history, annotation service with Krippendorff's alpha agreement metrics, coding review, Studio authoring in the web console, agent runner with kill switch.
+- **MEDYSPACE Copilot** — durable conversational research chat (Postgres-backed threads that survive restarts, markdown-rendered answers, workspace-scoped history; user-facing name, stable `research` id).
 
 Infrastructure: multi-rung STT chain, provider router + circuit breakers + task-scoped model profiles + Retry-After-aware rate-limit penalties, tolerant answer cache, BYOK vault (AES-256-GCM), pgvector hybrid recall, vision/OCR, TTS, integration APIs, signed NSIS installer, 25/25 build, 33 interview-vertical + 12 answer-cache + 12 work + 35 ai-runtime tests + 24 cargo tests, CI pipeline.
 

@@ -2,10 +2,10 @@
 // Change these values to rebrand the entire workspace - no other file
 // contains a hard-coded product name.
 export const BRAND = {
-  name: "Velari",
-  id: "com.velari.app",
-  storagePrefix: "velari",
-  displayShort: "Velari",
+  name: "MEDYSPACE",
+  id: "com.medyspace.app",
+  storagePrefix: "medyspace",
+  displayShort: "MEDYSPACE",
 } as const;
 
 export const APP_NAME = BRAND.name;

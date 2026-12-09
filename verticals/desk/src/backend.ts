@@ -1,0 +1,402 @@
+/**
+ * MEDYSPACE Desk backend.
+ *
+ * Durable front-office state: leads, conversations, drafts waiting for a
+ * human, and outbound sequences. Everything is workspace-scoped and persists
+ * in Postgres through the platform db seam (no Prisma import here).
+ *
+ * Sending is deliberately honest: a draft can only move to `sent` when a
+ * channel adapter is connected for that channel. Until then the route returns
+ * 409 `channel_not_connected` instead of pretending a message left the desk.
+ */
+import type { VerticalRegistration, VerticalServices, RouteRegistrar, ReplyLike } from "@app/agent-sdk";
+import { deskManifest } from "./manifest.js";
+import { deskAgents } from "./agents.js";
+
+type Json = Record<string, unknown>;
+
+interface DbRow {
+  id: string;
+  [key: string]: unknown;
+}
+
+interface DeskDb {
+  deskLead: {
+    create(args: { data: Json }): Promise<DbRow>;
+    findMany(args?: { where?: Json; orderBy?: Json; take?: number }): Promise<DbRow[]>;
+    findFirst(args: { where: Json }): Promise<DbRow | null>;
+    update(args: { where: { id: string }; data: Json }): Promise<DbRow>;
+    count(args?: { where?: Json }): Promise<number>;
+  };
+  deskThread: {
+    create(args: { data: Json }): Promise<DbRow>;
+    findMany(args?: { where?: Json; orderBy?: Json; take?: number; include?: Json }): Promise<DbRow[]>;
+    findFirst(args: { where: Json }): Promise<DbRow | null>;
+    update(args: { where: { id: string }; data: Json }): Promise<DbRow>;
+    count(args?: { where?: Json }): Promise<number>;
+  };
+  deskMessage: {
+    create(args: { data: Json }): Promise<DbRow>;
+    findMany(args?: { where?: Json; orderBy?: Json; take?: number }): Promise<DbRow[]>;
+  };
+  deskDraft: {
+    create(args: { data: Json }): Promise<DbRow>;
+    findMany(args?: { where?: Json; orderBy?: Json; take?: number }): Promise<DbRow[]>;
+    findFirst(args: { where: Json }): Promise<DbRow | null>;
+    update(args: { where: { id: string }; data: Json }): Promise<DbRow>;
+    count(args?: { where?: Json }): Promise<number>;
+  };
+  deskCampaign: {
+    create(args: { data: Json }): Promise<DbRow>;
+    findMany(args?: { where?: Json; orderBy?: Json; take?: number }): Promise<DbRow[]>;
+  };
+}
+
+const CHANNELS = new Set(["email", "whatsapp", "linkedin", "instagram", "phone"]);
+const AGENT_IDS = new Set<string>(deskAgents.map((a) => a.id));
+
+function bodyOf(req: unknown): Json {
+  return ((req as { body?: Json }).body ?? {}) as Json;
+}
+
+function paramsOf(req: unknown): { id?: string } {
+  return ((req as { params?: { id?: string } }).params ?? {}) as { id?: string };
+}
+
+function queryOf(req: unknown): Json {
+  return ((req as { query?: Json }).query ?? {}) as Json;
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function optional(v: unknown): string | null {
+  const s = str(v);
+  return s ? s : null;
+}
+
+/** The authenticated workspace resolution mirrors the platform routes: the
+ *  caller passes its workspaceId and we never trust an unscoped write. */
+function workspaceIdOf(req: unknown, body?: Json): string {
+  const q = queryOf(req);
+  return str(q.workspaceId) || str(body?.workspaceId) || "";
+}
+
+function listLimit(raw: unknown, fallback = 100): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(Math.floor(n), 500);
+}
+
+function toIso(v: unknown): unknown {
+  return v instanceof Date ? v.toISOString() : v;
+}
+
+function serialize(row: DbRow, extra: Json = {}): Json {
+  const out: Json = { ...extra };
+  for (const [k, v] of Object.entries(row)) out[k] = toIso(v);
+  return out;
+}
+
+/** Connected channels come from workspace policy; absent means not connected.
+ *  This is the single gate that keeps "sent" honest. */
+function connectedChannels(req: unknown): Set<string> {
+  const ws = (req as { workspace?: { connectedChannels?: unknown } }).workspace;
+  const raw = ws?.connectedChannels;
+  if (!Array.isArray(raw)) return new Set();
+  return new Set(raw.filter((c): c is string => typeof c === "string"));
+}
+
+export const vertical: VerticalRegistration = {
+  manifest: deskManifest,
+  registerRoutes(register: RouteRegistrar, services: VerticalServices) {
+    const db = services?.db as DeskDb | undefined;
+
+    const noDb = (reply: ReplyLike) => reply.status(503).send({ error: "db_unavailable" });
+
+    // ── health ────────────────────────────────────────────────────────────
+    register.get("/health", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const workspaceId = workspaceIdOf(req);
+      const scope = workspaceId ? { workspaceId } : undefined;
+      const [leads, threads, pendingDrafts] = await Promise.all([
+        db.deskLead.count(scope ? { where: scope } : undefined),
+        db.deskThread.count(scope ? { where: scope } : undefined),
+        db.deskDraft.count({ where: { ...(scope ?? {}), status: "pending" } }),
+      ]);
+      reply.send({ ok: true, vertical: deskManifest.id, leads, threads, pendingDrafts, durable: true });
+    });
+
+    // ── leads ─────────────────────────────────────────────────────────────
+    register.get("/leads", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const workspaceId = workspaceIdOf(req);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const q = queryOf(req);
+      const stage = str(q.stage);
+      const rows = await db.deskLead.findMany({
+        where: { workspaceId, ...(stage ? { stage } : {}) },
+        orderBy: { createdAt: "desc" },
+        take: listLimit(q.limit, 200),
+      });
+      reply.send({ leads: rows.map((r) => serialize(r)) });
+    });
+
+    register.post("/leads", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const body = bodyOf(req);
+      const workspaceId = workspaceIdOf(req, body);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const business = str(body.business);
+      if (!business) return reply.status(400).send({ error: "business required" });
+
+      const lead = await db.deskLead.create({
+        data: {
+          workspaceId,
+          business,
+          category: optional(body.category),
+          area: optional(body.area),
+          source: optional(body.source),
+          stage: optional(body.stage) ?? "New",
+          contactName: optional(body.contactName),
+          email: optional(body.email),
+          phone: optional(body.phone),
+          website: optional(body.website),
+          notes: optional(body.notes),
+          ownerAgent: AGENT_IDS.has(str(body.ownerAgent)) ? str(body.ownerAgent) : null,
+          optOut: body.optOut === true,
+        },
+      });
+      reply.status(201).send({ lead: serialize(lead) });
+    });
+
+    register.patch("/leads/:id", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const body = bodyOf(req);
+      const workspaceId = workspaceIdOf(req, body);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const id = paramsOf(req).id ?? "";
+      const lead = await db.deskLead.findFirst({ where: { id, workspaceId } });
+      if (!lead) return reply.status(404).send({ error: "lead not found" });
+
+      const data: Json = {};
+      for (const key of ["business", "category", "area", "source", "stage", "contactName", "email", "phone", "website", "notes"] as const) {
+        if (key in body) data[key] = optional(body[key]);
+      }
+      if ("optOut" in body) data.optOut = body.optOut === true;
+      if ("ownerAgent" in body) data.ownerAgent = AGENT_IDS.has(str(body.ownerAgent)) ? str(body.ownerAgent) : null;
+      if (Object.keys(data).length === 0) return reply.status(400).send({ error: "nothing to update" });
+
+      const updated = await db.deskLead.update({ where: { id }, data });
+      reply.send({ lead: serialize(updated) });
+    });
+
+    // ── threads & messages ────────────────────────────────────────────────
+    register.get("/threads", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const workspaceId = workspaceIdOf(req);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const rows = await db.deskThread.findMany({
+        where: { workspaceId },
+        orderBy: { lastActivityAt: "desc" },
+        take: listLimit(queryOf(req).limit, 100),
+      });
+      reply.send({ threads: rows.map((r) => serialize(r)) });
+    });
+
+    register.post("/threads", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const body = bodyOf(req);
+      const workspaceId = workspaceIdOf(req, body);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const channel = str(body.channel) || "email";
+      if (!CHANNELS.has(channel)) return reply.status(400).send({ error: "invalid channel" });
+
+      const leadId = optional(body.leadId);
+      if (leadId) {
+        const lead = await db.deskLead.findFirst({ where: { id: leadId, workspaceId } });
+        if (!lead) return reply.status(404).send({ error: "lead not found" });
+      }
+
+      const thread = await db.deskThread.create({
+        data: { workspaceId, leadId, channel, subject: optional(body.subject), status: "open" },
+      });
+      reply.status(201).send({ thread: serialize(thread) });
+    });
+
+    register.get("/threads/:id/messages", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const workspaceId = workspaceIdOf(req);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const id = paramsOf(req).id ?? "";
+      const thread = await db.deskThread.findFirst({ where: { id, workspaceId } });
+      if (!thread) return reply.status(404).send({ error: "thread not found" });
+      const rows = await db.deskMessage.findMany({ where: { threadId: id }, orderBy: { sentAt: "asc" }, take: 500 });
+      reply.send({ messages: rows.map((r) => serialize(r)) });
+    });
+
+    register.post("/threads/:id/messages", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const body = bodyOf(req);
+      const workspaceId = workspaceIdOf(req, body);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const id = paramsOf(req).id ?? "";
+      const thread = await db.deskThread.findFirst({ where: { id, workspaceId } });
+      if (!thread) return reply.status(404).send({ error: "thread not found" });
+
+      const text = str(body.body);
+      if (!text) return reply.status(400).send({ error: "body required" });
+      const direction = str(body.direction) === "outbound" ? "outbound" : str(body.direction) === "note" ? "note" : "inbound";
+
+      const message = await db.deskMessage.create({
+        data: {
+          threadId: id,
+          direction,
+          channel: str(body.channel) || str(thread.channel) || "email",
+          body: text,
+          agentId: AGENT_IDS.has(str(body.agentId)) ? str(body.agentId) : null,
+        },
+      });
+      await db.deskThread.update({
+        where: { id },
+        data: { lastActivityAt: new Date(), status: direction === "inbound" ? "needs_reply" : "replied" },
+      });
+      reply.status(201).send({ message: serialize(message) });
+    });
+
+    // ── drafts ────────────────────────────────────────────────────────────
+    register.get("/drafts", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const workspaceId = workspaceIdOf(req);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const status = str(queryOf(req).status);
+      const rows = await db.deskDraft.findMany({
+        where: { workspaceId, ...(status ? { status } : {}) },
+        orderBy: { createdAt: "desc" },
+        take: listLimit(queryOf(req).limit, 100),
+      });
+      reply.send({ drafts: rows.map((r) => serialize(r)) });
+    });
+
+    register.post("/drafts", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const body = bodyOf(req);
+      const workspaceId = workspaceIdOf(req, body);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const text = str(body.body);
+      if (!text) return reply.status(400).send({ error: "body required" });
+      const channel = str(body.channel) || "email";
+      if (!CHANNELS.has(channel)) return reply.status(400).send({ error: "invalid channel" });
+
+      const leadId = optional(body.leadId);
+      if (leadId) {
+        const lead = await db.deskLead.findFirst({ where: { id: leadId, workspaceId } });
+        if (!lead) return reply.status(404).send({ error: "lead not found" });
+        if (lead.optOut === true) return reply.status(409).send({ error: "lead_opted_out" });
+      }
+
+      const draft = await db.deskDraft.create({
+        data: {
+          workspaceId,
+          leadId,
+          threadId: optional(body.threadId),
+          channel,
+          subject: optional(body.subject),
+          body: text,
+          agentId: AGENT_IDS.has(str(body.agentId)) ? str(body.agentId) : null,
+          status: "pending",
+        },
+      });
+      reply.status(201).send({ draft: serialize(draft) });
+    });
+
+    register.patch("/drafts/:id", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const body = bodyOf(req);
+      const workspaceId = workspaceIdOf(req, body);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const id = paramsOf(req).id ?? "";
+      const draft = await db.deskDraft.findFirst({ where: { id, workspaceId } });
+      if (!draft) return reply.status(404).send({ error: "draft not found" });
+      if (draft.status === "sent") return reply.status(409).send({ error: "draft already sent" });
+
+      const data: Json = {};
+      if (typeof body.subject === "string") data.subject = optional(body.subject);
+      if (typeof body.body === "string") {
+        if (!str(body.body)) return reply.status(400).send({ error: "body cannot be empty" });
+        data.body = str(body.body);
+      }
+      const status = str(body.status);
+      if (status) {
+        if (!["pending", "approved", "rejected"].includes(status)) {
+          return reply.status(400).send({ error: "invalid status", hint: "sent is only set by the send route" });
+        }
+        data.status = status;
+        data.reviewedAt = new Date();
+        data.reviewedBy = optional(body.reviewedBy);
+      }
+      if (Object.keys(data).length === 0) return reply.status(400).send({ error: "nothing to update" });
+
+      const updated = await db.deskDraft.update({ where: { id }, data });
+      reply.send({ draft: serialize(updated) });
+    });
+
+    /** Approve-and-send is gated on a connected channel. No channel adapter
+     *  means no send — the draft stays approved, never silently "sent". */
+    register.post("/drafts/:id/send", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const body = bodyOf(req);
+      const workspaceId = workspaceIdOf(req, body);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const id = paramsOf(req).id ?? "";
+      const draft = await db.deskDraft.findFirst({ where: { id, workspaceId } });
+      if (!draft) return reply.status(404).send({ error: "draft not found" });
+      if (draft.status === "sent") return reply.status(409).send({ error: "already_sent" });
+      if (draft.status === "rejected") return reply.status(409).send({ error: "draft_rejected" });
+      if (draft.status !== "approved") return reply.status(409).send({ error: "not_approved", hint: "approve the draft before sending" });
+
+      const channel = str(draft.channel);
+      if (!connectedChannels(req).has(channel)) {
+        return reply.status(409).send({
+          error: "channel_not_connected",
+          channel,
+          hint: `connect ${channel} in Settings before sending`,
+        });
+      }
+
+      // The channel adapter is not wired yet. When it lands, it sends here and
+      // we record the outbound message + thread activity in the same step.
+      return reply.status(501).send({ error: "adapter_not_implemented", channel });
+    });
+
+    // ── campaigns ─────────────────────────────────────────────────────────
+    register.get("/campaigns", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const workspaceId = workspaceIdOf(req);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const rows = await db.deskCampaign.findMany({ where: { workspaceId }, orderBy: { createdAt: "desc" }, take: 100 });
+      reply.send({ campaigns: rows.map((r) => serialize(r)) });
+    });
+
+    register.post("/campaigns", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const body = bodyOf(req);
+      const workspaceId = workspaceIdOf(req, body);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const name = str(body.name);
+      if (!name) return reply.status(400).send({ error: "name required" });
+      const campaign = await db.deskCampaign.create({
+        data: {
+          workspaceId,
+          name,
+          channel: CHANNELS.has(str(body.channel)) ? str(body.channel) : "email",
+          status: "draft",
+          filtersJson: (body.filters as Json) ?? {},
+          sequenceJson: (body.sequence as unknown[]) ?? [],
+        },
+      });
+      reply.status(201).send({ campaign: serialize(campaign) });
+    });
+  },
+};

@@ -582,7 +582,7 @@ function RoutingPicker(props: {
 
           <Section kicker="Browser capture" title="Companion extension token">
             <span className="small muted">
-              Load <span className="mono">extensions/velari-capture</span> via chrome://extensions (Developer mode → Load unpacked), then paste this token:
+              Load <span className="mono">extensions/medyspace-capture</span> via chrome://extensions (Developer mode → Load unpacked), then paste this token:
             </span>
             <div className="row">
               <input readOnly value={typeof token === "string" ? token : ""} style={{ flex: 1 }} className="mono" />
