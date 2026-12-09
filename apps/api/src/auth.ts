@@ -1,6 +1,7 @@
 ﻿import { randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { PrismaClient } from "@prisma/client";
 import { env } from "./env.js";
 import { constantTimeEqual } from "@app/security";
 
@@ -46,18 +47,53 @@ export async function requireAuth(req: FastifyRequest, reply: FastifyReply): Pro
   req.user = user;
 }
 
-/** Protects every /v1 route except /v1/auth/* and the self-authenticating STT relay WS + public discovery. */
+/** Protects every /v1 route except /v1/auth/*, the self-authenticating STT relay and health checks. */
 export function registerAuth(app: FastifyInstance): void {
   app.addHook("preHandler", async (req, reply) => {
     if (
       !req.url.startsWith("/v1/") ||
       req.url.startsWith("/v1/auth") ||
       req.url.startsWith("/v1/stt/relay") ||
-      req.url.startsWith("/v1/health") ||
-      req.url.startsWith("/v1/verticals")
+      req.url.startsWith("/v1/health")
     )
       return;
     await requireAuth(req, reply);
+  });
+}
+
+/**
+ * Verticals are agent-facing but still tenant data: a valid token is not enough,
+ * the caller must belong to the workspace it names. Without this, anyone holding
+ * any account (or a leaked workspace id) could read and write another tenant.
+ */
+export function registerWorkspaceGuard(app: FastifyInstance, db: PrismaClient): void {
+  app.addHook("preHandler", async (req, reply) => {
+    if (!req.url.startsWith("/v1/verticals")) return;
+
+    const user = req.user;
+    if (!user) {
+      await reply.status(401).send({ error: "unauthorized" });
+      return;
+    }
+
+    const query = (req.query ?? {}) as Record<string, unknown>;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const workspaceId =
+      typeof query.workspaceId === "string"
+        ? query.workspaceId
+        : typeof body.workspaceId === "string"
+          ? body.workspaceId
+          : "";
+
+    if (!workspaceId) {
+      await reply.status(400).send({ error: "workspaceId required" });
+      return;
+    }
+
+    const member = await db.workspaceMember.findFirst({ where: { workspaceId, userId: user.userId } });
+    if (!member) {
+      await reply.status(403).send({ error: "forbidden" });
+    }
   });
 }
 
