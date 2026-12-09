@@ -47,3 +47,9 @@ docs/samples/
 
 # Reference repos (audit-only clones, never tracked)
 reference/
+
+# Prospect data: real businesses, contacts and drafts never go public
+tools/prospect/candidates.json
+tools/prospect/outreach-*.md
+tools/prospect/desk-import-*.json
+tools/prospect/screen-*.json

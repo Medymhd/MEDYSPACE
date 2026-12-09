@@ -1,0 +1,22 @@
+[
+  {
+    "name": "Example Salon",
+    "category": "Salon & spa",
+    "area": "Westlands, Nairobi",
+    "phone": "",
+    "website": "",
+    "channel": "instagram",
+    "sourceUrl": "https://example.com/listing",
+    "sourceNote": "Where this business was found, in one sentence."
+  },
+  {
+    "name": "Example Dental",
+    "category": "Dental",
+    "area": "Nairobi",
+    "phone": "",
+    "website": "https://example.com",
+    "channel": "email",
+    "sourceUrl": "https://example.com",
+    "sourceNote": "Where this business was found, in one sentence."
+  }
+]
