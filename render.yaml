@@ -1,0 +1,45 @@
+# Render blueprint for the MEDYSPACE API.
+#
+# Apply with: Render dashboard -> New -> Blueprint -> this repository.
+# DATABASE_URL and BOOTSTRAP_TOKEN are marked `sync: false`, so Render asks for
+# them once and never stores them in git.
+
+services:
+  - type: web
+    name: medyspace-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /v1/health
+    buildCommand: >-
+      corepack enable &&
+      corepack prepare pnpm@10.17.1 --activate &&
+      pnpm install --frozen-lockfile --prod=false &&
+      pnpm --filter @app/api exec prisma migrate deploy &&
+      pnpm --filter @app/api build
+    startCommand: node apps/api/dist/server.js
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: PUBLIC_URL
+        value: https://api.medyspace.co.ke
+      - key: DEV_AUTH
+        value: "false"
+      - key: CORS_ORIGINS
+        value: https://medyspace.co.ke,https://www.medyspace.co.ke,https://desk.medyspace.co.ke
+      - key: DESK_ALLOWED_EMAILS
+        value: medyspaces@gmail.com,hemedymhd@gmail.com
+      - key: DATABASE_URL
+        sync: false
+      - key: BOOTSTRAP_TOKEN
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SECRET_MASTER_KEY
+        generateValue: true
+      - key: RELAY_HMAC_SECRET
+        generateValue: true
