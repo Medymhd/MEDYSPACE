@@ -37,6 +37,12 @@ services:
         sync: false
       - key: BOOTSTRAP_TOKEN
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: "MEDYSPACE <hello@medyspace.co.ke>"
+      - key: EMAIL_REPLY_TO
+        value: medyspaces@gmail.com
       - key: JWT_SECRET
         generateValue: true
       - key: SECRET_MASTER_KEY
