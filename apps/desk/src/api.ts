@@ -104,15 +104,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T | nul
   }
 }
 
-/** Dev bootstrap. This endpoint is replaced by real auth before the API is
- *  public; the client is written to accept any bearer it is given. */
-export async function signIn(email: string): Promise<boolean> {
+/** Email + password sign-in. The password is set once via /v1/auth/bootstrap. */
+export async function signIn(email: string, password: string): Promise<boolean> {
   if (!API_URL) return false;
   try {
-    const res = await fetch(`${API_URL}/v1/auth/session`, {
+    const res = await fetch(`${API_URL}/v1/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email, workspaceName: "MEDYSPACE Desk" }),
+      body: JSON.stringify({ email, password }),
     });
     if (!res.ok) return false;
     const data = (await res.json()) as { token?: string; workspaceId?: string };

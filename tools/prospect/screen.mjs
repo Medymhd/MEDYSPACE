@@ -75,16 +75,16 @@ const OFFERS = {
     ask: "I can put together one free homepage concept with an appointment request form, so you can judge the work before deciding anything. Worth a look?",
   },
   hardware: {
-    offer: "counter systems for stock, sales and eTIMS receipts",
-    ask: "I can show you a short demo of the counter flow, sale to eTIMS receipt, in about ten minutes. Would that be useful?",
+    offer: "websites that show the range, the location and a clear way to ask about stock",
+    ask: "I can put together one free homepage concept for the shop, desktop and phone. Worth a look?",
   },
   pharmacy: {
-    offer: "counter systems for stock, expiry and eTIMS receipts",
-    ask: "I can show you a short demo of the counter and stock flow, in about ten minutes. Would that be useful?",
+    offer: "websites that answer opening hours, services and location, with a WhatsApp route",
+    ask: "I can put together one free homepage concept, desktop and phone. Worth a look?",
   },
   restaurant: {
-    offer: "counter systems plus simple ordering pages that hand off to WhatsApp",
-    ask: "I can show you a short demo of the counter and the WhatsApp ordering page. Would that be useful?",
+    offer: "websites with a menu and a WhatsApp order route",
+    ask: "I can put together one free homepage concept with the menu and a WhatsApp order button. Worth a look?",
   },
 };
 
@@ -117,9 +117,6 @@ function firstParagraph(site, candidate) {
   if (!site.booking && !site.whatsapp) {
     return `There is no booking or WhatsApp action on the homepage, so the only route is to call during working hours.`;
   }
-  if (site.ms > 4000) {
-    return `The homepage took about ${(site.ms / 1000).toFixed(1)} seconds to answer on a normal connection, which loses people before it renders.`;
-  }
   return "";
 }
 
@@ -131,7 +128,6 @@ function score(candidate, site) {
   if (site.reachable && site.https === false) signals.push({ weight: 3, key: "not https" });
   if (site.reachable && site.viewport === false) signals.push({ weight: 4, key: "not mobile" });
   if (site.reachable && !site.booking && !site.whatsapp) signals.push({ weight: 2, key: "no booking route" });
-  if (site.reachable && site.ms > 4000) signals.push({ weight: 1, key: "slow" });
   if (site.reachable && !site.title) signals.push({ weight: 1, key: "no title" });
   return { total: signals.reduce((sum, s) => sum + s.weight, 0), signals };
 }
@@ -146,10 +142,10 @@ function draft(candidate, paragraph) {
     ? `${candidate.name} - your domain is showing a gambling page`
     : key.includes("dental")
       ? `${candidate.name} - appointment requests`
-      : key.includes("hardware") || key.includes("pharmacy")
-        ? `${candidate.name} - stock and eTIMS at the counter`
-        : key.includes("restaurant") || key.includes("cafe")
-          ? `${candidate.name} - orders and stock`
+      : key.includes("restaurant") || key.includes("cafe")
+        ? `${candidate.name} - menu and orders`
+        : key.includes("hardware") || key.includes("pharmacy")
+          ? `${candidate.name} - your website`
           : `${candidate.name} - bookings`;
 
   const body = `Hi ${candidate.name} team,

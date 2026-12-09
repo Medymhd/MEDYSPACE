@@ -4,7 +4,7 @@ import websocket from "@fastify/websocket";
 import { pathToFileURL } from "node:url";
 import { env } from "./env.js";
 import { prisma } from "./db.js";
-import { registerAuth } from "./auth.js";
+import { registerAuth, registerWorkspaceGuard } from "./auth.js";
 import { secretBox } from "./secrets.js";
 import { authRoutes } from "./routes/auth.js";
 import { workspaceRoutes } from "./routes/workspaces.js";
@@ -76,7 +76,15 @@ async function buildApp() {
     trustProxy: true,
   });
 
-  await app.register(cors, { origin: true, credentials: true });
+  await app.register(cors, {
+    origin(origin, callback) {
+      // Same-origin and non-browser clients (curl, server-to-server) send no
+      // Origin header. Browsers get the allowlist and nothing else.
+      if (!origin || env.corsOrigins.includes(origin)) return callback(null, true);
+      callback(null, false);
+    },
+    credentials: true,
+  });
   await app.register(websocket, { options: { maxPayload: 1 << 20 } });
 
   // Bodyless POSTs (start/pause/complete, approvals) send content-type json with
@@ -103,6 +111,7 @@ async function buildApp() {
   authRoutes(app, prisma);
 
   registerAuth(app);
+  registerWorkspaceGuard(app, prisma);
 
   workspaceRoutes(app, prisma);
   providerRoutes(app, prisma);

@@ -19,13 +19,31 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const api = (process.env.DESK_API ?? "http://localhost:8787").replace(/\/$/, "");
-const workspace = process.env.DESK_WORKSPACE ?? "";
-const token = process.env.DESK_TOKEN ?? "";
+const email = process.env.DESK_EMAIL ?? "";
+const password = process.env.DESK_PASSWORD ?? "";
 
-if (!workspace) {
-  console.error("DESK_WORKSPACE is required (call /v1/auth/session first)");
-  process.exit(1);
+async function authenticate() {
+  if (process.env.DESK_TOKEN) {
+    if (!process.env.DESK_WORKSPACE) throw new Error("DESK_WORKSPACE is required with DESK_TOKEN");
+    return { token: process.env.DESK_TOKEN, workspaceId: process.env.DESK_WORKSPACE };
+  }
+
+  if (!email) throw new Error("DESK_EMAIL is required (or pass DESK_TOKEN + DESK_WORKSPACE)");
+
+  const endpoint = password ? "/v1/auth/login" : "/v1/auth/session";
+  const res = await fetch(`${api}${endpoint}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(password ? { email, password } : { email, workspaceName: "MEDYSPACE Desk" }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body?.token) {
+    throw new Error(`sign-in failed (${res.status}). Set DESK_PASSWORD, or DEV_AUTH=true for the dev session.`);
+  }
+  return { token: body.token, workspaceId: process.env.DESK_WORKSPACE ?? body.workspaceId };
 }
+
+const { token, workspaceId: workspace } = await authenticate();
 
 const fileArg = process.argv[2];
 const batchFile =
@@ -44,7 +62,7 @@ const batch = JSON.parse(await readFile(join(here, batchFile), "utf8"));
 
 const headers = {
   "content-type": "application/json",
-  ...(token ? { authorization: `Bearer ${token}` } : {}),
+  authorization: `Bearer ${token}`,
 };
 
 async function call(path, init = {}) {

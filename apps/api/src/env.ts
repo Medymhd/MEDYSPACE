@@ -25,6 +25,32 @@ export const env = {
   publicUrl: process.env.PUBLIC_URL ?? "http://localhost:8787",
   /** HMAC secret for short-lived STT relay session tokens. */
   relayHmacSecret: requireEnv("RELAY_HMAC_SECRET", "App-dev-relay-secret-do-not-use-in-prod"),
+  /** Dev-only email bootstrap. Must stay off in production. */
+  devAuth: process.env.DEV_AUTH === "true",
+  /** Comma-separated browser origins allowed to call the API. */
+  corsOrigins: (process.env.CORS_ORIGINS ?? "http://localhost:3020,http://localhost:5174,https://medyspace.co.ke,https://www.medyspace.co.ke,https://desk.medyspace.co.ke")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean),
+  /** Emails allowed to claim the first password through the bootstrap endpoint. */
+  allowedEmails: (process.env.DESK_ALLOWED_EMAILS ?? "medyspaces@gmail.com,hemedymhd@gmail.com")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean),
+  /** One-time secret required by POST /v1/auth/bootstrap. */
+  bootstrapToken: process.env.BOOTSTRAP_TOKEN ?? "",
 } as const;
+
+if (env.nodeEnv === "production") {
+  const weak: string[] = [];
+  if (env.jwtSecret === "App-dev-secret-do-not-use-in-prod" || env.jwtSecret.length < 32) weak.push("JWT_SECRET");
+  if (env.relayHmacSecret === "App-dev-relay-secret-do-not-use-in-prod" || env.relayHmacSecret.length < 32)
+    weak.push("RELAY_HMAC_SECRET");
+  if (env.secretMasterKey === "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    weak.push("SECRET_MASTER_KEY");
+  if (weak.length > 0) {
+    throw new Error(`refusing to start in production with default secrets: ${weak.join(", ")}`);
+  }
+}
 
 

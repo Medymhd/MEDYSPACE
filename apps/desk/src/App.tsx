@@ -85,6 +85,7 @@ export default function App() {
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
 
   const live = Boolean(getToken() && (leads || threads || drafts));
@@ -113,10 +114,10 @@ export default function App() {
     event.preventDefault();
     setBusy(true);
     setNotice(null);
-    const ok = await signIn(email.trim());
+    const ok = await signIn(email.trim(), password);
     setBusy(false);
     if (!ok) {
-      setNotice("Could not reach the Desk API. Preview data stays on.");
+      setNotice("Sign-in failed. Check the email and password, or press Connect again.");
       return;
     }
     await load();
@@ -394,6 +395,15 @@ export default function App() {
                         placeholder="you@medyspace.co.ke"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      />
+                      <input
+                        type="password"
+                        required
+                        autoComplete="current-password"
+                        placeholder="Password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
                         style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
                       />
                       <button className="primary" type="submit" disabled={busy}>
