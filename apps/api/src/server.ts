@@ -6,6 +6,7 @@ import { env } from "./env.js";
 import { prisma } from "./db.js";
 import { registerAuth, registerWorkspaceGuard } from "./auth.js";
 import { secretBox } from "./secrets.js";
+import { resendSender } from "./integrations/resend.js";
 import { authRoutes } from "./routes/auth.js";
 import { workspaceRoutes } from "./routes/workspaces.js";
 import { providerRoutes } from "./routes/providers.js";
@@ -190,6 +191,9 @@ contextRoutes(app, prisma);
                 };
               },
             },
+            ...(env.resendApiKey
+              ? { email: resendSender(env.resendApiKey, env.emailFrom, env.emailReplyTo) }
+              : {}),
           },
         );
       },

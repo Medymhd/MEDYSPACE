@@ -39,6 +39,10 @@ export const env = {
     .filter(Boolean),
   /** One-time secret required by POST /v1/auth/bootstrap. */
   bootstrapToken: process.env.BOOTSTRAP_TOKEN ?? "",
+  /** Resend key. When absent, the Desk reports email as not connected. */
+  resendApiKey: process.env.RESEND_API_KEY ?? "",
+  emailFrom: process.env.EMAIL_FROM ?? "MEDYSPACE <hello@medyspace.co.ke>",
+  emailReplyTo: process.env.EMAIL_REPLY_TO ?? "medyspaces@gmail.com",
 } as const;
 
 if (env.nodeEnv === "production") {

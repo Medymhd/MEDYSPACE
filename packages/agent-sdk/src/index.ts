@@ -1,4 +1,4 @@
-﻿﻿/**
+﻿/**
  * App Agent SDK — runtime contracts a vertical must satisfy.
  * The API validates every installed vertical against these types at boot
  * and enforces approval policy on any tool flagged external_write/sensitive.
@@ -58,7 +58,7 @@ export interface VerticalServices {
    *  inline for dev). Returns null when the ref cannot be opened. Never log
    *  the result. */
   openSecret?: (credentialRef: string) => string | null;
-  /** Platform AI seam — routes through the BYOK router (scoring, breakers,
+  /** Platform AI seam - routes through the BYOK router (scoring, breakers,
    *  usage ledger) so verticals never touch provider code directly. */
   ai?: {
     ask(input: {
@@ -67,6 +67,10 @@ export interface VerticalServices {
       messages: unknown[];
       responseSchema?: unknown;
     }): Promise<{ text: string; structured?: unknown; providerId?: string }>;
+  };
+  /** Outbound email seam. Present only when a provider is configured. */
+  email?: {
+    send(input: { to: string; subject: string; text: string; replyTo?: string }): Promise<{ id: string }>;
   };
 }
 

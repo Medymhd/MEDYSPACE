@@ -357,6 +357,44 @@ export const vertical: VerticalRegistration = {
       if (draft.status !== "approved") return reply.status(409).send({ error: "not_approved", hint: "approve the draft before sending" });
 
       const channel = str(draft.channel);
+
+      // Email is the one channel with a real adapter. It sends only to the
+      // lead's own address, and only after a human approved the draft.
+      if (channel === "email" && services.email) {
+        const lead = draft.leadId
+          ? await db.deskLead.findFirst({ where: { id: draft.leadId, workspaceId } })
+          : null;
+        if (!lead?.email) {
+          return reply.status(409).send({
+            error: "missing_recipient",
+            hint: "add an email address to the lead before sending",
+          });
+        }
+        if (lead.optOut === true) {
+          return reply.status(409).send({ error: "lead_opted_out" });
+        }
+
+        try {
+          const sent = await services.email.send({
+            to: String(lead.email),
+            subject: typeof draft.subject === "string" ? draft.subject : "",
+            text: String(draft.body ?? ""),
+          });
+          const updated = await db.deskDraft.update({
+            where: { id: draft.id },
+            data: { status: "sent", reviewedAt: new Date() },
+          });
+          reply.send({ ok: true, channel, providerId: sent.id, draft: serialize(updated) });
+          return;
+        } catch (error) {
+          reply.status(502).send({
+            error: "send_failed",
+            message: String((error as Error).message ?? error),
+          });
+          return;
+        }
+      }
+
       if (!connectedChannels(req).has(channel)) {
         return reply.status(409).send({
           error: "channel_not_connected",
@@ -365,8 +403,7 @@ export const vertical: VerticalRegistration = {
         });
       }
 
-      // The channel adapter is not wired yet. When it lands, it sends here and
-      // we record the outbound message + thread activity in the same step.
+      // The remaining channel adapters are not wired yet.
       return reply.status(501).send({ error: "adapter_not_implemented", channel });
     });
 
