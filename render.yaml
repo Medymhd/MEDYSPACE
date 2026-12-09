@@ -18,7 +18,7 @@ services:
       corepack prepare pnpm@10.17.1 --activate &&
       pnpm install --frozen-lockfile --prod=false &&
       pnpm --filter @app/api exec prisma migrate deploy &&
-      pnpm --filter @app/api build
+      pnpm --filter @app/api... build
     startCommand: node apps/api/dist/server.js
     envVars:
       - key: NODE_VERSION
