@@ -315,6 +315,23 @@ const [overlayOn, setOverlayOn] = useState(false);
   // that is ON but receives no audio for 12s means a dead/busy device.
   const lastNativeBatchAt = useRef<{ mic: number; system: number }>({ mic: 0, system: 0 });
   const watchdogWarned = useRef<{ mic: boolean; system: boolean }>({ mic: false, system: false });
+  /** Overlay speaking-animation: last emitted state + throttle timestamp. */
+  const overlaySpeech = useRef<{ speaking: boolean; levelAt: number }>({ speaking: false, levelAt: 0 });
+
+  /** Forward capture activity to the stealth overlay (transitions + a ~5Hz
+   *  level meter). The overlay goes idle on its own 1.2s timeout, so the
+   *  common case (silence) costs zero IPC. */
+  function emitOverlaySpeech(speaking: boolean, level: number) {
+    if (!nativeAvailable) return;
+    const now = Date.now();
+    const prev = overlaySpeech.current.speaking;
+    if (speaking === prev && now - overlaySpeech.current.levelAt < 200) return;
+    overlaySpeech.current = { speaking, levelAt: now };
+    void invoke("overlay_emit", {
+      event: "overlay://speaking",
+      payload: { speaking, level: Math.max(0, Math.min(1, level)) },
+    }).catch(() => {});
+  }
   useEffect(() => {
     const t = setInterval(() => {
       const now = Date.now();
@@ -405,6 +422,48 @@ const [overlayOn, setOverlayOn] = useState(false);
     }).then((u) => (un = u));
     return () => un?.();
   }, [nativeAvailable, sessionId, notify]);
+
+  // Overlay freeze watchdog: the overlay heartbeats every 5s; if beats stop
+  // for 15s while the overlay is visible, the renderer is wedged — rebuild
+  // it via Rust (content backfills automatically). Capped at 2 auto-recovers
+  // per mount so a broken loop can't thrash; also serves overlay copy
+  // requests (the stealth window often can't take clipboard focus).
+  const overlayBeatRef = useRef<{ last: number; recovers: number }>({ last: 0, recovers: 0 });
+  useEffect(() => {
+    if (!nativeAvailable) return;
+    let unBeat: UnlistenFn | null = null;
+    let unCopy: UnlistenFn | null = null;
+    void listen<{ ts: number }>("overlay://heartbeat", () => {
+      overlayBeatRef.current.last = Date.now();
+    }).then((u) => (unBeat = u));
+    void listen<{ text: string }>("overlay://copy-request", (e) => {
+      const text = (e.payload?.text ?? "").trim();
+      const done = (ok: boolean) => {
+        void invoke("overlay_emit", { event: "overlay://copy-done", payload: { ok } }).catch(() => {});
+      };
+      if (!text) { done(false); return; }
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).then(() => done(true)).catch(() => done(false));
+      } else done(false);
+    }).then((u) => (unCopy = u));
+    const t = window.setInterval(() => {
+      const { last, recovers } = overlayBeatRef.current;
+      if (!overlayOnRef.current || last === 0 || recovers >= 2) return;
+      if (Date.now() - last > 15_000) {
+        overlayBeatRef.current.recovers = recovers + 1;
+        overlayBeatRef.current.last = Date.now();
+        notify("info", "Overlay froze — restarting it (answers are safe)");
+        void invoke("overlay_recover", { verticalId: "interview-intelligence" }).catch((err) =>
+          notify("error", `Overlay restart failed: ${errText(err)}`),
+        );
+      }
+    }, 12_000);
+    return () => {
+      window.clearInterval(t);
+      unBeat?.();
+      unCopy?.();
+    };
+  }, [nativeAvailable, notify]);
 
   // Stealth overlay forwarding is app-level now (lib/overlayForward.ts) —
   // it works from every screen and backfills the panel when it opens.
@@ -523,6 +582,9 @@ const [overlayOn, setOverlayOn] = useState(false);
 
   function sendPcm(pcm: Int16Array, channel?: "mic" | "system") {
     const b64 = pcmToBase64(pcm);
+    // Browser-mic path has no suppressor speech flag — chunk flow itself is
+    // the activity signal (overlay idles out on its own timeout).
+    emitOverlaySpeech(true, 0.5);
     const frame = JSON.stringify({
       type: "audio.chunk",
       eventId: Math.random().toString(36).slice(2),
@@ -539,6 +601,9 @@ const [overlayOn, setOverlayOn] = useState(false);
     try {
       lastNativeBatchAt.current[batch.channel] = Date.now();
       watchdogWarned.current[batch.channel] = false;
+      // Speaking animation: suppressor speech flag + RMS → throttled
+      // overlay events. RMS ~0-4000 speech-scale → 0..1 level.
+      emitOverlaySpeech(batch.speech === true, (batch.rms ?? 0) / 4000);
       // Native batch is already 16kHz PCM base64 — forward without decode/re-encode
       const frame = JSON.stringify({
         type: "audio.chunk",
@@ -1028,7 +1093,7 @@ const [overlayOn, setOverlayOn] = useState(false);
             ) : (
               <div key={ins.id} className="card insight-arrive" style={cardStyle}>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>
-                  {String(ins.contentJson.detected_question ?? "—")}
+                  {String(ins.contentJson.detected_question ?? ins.contentJson.question ?? "—")}
                   {lowConf && (
                     <span className="badge" style={{ marginLeft: 8, color: "#fbbf24", borderColor: "rgba(251,191,36,0.4)" }} title="The question was transcribed with low confidence — it may be misheard. Verify before speaking.">
                       low confidence — verify
@@ -1046,10 +1111,18 @@ const [overlayOn, setOverlayOn] = useState(false);
                 {ins.contentJson.cached === true && typeof ins.contentJson.cached_question === "string" && (
                   <div className="small muted" style={{ marginTop: 2 }}>answered as: {String(ins.contentJson.cached_question)}</div>
                 )}
-                <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 13 }}>
-                  {(ins.contentJson.suggested_outline as string[] | undefined)?.map((o: string) => <li key={o}>{o}</li>)}
-                </ul>
-                <div className="small muted" style={{ marginTop: 6 }}>{(ins.contentJson.talking_points as string[] | undefined)?.join(" · ")}</div>
+                {/* Draft-seeded cache hits carry `answer` instead of an outline —
+                    render the response body when present, outline otherwise. */}
+                {typeof ins.contentJson.answer === "string" && (ins.contentJson.answer as string).trim() ? (
+                  <div style={{ marginTop: 6, fontSize: 13, whiteSpace: "pre-wrap" }}>{ins.contentJson.answer as string}</div>
+                ) : (
+                  <>
+                    <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 13 }}>
+                      {(ins.contentJson.suggested_outline as string[] | undefined)?.map((o: string) => <li key={o}>{o}</li>)}
+                    </ul>
+                    <div className="small muted" style={{ marginTop: 6 }}>{(ins.contentJson.talking_points as string[] | undefined)?.join(" · ")}</div>
+                  </>
+                )}
               </div>
             );
           })}

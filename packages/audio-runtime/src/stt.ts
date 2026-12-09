@@ -342,10 +342,10 @@ export function createSttEngine(opts: {
     // 1.24.3 (API v24) loads first (Moonshine), and Windows resolves sherpa's
     // import to the already-loaded module → "The requested API version [27]
     // is not available" → hard process crash that takes uploads/sessions with
-    // it. VELARI_DISABLE_SHERPA=1 (set by apps/api at boot) makes the chain
+    // it. MEDYSPACE_DISABLE_SHERPA=1 (set by apps/api at boot) makes the chain
     // skip the sherpa rung entirely; standalone/desktop runs keep it.
     engines.push(new MoonshineStreamingSttEngine());
-    if (process.env.VELARI_DISABLE_SHERPA !== "1") {
+    if (process.env.MEDYSPACE_DISABLE_SHERPA !== "1" && process.env.VELARI_DISABLE_SHERPA !== "1") {
       engines.push(new SherpaStreamingSttEngine({ modelDir: opts.sherpaModelDir }));
     }
   }

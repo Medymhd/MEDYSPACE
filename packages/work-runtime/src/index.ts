@@ -1,6 +1,6 @@
 /**
  * Work runtime — queues, assignment, and lifecycle state machine.
- * Extracted from verticals/work-assistant per valeriworkvertical.md §15 + VELARI ARCHITECTURE.md §3 module rule.
+ * Extracted from verticals/work-assistant per work-assistant notes §15 + MEDYSPACE ARCHITECTURE.md §3 module rule.
  * Brand-neutral, no hard-coded product name. Concise, senior-grade.
  */
 

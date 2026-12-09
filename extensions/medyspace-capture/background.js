@@ -1,5 +1,5 @@
 /**
- * Velari browser companion (rival Ctrl+Y page-capture parity, MVP):
+ * MEDYSPACE browser companion (rival Ctrl+Y page-capture parity, MVP):
  * grabs the active tab's selection (or page text) and posts it to the
  * platform, where it lands on the user's live session as web context.
  */
@@ -15,7 +15,7 @@ async function config() {
 async function capture() {
   const { apiUrl, token } = await config();
   if (!token) {
-    chrome.notifications.create({ type: "basic", iconUrl: "icon128.png", title: "Velari Capture", message: "Paste your token in the extension popup first." });
+    chrome.notifications.create({ type: "basic", iconUrl: "icon128.png", title: "MEDYSPACE Capture", message: "Paste your token in the extension popup first." });
     return;
   }
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -25,7 +25,7 @@ async function capture() {
     func: () => (window.getSelection()?.toString() || document.body?.innerText || "").slice(0, 8000),
   });
   if (!result || result.trim().length < 10) {
-    chrome.notifications.create({ type: "basic", iconUrl: "icon128.png", title: "Velari Capture", message: "Nothing to capture — select some text first." });
+    chrome.notifications.create({ type: "basic", iconUrl: "icon128.png", title: "MEDYSPACE Capture", message: "Nothing to capture — select some text first." });
     return;
   }
   try {
@@ -35,9 +35,9 @@ async function capture() {
       body: JSON.stringify({ text: result, url: tab.url ?? "", title: tab.title ?? "" }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    chrome.notifications.create({ type: "basic", iconUrl: "icon128.png", title: "Velari Capture", message: "Captured into your live session." });
+    chrome.notifications.create({ type: "basic", iconUrl: "icon128.png", title: "MEDYSPACE Capture", message: "Captured into your live session." });
   } catch (e) {
-    chrome.notifications.create({ type: "basic", iconUrl: "icon128.png", title: "Velari Capture", message: `Capture failed: ${e.message}` });
+    chrome.notifications.create({ type: "basic", iconUrl: "icon128.png", title: "MEDYSPACE Capture", message: `Capture failed: ${e.message}` });
   }
 }
 

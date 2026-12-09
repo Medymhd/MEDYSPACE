@@ -2,7 +2,7 @@
     "name":  "app",
     "private":  true,
     "version":  "0.1.0",
-    "description":  "App — modular AI agent platform. First vertical: Interview Intelligence.",
+    "description":  "MEDYSPACE — modular AI agent platform. First vertical: Interview Intelligence.",
     "packageManager":  "pnpm@10.17.1",
     "engines":  {
                     "node":  "\u003e=20"
@@ -17,6 +17,7 @@
                     "dev:worker":  "pnpm --filter @app/worker dev",
                     "dev:desktop":  "pnpm --filter @app/desktop tauri dev",
                     "dev:web":  "pnpm --filter @app/web dev",
+    "dev:desk":  "pnpm --filter @app/desk dev",
                     "db:migrate":  "pnpm --filter @app/api db:migrate",
                     "infra:up":  "docker compose -f infra/docker/docker-compose.yml up -d",
                     "infra:down":  "docker compose -f infra/docker/docker-compose.yml down",
