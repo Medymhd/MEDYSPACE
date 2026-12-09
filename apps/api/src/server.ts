@@ -166,7 +166,12 @@ contextRoutes(app, prisma);
               return payload || null;
             },
             ai: {
-              ask: async (input) => {
+              ask: async (input: {
+                workspaceId: string;
+                taskClass: string;
+                messages: unknown[];
+                responseSchema?: unknown;
+              }) => {
                 const cfg = await loadWorkspaceAiConfig(prisma, input.workspaceId);
                 const outcome = await executeRouted({ db: prisma, breakers }, cfg, input.workspaceId, null, {
                   taskClass: input.taskClass as never,
