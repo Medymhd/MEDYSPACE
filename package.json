@@ -17,7 +17,7 @@
                     "dev:worker":  "pnpm --filter @app/worker dev",
                     "dev:desktop":  "pnpm --filter @app/desktop tauri dev",
                     "dev:web":  "pnpm --filter @app/web dev",
-    "dev:frontdesk":  "pnpm --filter @app/frontdesk dev",
+    "dev:desk":  "pnpm --filter @app/desk dev",
                     "db:migrate":  "pnpm --filter @app/api db:migrate",
                     "infra:up":  "docker compose -f infra/docker/docker-compose.yml up -d",
                     "infra:down":  "docker compose -f infra/docker/docker-compose.yml down",

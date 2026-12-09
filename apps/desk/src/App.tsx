@@ -48,7 +48,7 @@ export default function App() {
           <div className="brand-mark" />
           <div className="col" style={{ gap: 0 }}>
             <b>{APP_NAME}</b>
-            <span className="small muted">Front Desk</span>
+            <span className="small muted">Desk</span>
           </div>
         </div>
 
@@ -72,7 +72,7 @@ export default function App() {
       <main className="content">
         <div className="content-inner">
           <div className="fd-topline">
-            <span className="kicker">MEDYSPACE Front Desk</span>
+            <span className="kicker">MEDYSPACE Desk</span>
             <span className="small muted">Scaffold · preview data · API wiring next</span>
           </div>
 
@@ -270,7 +270,7 @@ export default function App() {
           )}
 
           <footer className="fd-footer small muted">
-            {APP_NAME} Front Desk · scaffold · no live sending
+            {APP_NAME} Desk · scaffold · no live sending
           </footer>
         </div>
       </main>

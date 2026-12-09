@@ -1,13 +1,13 @@
 /**
- * The Front Desk team.
+ * The Desk team.
  *
  * These are roles, not fake people. Each role has an objective, channels, a
  * cadence and guardrails. The orchestrator and supervisor use this registry.
  */
-export type FrontDeskAgentId = "reach" | "follow-up" | "reception" | "supervisor";
+export type DeskAgentId = "reach" | "follow-up" | "reception" | "supervisor";
 
-export interface FrontDeskAgent {
-  id: FrontDeskAgentId;
+export interface DeskAgent {
+  id: DeskAgentId;
   name: string;
   role: string;
   objective: string;
@@ -16,7 +16,7 @@ export interface FrontDeskAgent {
   guardrails: string[];
 }
 
-export const frontDeskAgents: FrontDeskAgent[] = [
+export const deskAgents: DeskAgent[] = [
   {
     id: "reach",
     name: "Reach",
@@ -47,7 +47,7 @@ export const frontDeskAgents: FrontDeskAgent[] = [
   {
     id: "reception",
     name: "Reception",
-    role: "Front desk",
+    role: "Reception",
     objective: "Answer inbound enquiries, qualify, answer FAQs and book calls.",
     channels: ["email", "whatsapp"],
     guardrails: [
