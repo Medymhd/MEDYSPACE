@@ -289,3 +289,215 @@ textarea:focus {
     padding: 18px;
   }
 }
+
+/* ── layout, states, motion ─────────────────────────────────────────── */
+:root {
+  --duration-fast: 180ms;
+  --duration-med: 240ms;
+}
+
+.social-layout {
+  display: grid;
+  grid-template-columns: minmax(340px, 400px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.memory-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.empty {
+  padding: 28px 24px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.loading {
+  width: fit-content;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.notice {
+  animation: notice-in var(--duration-med) var(--ease-spring, ease-out);
+}
+
+@keyframes notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.card,
+.fd-thread,
+.nav-item,
+button,
+input,
+select,
+textarea {
+  transition-duration: var(--duration-fast);
+}
+
+.card {
+  transition-property: border-color, background-color;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+@media (max-width: 1100px) {
+  .social-layout,
+  .memory-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ── light appearance ───────────────────────────────────────────────── */
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f5f5f7;
+    --bg-elev: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #f2f2f4;
+    --surface-3: #e8e8ed;
+    --border: rgba(0, 0, 0, 0.1);
+    --border-strong: rgba(0, 0, 0, 0.18);
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --accent: #0071e3;
+    --accent-rgb: 0, 113, 227;
+    --ring: 0 0 0 4px rgba(0, 113, 227, 0.14);
+    --shadow-2: 0 20px 50px rgba(0, 0, 0, 0.08);
+  }
+
+  .sidebar {
+    background: #ffffff;
+  }
+
+  .sidebar .brand b {
+    color: var(--text);
+  }
+
+  .nav-item:hover {
+    background: rgba(0, 0, 0, 0.04);
+  }
+
+  .nav-item.active {
+    background: rgba(0, 0, 0, 0.06);
+  }
+
+  .card {
+    background: #ffffff;
+  }
+
+  .fd-thread {
+    background: rgba(0, 0, 0, 0.015);
+  }
+
+  button.ghost:hover:not(:disabled) {
+    background: rgba(0, 0, 0, 0.04);
+  }
+
+  input,
+  select,
+  textarea {
+    background: #ffffff;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #8e8e93;
+  }
+
+  .fd-table tbody tr:hover td {
+    background: rgba(0, 0, 0, 0.02);
+  }
+
+  .notice {
+    border-color: rgba(0, 113, 227, 0.28);
+    background: rgba(0, 113, 227, 0.08);
+    color: #0b4f9e;
+  }
+
+  .empty {
+    background: rgba(0, 0, 0, 0.01);
+  }
+}
+
+.chip {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.chip:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.chip.on {
+  color: var(--text);
+  border-color: rgba(10, 132, 255, 0.45);
+  background: rgba(10, 132, 255, 0.14);
+}
+
+@media (prefers-color-scheme: light) {
+  .fd-pill {
+    color: #1d1d1f;
+    border-color: rgba(0, 0, 0, 0.14);
+    background: rgba(0, 0, 0, 0.03);
+  }
+  .fd-pill--good {
+    color: #0f7b3f;
+    border-color: rgba(15, 123, 63, 0.28);
+    background: rgba(15, 123, 63, 0.08);
+  }
+  .fd-pill--warn {
+    color: #8a6100;
+    border-color: rgba(138, 97, 0, 0.28);
+    background: rgba(138, 97, 0, 0.08);
+  }
+  .fd-pill--info {
+    color: #0b4f9e;
+    border-color: rgba(11, 79, 158, 0.28);
+    background: rgba(11, 79, 158, 0.08);
+  }
+  .chip.on {
+    color: #0b4f9e;
+    border-color: rgba(0, 113, 227, 0.4);
+    background: rgba(0, 113, 227, 0.1);
+  }
+}
