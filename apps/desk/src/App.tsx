@@ -2,24 +2,33 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import { APP_NAME } from "brand";
 import {
   apiEnabled,
+  approveSocialPost,
   clearSession,
+  createSocialPost,
   getToken,
   listDrafts,
   listLeads,
+  listSocialAccounts,
+  listSocialPosts,
   listThreads,
+  publishSocialPost,
   sendDraft,
   signIn,
+  submitSocialPost,
   updateDraft,
   type Draft,
   type Lead,
+  type SocialAccount,
+  type SocialPost,
   type Thread,
 } from "./api";
 
-type Screen = "pipeline" | "inbox" | "campaigns" | "approvals" | "settings";
+type Screen = "pipeline" | "inbox" | "social" | "campaigns" | "approvals" | "settings";
 
 const NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
   { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
+  { id: "social", label: "Social", hint: "Post and approve" },
   { id: "campaigns", label: "Campaigns", hint: "Sequences" },
   { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
   { id: "settings", label: "Settings", hint: "Persona and channels" },
@@ -87,15 +96,71 @@ export default function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [socialPosts, setSocialPosts] = useState<SocialPost[] | null>(null);
+  const [socialAccounts, setSocialAccounts] = useState<SocialAccount[] | null>(null);
+  const [postBody, setPostBody] = useState("");
+  const [postPlatforms, setPostPlatforms] = useState<string[]>(["instagram"]);
+  const [postMedia, setPostMedia] = useState("");
+  const [postWhen, setPostWhen] = useState("");
 
-  const live = Boolean(getToken() && (leads || threads || drafts));
+  const live = Boolean(getToken() && (leads || threads || drafts || socialPosts));
 
   async function load() {
     if (!apiEnabled() || !getToken()) return;
-    const [l, t, d] = await Promise.all([listLeads(), listThreads(), listDrafts()]);
+    const [l, t, d, p, a] = await Promise.all([
+      listLeads(),
+      listThreads(),
+      listDrafts(),
+      listSocialPosts(),
+      listSocialAccounts(),
+    ]);
     setLeads(l);
     setThreads(t);
     setDrafts(d);
+    setSocialPosts(p);
+    setSocialAccounts(a);
+  }
+
+  async function refreshSocial() {
+    const [p, a] = await Promise.all([listSocialPosts(), listSocialAccounts()]);
+    setSocialPosts(p);
+    setSocialAccounts(a);
+  }
+
+  async function onCreatePost(event: FormEvent) {
+    event.preventDefault();
+    if (!postBody.trim() || postPlatforms.length === 0) return;
+    setBusy(true);
+    const created = await createSocialPost({
+      body: postBody.trim(),
+      platforms: postPlatforms,
+      mediaUrl: postMedia.trim() || undefined,
+      scheduledAt: postWhen ? new Date(postWhen).toISOString() : null,
+    });
+    setBusy(false);
+    if (!created) {
+      setNotice("Could not save the post.");
+      return;
+    }
+    setPostBody("");
+    setPostMedia("");
+    setPostWhen("");
+    await refreshSocial();
+    setNotice("Draft saved. Submit it for approval when ready.");
+  }
+
+  async function onPostAction(id: string, action: "submit" | "approve" | "publish") {
+    const fn = action === "submit" ? submitSocialPost : action === "approve" ? approveSocialPost : publishSocialPost;
+    const updated = await fn(id);
+    if (!updated) {
+      setNotice("That action did not go through.");
+      return;
+    }
+    await refreshSocial();
+    if (action === "publish") {
+      const ok = Object.values(updated.results ?? {}).some((entry) => entry.ok);
+      setNotice(ok ? "Published." : "Nothing sent: no channel is connected for those platforms yet.");
+    }
   }
 
   useEffect(() => {
@@ -278,6 +343,118 @@ export default function App() {
                     {live ? "Sending needs a connected channel." : "Preview only — sign in and connect a channel to send."}
                   </span>
                 </div>
+              </div>
+            </section>
+          )}
+
+          {screen === "social" && (
+            <section className="col">
+              <div className="page-header">
+                <div className="titles">
+                  <span className="kicker">Social</span>
+                  <h2>Draft, approve, publish.</h2>
+                </div>
+                <span className="small muted">Instagram · Facebook · Threads</span>
+              </div>
+
+              <div className="card col">
+                <span className="kicker">New post</span>
+                <form className="col" style={{ gap: 10 }} onSubmit={onCreatePost}>
+                  <textarea
+                    rows={4}
+                    value={postBody}
+                    onChange={(event) => setPostBody(event.target.value)}
+                    placeholder="What do you want to say?"
+                    style={{ padding: "10px 12px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", font: "inherit" }}
+                  />
+                  <div className="row" style={{ gap: 14, flexWrap: "wrap" }}>
+                    {["instagram", "facebook", "threads"].map((platform) => (
+                      <label key={platform} className="small" style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <input
+                          type="checkbox"
+                          checked={postPlatforms.includes(platform)}
+                          onChange={(event) =>
+                            setPostPlatforms((rows) =>
+                              event.target.checked ? [...rows, platform] : rows.filter((row) => row !== platform)
+                            )
+                          }
+                        />
+                        {platform}
+                      </label>
+                    ))}
+                  </div>
+                  <input
+                    value={postMedia}
+                    onChange={(event) => setPostMedia(event.target.value)}
+                    placeholder="Image URL (Instagram requires one)"
+                    style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                  />
+                  <input
+                    type="datetime-local"
+                    value={postWhen}
+                    onChange={(event) => setPostWhen(event.target.value)}
+                    style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                  />
+                  <div className="row">
+                    <button className="primary" type="submit" disabled={busy || !postBody.trim() || postPlatforms.length === 0}>
+                      Save draft
+                    </button>
+                  </div>
+                </form>
+                {socialAccounts && socialAccounts.length > 0 && (
+                  <span className="fd-note">
+                    Connected: {socialAccounts.filter((account) => account.connected).map((account) => account.platform).join(", ") || "none"}
+                  </span>
+                )}
+              </div>
+
+              <div className="col">
+                {(socialPosts ?? []).map((post) => (
+                  <div className="card col" key={post.id}>
+                    <div className="row" style={{ justifyContent: "space-between" }}>
+                      <Pill tone={toneForStatus(post.status)}>{post.status.replace("_", " ")}</Pill>
+                      <span className="small muted">{post.platforms.join(" · ")}</span>
+                    </div>
+                    <p style={{ whiteSpace: "pre-wrap" }}>{post.body}</p>
+                    {post.scheduledAt && post.status === "scheduled" && (
+                      <span className="small muted">Scheduled {new Date(post.scheduledAt).toLocaleString()}</span>
+                    )}
+                    {post.status === "failed" && (
+                      <span className="fd-note">
+                        {Object.entries(post.results ?? {})
+                          .map(([platform, result]) => `${platform}: ${result.error ?? "failed"}`)
+                          .join(" · ")}
+                      </span>
+                    )}
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      {post.status === "draft" && (
+                        <button className="ghost" type="button" onClick={() => onPostAction(post.id, "submit")}>
+                          Submit for approval
+                        </button>
+                      )}
+                      {(post.status === "draft" || post.status === "pending_approval") && (
+                        <button className="primary" type="button" onClick={() => onPostAction(post.id, "approve")}>
+                          Approve
+                        </button>
+                      )}
+                      {["approved", "scheduled", "failed"].includes(post.status) && (
+                        <button className="primary" type="button" onClick={() => onPostAction(post.id, "publish")}>
+                          Publish now
+                        </button>
+                      )}
+                      <a
+                        className="ghost"
+                        href={`https://x.com/intent/post?text=${encodeURIComponent(post.body)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open on X (manual)
+                      </a>
+                    </div>
+                  </div>
+                ))}
+                {socialPosts && socialPosts.length === 0 && <p className="small muted">No posts yet.</p>}
+                {!live && <p className="small muted">Sign in from Settings to load live posts.</p>}
               </div>
             </section>
           )}

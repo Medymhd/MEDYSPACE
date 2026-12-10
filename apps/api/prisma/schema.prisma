@@ -485,3 +485,45 @@ model DeskCampaign {
   @@index([workspaceId, status])
   @@map("desk_campaigns")
 }
+
+/// Social publishing. One account per platform per workspace, one post that
+/// can target several platforms. Publishing is always explicit: draft ->
+/// pending_approval -> approved/scheduled -> published, with per-platform
+/// results kept so a partial failure is visible instead of silent.
+model SocialAccount {
+  id          String    @id @default(uuid())
+  workspaceId String    @map("workspace_id")
+  platform    String // instagram | facebook | threads
+  handle      String?
+  externalId  String?   @map("external_id")
+  accessToken String?   @map("access_token") // sealed by secretBox
+  tokenExpiry DateTime? @map("token_expiry") @db.Timestamptz
+  status      String    @default("disconnected") // disconnected | connected | expired
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([workspaceId, platform, handle])
+  @@index([workspaceId])
+  @@map("social_accounts")
+}
+
+model SocialPost {
+  id          String    @id @default(uuid())
+  workspaceId String    @map("workspace_id")
+  body        String
+  mediaUrl    String?   @map("media_url")
+  platforms   String[]  @default([])
+  status      String    @default("draft") // draft | pending_approval | approved | scheduled | published | failed
+  scheduledAt DateTime? @map("scheduled_at") @db.Timestamptz
+  publishedAt DateTime? @map("published_at") @db.Timestamptz
+  results     Json      @default("{}")
+  createdBy   String?   @map("created_by")
+  approvedBy  String?   @map("approved_by")
+  approvedAt  DateTime? @map("approved_at") @db.Timestamptz
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([workspaceId, status])
+  @@index([status, scheduledAt])
+  @@map("social_posts")
+}

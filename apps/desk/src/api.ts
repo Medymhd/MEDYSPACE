@@ -183,3 +183,69 @@ export async function sendDraft(id: string): Promise<{ ok: true } | { ok: false;
     return { ok: false, error: "network_error" };
   }
 }
+
+export interface SocialPost {
+  id: string;
+  body: string;
+  mediaUrl: string | null;
+  platforms: string[];
+  status: string;
+  scheduledAt: string | null;
+  publishedAt: string | null;
+  results: Record<string, { ok: boolean; id?: string; error?: string }>;
+}
+
+export interface SocialAccount {
+  id: string;
+  platform: string;
+  handle: string | null;
+  status: string;
+  connected: boolean;
+}
+
+export async function listSocialPosts(): Promise<SocialPost[] | null> {
+  const data = await request<{ posts: SocialPost[] }>(`/v1/social/posts?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.posts ?? null;
+}
+
+export async function listSocialAccounts(): Promise<SocialAccount[] | null> {
+  const data = await request<{ accounts: SocialAccount[] }>(`/v1/social/accounts?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.accounts ?? null;
+}
+
+export async function createSocialPost(input: {
+  body: string;
+  platforms: string[];
+  mediaUrl?: string;
+  scheduledAt?: string | null;
+}): Promise<SocialPost | null> {
+  const data = await request<{ post: SocialPost }>(`/v1/social/posts`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), ...input }),
+  });
+  return data?.post ?? null;
+}
+
+export async function submitSocialPost(id: string): Promise<SocialPost | null> {
+  const data = await request<{ post: SocialPost }>(`/v1/social/posts/${encodeURIComponent(id)}/submit`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws() }),
+  });
+  return data?.post ?? null;
+}
+
+export async function approveSocialPost(id: string): Promise<SocialPost | null> {
+  const data = await request<{ post: SocialPost }>(`/v1/social/posts/${encodeURIComponent(id)}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws() }),
+  });
+  return data?.post ?? null;
+}
+
+export async function publishSocialPost(id: string): Promise<SocialPost | null> {
+  const data = await request<{ post: SocialPost }>(`/v1/social/posts/${encodeURIComponent(id)}/publish`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws() }),
+  });
+  return data?.post ?? null;
+}
