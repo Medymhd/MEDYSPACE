@@ -15,7 +15,7 @@ import { browserRoutes } from "./routes/browser.js";
 import { sttRelayRoutes } from "./routes/sttRelay.js";
 import { visionRoutes } from "./routes/vision.js";
 import { recallRoutes } from "./routes/recall.js";
-import { profileRoutes } from "./routes/profile.js";
+import { socialRoutes } from "./routes/social.js";import { profileRoutes } from "./routes/profile.js";
 import { contextRoutes } from "./routes/contexts.js";
 import { startModelProbeScheduler } from "./ai/modelProbeScheduler.js";
 import { registerRealtime, bootWarmStt } from "./realtime/ws.js";
@@ -113,6 +113,8 @@ async function buildApp() {
 
   registerAuth(app);
   registerWorkspaceGuard(app, prisma);
+
+  socialRoutes(app, prisma);
 
   workspaceRoutes(app, prisma);
   providerRoutes(app, prisma);
