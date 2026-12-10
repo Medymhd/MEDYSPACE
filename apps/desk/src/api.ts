@@ -249,3 +249,16 @@ export async function publishSocialPost(id: string): Promise<SocialPost | null> 
   });
   return data?.post ?? null;
 }
+
+export async function createSocialAccount(input: {
+  platform: string;
+  handle?: string;
+  externalId: string;
+  accessToken: string;
+}): Promise<SocialAccount | null> {
+  const data = await request<{ account: SocialAccount }>(`/v1/social/accounts`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), ...input }),
+  });
+  return data?.account ?? null;
+}
