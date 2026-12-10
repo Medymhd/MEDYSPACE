@@ -4,9 +4,23 @@ import { constantTimeEqual } from "@app/security";
 import { env } from "../env.js";
 import { secretBox } from "../secrets.js";
 import { publishTo } from "../social/meta.js";
+import { draftSocialPost } from "../social/draft.js";
 
 const PLATFORMS = new Set(["instagram", "facebook", "threads"]);
 const EDITABLE = new Set(["draft", "pending_approval", "scheduled", "failed"]);
+
+/** Simple in-process cap: 30 drafts per workspace per hour. */
+const draftUsage = new Map<string, { count: number; resetAt: number }>();
+function draftsLimited(workspaceId: string): boolean {
+  const now = Date.now();
+  const entry = draftUsage.get(workspaceId);
+  if (!entry || entry.resetAt < now) {
+    draftUsage.set(workspaceId, { count: 1, resetAt: now + 60 * 60 * 1000 });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > 30;
+}
 
 function bodyOf(req: FastifyRequest): Record<string, unknown> {
   const body = (req.body ?? {}) as unknown;
@@ -81,6 +95,41 @@ async function publishPost(db: PrismaClient, post: Record<string, any>): Promise
 }
 
 export function socialRoutes(app: FastifyInstance, db: PrismaClient): void {
+  // ── drafting ──────────────────────────────────────────────────────────
+  /** Writes one post from workspace memory. The model never sees the internet. */
+  app.post("/v1/social/draft", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    const brief = text(body.brief);
+    const platform = text(body.platform) || "instagram";
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    if (!brief) return reply.status(400).send({ error: "brief required" });
+    if (!PLATFORMS.has(platform)) return reply.status(400).send({ error: "unsupported_platform" });
+    if (draftsLimited(workspaceId)) return reply.status(429).send({ error: "draft_limit", hint: "30 drafts per hour" });
+
+    const facts = await db.workspaceFact.findMany({
+      where: { workspaceId, active: true },
+      select: { kind: true, title: true, body: true },
+    });
+    if (facts.length === 0) {
+      return reply.status(409).send({
+        error: "memory_empty",
+        hint: "Load the MEDYSPACE defaults in Memory before drafting",
+      });
+    }
+
+    try {
+      const draft = await draftSocialPost({ facts, brief, platform });
+      return reply.send(draft);
+    } catch (error) {
+      const message = String((error as Error).message ?? error);
+      if (message === "no_llm_configured") {
+        return reply.status(503).send({ error: "no_llm_configured", hint: "set GROQ_API_KEY or GEMINI_API_KEY" });
+      }
+      return reply.status(502).send({ error: "draft_failed", message });
+    }
+  });
+
   // ── accounts ──────────────────────────────────────────────────────────
   app.get("/v1/social/accounts", async (req, reply) => {
     const workspaceId = workspaceOf(req, {});

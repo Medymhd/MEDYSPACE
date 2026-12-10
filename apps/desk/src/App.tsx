@@ -8,6 +8,7 @@ import {
   createSocialPost,
   createMemoryFact,
   deleteMemoryFact,
+  draftSocialPost,
   getToken,
   listDrafts,
   listLeads,
@@ -112,6 +113,8 @@ export default function App() {
   const [postPlatforms, setPostPlatforms] = useState<string[]>(["instagram"]);
   const [postMedia, setPostMedia] = useState("");
   const [postWhen, setPostWhen] = useState("");
+  const [draftBrief, setDraftBrief] = useState("");
+  const [drafting, setDrafting] = useState(false);
   const [loading, setLoading] = useState(false);
   const [accountPlatform, setAccountPlatform] = useState("instagram");
   const [accountHandle, setAccountHandle] = useState("");
@@ -155,8 +158,26 @@ export default function App() {
     setSocialAccounts(a);
   }
 
-  async function onCreatePost(event: FormEvent) {
-    event.preventDefault();
+  async function onDraft() {
+    if (!draftBrief.trim()) return;
+    setDrafting(true);
+    const result = await draftSocialPost(draftBrief.trim(), postPlatforms[0] ?? "instagram");
+    setDrafting(false);
+    if (!result.text) {
+      setNotice(
+        result.error === "memory_empty"
+          ? "Load the company facts in Memory before drafting."
+          : result.error === "no_llm_configured"
+            ? "No drafting provider is configured on the API."
+            : "Draft failed. Try again."
+      );
+      return;
+    }
+    setPostBody(result.text);
+    setNotice(`Drafted with ${result.provider ?? "the model"}. Edit it before saving.`);
+  }
+
+  async function onCreatePost(event: FormEvent) {    event.preventDefault();
     if (!postBody.trim() || postPlatforms.length === 0) return;
     setBusy(true);
     const created = await createSocialPost({
@@ -478,6 +499,20 @@ export default function App() {
               <div className="social-layout">
               <div className="card col">
                 <span className="kicker">New post</span>
+                <div className="col" style={{ gap: 8 }}>
+                  <input
+                    value={draftBrief}
+                    onChange={(event) => setDraftBrief(event.target.value)}
+                    placeholder="Brief: what should this post say?"
+                    style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                  />
+                  <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+                    <button className="ghost" type="button" onClick={onDraft} disabled={drafting || !draftBrief.trim()}>
+                      {drafting ? "Drafting…" : "Draft with AI"}
+                    </button>
+                    <span className="fd-note">Grounded in Memory; nothing posts without approval.</span>
+                  </div>
+                </div>
                 <form className="col" style={{ gap: 10 }} onSubmit={onCreatePost}>
                   <textarea
                     rows={4}

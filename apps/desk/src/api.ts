@@ -315,3 +315,27 @@ export async function listMemoryNotes(): Promise<WorkspaceNote[] | null> {
 export async function runHeartbeat(): Promise<{ note: WorkspaceNote } | null> {
   return request(`/v1/memory/heartbeat`, { method: "POST", body: JSON.stringify({ workspaceId: ws() }) });
 }
+
+export async function draftSocialPost(
+  brief: string,
+  platform: string
+): Promise<{ text?: string; provider?: string; model?: string; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/social/draft`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify({ workspaceId: ws(), brief, platform }),
+    });
+    const data = (await res.json().catch(() => null)) as
+      | { text?: string; provider?: string; model?: string; error?: string }
+      | null;
+    if (!res.ok) return { error: data?.error ?? "draft_failed" };
+    return data ?? { error: "draft_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}

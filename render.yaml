@@ -59,3 +59,9 @@ services:
         sync: false
       - key: TELEGRAM_WORKSPACE_ID
         sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GEMINI_API_KEY
+        sync: false
