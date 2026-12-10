@@ -357,8 +357,8 @@ export default function App() {
           </div>
 
           {notice && (
-            <div className="card col" style={{ padding: "10px 14px" }}>
-              <span className="small">{notice}</span>
+            <div className="notice">
+              <span>{notice}</span>
             </div>
           )}
 
