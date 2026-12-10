@@ -53,6 +53,11 @@ export const env = {
     .map((value) => value.trim())
     .filter(Boolean),
   telegramWorkspace: process.env.TELEGRAM_WORKSPACE_ID ?? "",
+  /** Free-tier LLM keys for drafting. Groq first, Gemini as fallback. */
+  groqApiKey: process.env.GROQ_API_KEY ?? "",
+  groqModel: process.env.GROQ_MODEL ?? "openai/gpt-oss-20b",
+  geminiApiKey: process.env.GEMINI_API_KEY ?? "",
+  geminiModel: process.env.GEMINI_MODEL ?? "gemini-2.0-flash",
 } as const;
 
 if (env.nodeEnv === "production") {
