@@ -197,6 +197,76 @@ export function memoryRoutes(app: FastifyInstance, db: PrismaClient): void {
     return reply.send({ notes: rows });
   });
 
+  /**
+   * A deterministic check-in: reads what is actually waiting, writes today's
+   * note and returns the same brief. No model call, so it is free and cannot
+   * invent a number.
+   */
+  app.post("/v1/memory/heartbeat", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+
+    const [leadRows, draftRows, postRows, accountRows] = await Promise.all([
+      db.deskLead.findMany({ where: { workspaceId }, select: { stage: true } }),
+      db.deskDraft.findMany({ where: { workspaceId }, select: { status: true } }),
+      db.socialPost.findMany({ where: { workspaceId }, select: { status: true } }),
+      db.socialAccount.findMany({ where: { workspaceId, status: "connected" }, select: { platform: true } }),
+    ]);
+
+    const leads = leadRows.length;
+    const replied = leadRows.filter((row) => ["Replied", "Call booked", "Won"].includes(row.stage)).length;
+    const meetings = leadRows.filter((row) => ["Call booked", "Won"].includes(row.stage)).length;
+    const pendingDrafts = draftRows.filter((row) => row.status === "pending").length;
+    const awaitingPosts = postRows.filter((row) => ["draft", "pending_approval", "approved"].includes(row.status)).length;
+    const scheduledPosts = postRows.filter((row) => row.status === "scheduled").length;
+    const failedPosts = postRows.filter((row) => row.status === "failed").length;
+    const channels = accountRows.map((row) => row.platform);
+
+    const suggestion =
+      pendingDrafts > 0
+        ? "Review the drafts in Approvals; nothing sends without a human."
+        : awaitingPosts > 0
+          ? "Approve or reject the queued social posts."
+          : failedPosts > 0
+            ? "Fix the failed posts: connect the channel or correct the media URL."
+            : leads > 0
+              ? "Work the pipeline: open WhatsApp from a lead, send, then log the stage."
+              : "Add prospects with the screener, then review the brief.";
+
+    const now = new Date();
+    const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+
+    const lines = [
+      `Leads: ${leads} total, ${replied} replied, ${meetings} calls booked.`,
+      `Drafts: ${pendingDrafts} waiting for approval.`,
+      `Social: ${awaitingPosts} awaiting approval, ${scheduledPosts} scheduled, ${failedPosts} failed.`,
+      `Channels: ${channels.length ? channels.join(", ") : "none connected"}.`,
+      `Next: ${suggestion}`,
+    ];
+
+    const note = await db.workspaceNote.upsert({
+      where: { workspaceId_day: { workspaceId, day } },
+      update: { body: lines.join("\n") },
+      create: { workspaceId, day, body: lines.join("\n") },
+    });
+
+    return reply.send({
+      note,
+      brief: {
+        leads,
+        replied,
+        meetings,
+        pendingDrafts,
+        awaitingPosts,
+        scheduledPosts,
+        failedPosts,
+        channels,
+        suggestion,
+      },
+    });
+  });
+
   app.put("/v1/memory/notes", async (req, reply) => {
     const body = bodyOf(req);
     const workspaceId = workspaceOf(req, body);
