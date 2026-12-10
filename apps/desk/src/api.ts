@@ -262,3 +262,40 @@ export async function createSocialAccount(input: {
   });
   return data?.account ?? null;
 }
+
+export interface WorkspaceFact {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  source: string | null;
+  active: boolean;
+}
+
+export async function listMemoryFacts(): Promise<WorkspaceFact[] | null> {
+  const data = await request<{ facts: WorkspaceFact[] }>(`/v1/memory/facts?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.facts ?? null;
+}
+
+export async function seedMemory(): Promise<{ created: number; updated: number; total: number } | null> {
+  return request(`/v1/memory/seed`, { method: "POST", body: JSON.stringify({ workspaceId: ws() }) });
+}
+
+export async function createMemoryFact(input: {
+  kind: string;
+  title: string;
+  body: string;
+}): Promise<WorkspaceFact | null> {
+  const data = await request<{ fact: WorkspaceFact }>(`/v1/memory/facts`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), ...input }),
+  });
+  return data?.fact ?? null;
+}
+
+export async function deleteMemoryFact(id: string): Promise<boolean> {
+  const data = await request<{ ok: boolean }>(`/v1/memory/facts/${encodeURIComponent(id)}?workspaceId=${encodeURIComponent(ws())}`, {
+    method: "DELETE",
+  });
+  return Boolean(data?.ok);
+}

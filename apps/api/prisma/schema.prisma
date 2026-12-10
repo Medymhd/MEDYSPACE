@@ -527,3 +527,34 @@ model SocialPost {
   @@index([status, scheduledAt])
   @@map("social_posts")
 }
+
+/// Company memory. Facts the agents are allowed to state, in their own words:
+/// services, proof, pricing rules, voice rules. The seed rows are truthful by
+/// construction and the unique key makes seeding idempotent.
+model WorkspaceFact {
+  id          String   @id @default(uuid())
+  workspaceId String   @map("workspace_id")
+  kind        String // fact | proof | rule | voice
+  title       String
+  body        String
+  source      String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([workspaceId, kind, title])
+  @@index([workspaceId, kind])
+  @@map("workspace_facts")
+}
+
+/// Daily notes, the short log a heartbeat agent writes and the next plan reads.
+model WorkspaceNote {
+  id          String   @id @default(uuid())
+  workspaceId String   @map("workspace_id")
+  day         DateTime @db.Date
+  body        String
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([workspaceId, day])
+  @@map("workspace_notes")
+}
