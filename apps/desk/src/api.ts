@@ -299,3 +299,19 @@ export async function deleteMemoryFact(id: string): Promise<boolean> {
   });
   return Boolean(data?.ok);
 }
+
+export interface WorkspaceNote {
+  id: string;
+  day: string;
+  body: string;
+  createdAt: string;
+}
+
+export async function listMemoryNotes(): Promise<WorkspaceNote[] | null> {
+  const data = await request<{ notes: WorkspaceNote[] }>(`/v1/memory/notes?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.notes ?? null;
+}
+
+export async function runHeartbeat(): Promise<{ note: WorkspaceNote } | null> {
+  return request(`/v1/memory/heartbeat`, { method: "POST", body: JSON.stringify({ workspaceId: ws() }) });
+}

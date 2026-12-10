@@ -12,10 +12,12 @@ import {
   listDrafts,
   listLeads,
   listMemoryFacts,
+  listMemoryNotes,
   listSocialAccounts,
   listSocialPosts,
   listThreads,
   publishSocialPost,
+  runHeartbeat,
   seedMemory,
   sendDraft,
   signIn,
@@ -27,6 +29,7 @@ import {
   type SocialPost,
   type Thread,
   type WorkspaceFact,
+  type WorkspaceNote,
 } from "./api";
 
 type Screen = "pipeline" | "inbox" | "social" | "memory" | "campaigns" | "approvals" | "settings";
@@ -115,6 +118,7 @@ export default function App() {
   const [accountToken, setAccountToken] = useState("");
   const [accountBusy, setAccountBusy] = useState(false);
   const [facts, setFacts] = useState<WorkspaceFact[] | null>(null);
+  const [notes, setNotes] = useState<WorkspaceNote[] | null>(null);
   const [factKind, setFactKind] = useState("fact");
   const [factTitle, setFactTitle] = useState("");
   const [factBody, setFactBody] = useState("");
@@ -124,13 +128,14 @@ export default function App() {
 
   async function load() {
     if (!apiEnabled() || !getToken()) return;
-    const [l, t, d, p, a, f] = await Promise.all([
+    const [l, t, d, p, a, f, n] = await Promise.all([
       listLeads(),
       listThreads(),
       listDrafts(),
       listSocialPosts(),
       listSocialAccounts(),
       listMemoryFacts(),
+      listMemoryNotes(),
     ]);
     setLeads(l);
     setThreads(t);
@@ -138,6 +143,7 @@ export default function App() {
     setSocialPosts(p);
     setSocialAccounts(a);
     setFacts(f);
+    setNotes(n);
   }
 
   async function refreshSocial() {
@@ -253,7 +259,21 @@ export default function App() {
   }
 
   async function refreshMemory() {
-    setFacts(await listMemoryFacts());
+    const [f, n] = await Promise.all([listMemoryFacts(), listMemoryNotes()]);
+    setFacts(f);
+    setNotes(n);
+  }
+
+  async function onRunHeartbeat() {
+    setMemoryBusy(true);
+    const result = await runHeartbeat();
+    setMemoryBusy(false);
+    if (!result) {
+      setNotice("Check-in failed.");
+      return;
+    }
+    await refreshMemory();
+    setNotice("Check-in written to today's note.");
   }
 
   async function onSeedMemory() {
@@ -549,6 +569,21 @@ export default function App() {
                   <h2>What the agents may say.</h2>
                 </div>
                 <span className="small muted">{facts?.length ?? 0} facts</span>
+              </div>
+
+              <div className="card col">
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="kicker">Daily check-in</span>
+                  <button className="primary" type="button" onClick={onRunHeartbeat} disabled={memoryBusy}>
+                    {memoryBusy ? "Checking…" : "Run check-in"}
+                  </button>
+                </div>
+                <span className="fd-note">Deterministic: counts come from the database, not a model.</span>
+                {notes?.[0] ? (
+                  <pre style={{ whiteSpace: "pre-wrap", margin: 0, font: "inherit" }}>{notes[0].body}</pre>
+                ) : (
+                  <span className="small muted">No note yet. Run a check-in.</span>
+                )}
               </div>
 
               <div className="card col">
