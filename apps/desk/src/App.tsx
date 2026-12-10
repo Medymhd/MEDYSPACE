@@ -112,6 +112,7 @@ export default function App() {
   const [postPlatforms, setPostPlatforms] = useState<string[]>(["instagram"]);
   const [postMedia, setPostMedia] = useState("");
   const [postWhen, setPostWhen] = useState("");
+  const [loading, setLoading] = useState(false);
   const [accountPlatform, setAccountPlatform] = useState("instagram");
   const [accountHandle, setAccountHandle] = useState("");
   const [accountExternal, setAccountExternal] = useState("");
@@ -128,6 +129,7 @@ export default function App() {
 
   async function load() {
     if (!apiEnabled() || !getToken()) return;
+    setLoading(true);
     const [l, t, d, p, a, f, n] = await Promise.all([
       listLeads(),
       listThreads(),
@@ -144,6 +146,7 @@ export default function App() {
     setSocialAccounts(a);
     setFacts(f);
     setNotes(n);
+    setLoading(false);
   }
 
   async function refreshSocial() {
@@ -361,6 +364,7 @@ export default function App() {
               <span>{notice}</span>
             </div>
           )}
+          {loading && <div className="loading">Loading live desk…</div>}
 
           {screen === "pipeline" && (
             <section className="col">
@@ -392,6 +396,15 @@ export default function App() {
                       <tr><th>Business</th><th>Category</th><th>Area</th><th>Source</th><th>Stage</th></tr>
                     </thead>
                     <tbody>
+                      {leads && leads.length === 0 && (
+                        <tr>
+                          <td colSpan={5}>
+                            <div className="empty">
+                              No leads yet. Import a screened batch, or add one through the API.
+                            </div>
+                          </td>
+                        </tr>
+                      )}
                       {shownLeads.map((lead) => (
                         <tr key={lead.id}>
                           <td><b>{lead.business}</b></td>
@@ -420,6 +433,9 @@ export default function App() {
               <div className="fd-split">
                 <div className="card col">
                   <span className="kicker">Threads</span>
+                  {threads && threads.length === 0 && (
+                    <div className="empty">No replies yet. When someone answers, the thread lands here.</div>
+                  )}
                   {shownThreads.map((thread) => (
                     <div className="fd-thread" key={thread.id}>
                       <div className="row" style={{ justifyContent: "space-between" }}>
@@ -459,6 +475,7 @@ export default function App() {
                 <span className="small muted">Instagram · Facebook · Threads</span>
               </div>
 
+              <div className="social-layout">
               <div className="card col">
                 <span className="kicker">New post</span>
                 <form className="col" style={{ gap: 10 }} onSubmit={onCreatePost}>
@@ -471,18 +488,19 @@ export default function App() {
                   />
                   <div className="row" style={{ gap: 14, flexWrap: "wrap" }}>
                     {["instagram", "facebook", "threads"].map((platform) => (
-                      <label key={platform} className="small" style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                        <input
-                          type="checkbox"
-                          checked={postPlatforms.includes(platform)}
-                          onChange={(event) =>
-                            setPostPlatforms((rows) =>
-                              event.target.checked ? [...rows, platform] : rows.filter((row) => row !== platform)
-                            )
-                          }
-                        />
+                      <button
+                        key={platform}
+                        type="button"
+                        className={`chip${postPlatforms.includes(platform) ? " on" : ""}`}
+                        aria-pressed={postPlatforms.includes(platform)}
+                        onClick={() =>
+                          setPostPlatforms((rows) =>
+                            rows.includes(platform) ? rows.filter((row) => row !== platform) : [...rows, platform]
+                          )
+                        }
+                      >
                         {platform}
-                      </label>
+                      </button>
                     ))}
                   </div>
                   <input
@@ -555,8 +573,13 @@ export default function App() {
                     </div>
                   </div>
                 ))}
-                {socialPosts && socialPosts.length === 0 && <p className="small muted">No posts yet.</p>}
+                {socialPosts && socialPosts.length === 0 && (
+                  <div className="empty">
+                    Nothing queued yet. Write the first post on the left; it stays a draft until you approve it.
+                  </div>
+                )}
                 {!live && <p className="small muted">Sign in from Settings to load live posts.</p>}
+              </div>
               </div>
             </section>
           )}
@@ -586,6 +609,7 @@ export default function App() {
                 )}
               </div>
 
+              <div className="memory-layout">
               <div className="card col">
                 <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
                   <span className="kicker">Company facts</span>
@@ -596,7 +620,11 @@ export default function App() {
                 <span className="fd-note">
                   Idempotent: pressing it again updates the canonical rows instead of duplicating them.
                 </span>
-                {(!facts || facts.length === 0) && <span className="small muted">No memory yet.</span>}
+                {(!facts || facts.length === 0) && (
+                  <div className="empty">
+                    No facts yet. Load the MEDYSPACE defaults, or add the first fact on the right.
+                  </div>
+                )}
                 {["fact", "proof", "rule", "voice"].map((kind) => {
                   const rows = (facts ?? []).filter((fact) => fact.kind === kind);
                   if (rows.length === 0) return null;
@@ -650,6 +678,7 @@ export default function App() {
                   </button>
                 </form>
               </div>
+              </div>
             </section>
           )}
 
@@ -696,6 +725,11 @@ export default function App() {
               </div>
 
               <div className="fd-grid fd-grid--2">
+                {drafts && drafts.length === 0 && (
+                  <div className="empty">
+                    Nothing waiting. New drafts land here before anything can send.
+                  </div>
+                )}
                 {shownDrafts.map((draft) => (
                   <div className="card col" key={draft.id}>
                     <div className="row" style={{ justifyContent: "space-between" }}>
