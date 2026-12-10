@@ -4,6 +4,7 @@ import {
   apiEnabled,
   approveSocialPost,
   clearSession,
+  createSocialAccount,
   createSocialPost,
   getToken,
   listDrafts,
@@ -102,6 +103,11 @@ export default function App() {
   const [postPlatforms, setPostPlatforms] = useState<string[]>(["instagram"]);
   const [postMedia, setPostMedia] = useState("");
   const [postWhen, setPostWhen] = useState("");
+  const [accountPlatform, setAccountPlatform] = useState("instagram");
+  const [accountHandle, setAccountHandle] = useState("");
+  const [accountExternal, setAccountExternal] = useState("");
+  const [accountToken, setAccountToken] = useState("");
+  const [accountBusy, setAccountBusy] = useState(false);
 
   const live = Boolean(getToken() && (leads || threads || drafts || socialPosts));
 
@@ -149,8 +155,7 @@ export default function App() {
     setNotice("Draft saved. Submit it for approval when ready.");
   }
 
-  async function onPostAction(id: string, action: "submit" | "approve" | "publish") {
-    const fn = action === "submit" ? submitSocialPost : action === "approve" ? approveSocialPost : publishSocialPost;
+  async function onPostAction(id: string, action: "submit" | "approve" | "publish") {    const fn = action === "submit" ? submitSocialPost : action === "approve" ? approveSocialPost : publishSocialPost;
     const updated = await fn(id);
     if (!updated) {
       setNotice("That action did not go through.");
@@ -211,6 +216,28 @@ export default function App() {
         ? `Nothing sent: ${draft.channel} is not connected yet.`
         : `Nothing sent (${result.error}). The draft is still here.`,
     );
+  }
+
+  async function onConnectAccount(event: FormEvent) {
+    event.preventDefault();
+    if (!accountExternal.trim() || !accountToken.trim()) return;
+    setAccountBusy(true);
+    const created = await createSocialAccount({
+      platform: accountPlatform,
+      handle: accountHandle.trim() || undefined,
+      externalId: accountExternal.trim(),
+      accessToken: accountToken.trim(),
+    });
+    setAccountBusy(false);
+    if (!created) {
+      setNotice("Could not connect that channel. Check the id and token.");
+      return;
+    }
+    setAccountToken("");
+    setAccountExternal("");
+    setAccountHandle("");
+    await refreshSocial();
+    setNotice(`${created.platform} connected.`);
   }
 
   const shownLeads = leads ?? PREVIEW_LEADS;
@@ -608,18 +635,61 @@ export default function App() {
                   )}
 
                   <span className="kicker" style={{ marginTop: 12 }}>Channels</span>
-                  {[
-                    ["Email (Gmail)", "Not connected"],
-                    ["Calendar", "Not connected"],
-                    ["WhatsApp Business", "Not connected"],
-                    ["LinkedIn", "Manual"],
-                  ].map(([name, status]) => (
-                    <div className="row" key={name} style={{ justifyContent: "space-between" }}>
-                      <span className="small">{name}</span>
-                      <Pill tone={status === "Manual" ? "neutral" : "warn"}>{status}</Pill>
+                  {(socialAccounts ?? []).map((account) => (
+                    <div className="row" key={account.id} style={{ justifyContent: "space-between" }}>
+                      <span className="small">
+                        {account.platform}
+                        {account.handle ? ` · @${account.handle}` : ""}
+                      </span>
+                      <Pill tone={account.connected ? "good" : "warn"}>
+                        {account.connected ? "connected" : account.status}
+                      </Pill>
                     </div>
                   ))}
-                  <span className="fd-note">Channel adapters land next; until then nothing sends.</span>
+                  {(!socialAccounts || socialAccounts.length === 0) && (
+                    <span className="small muted">No accounts connected yet.</span>
+                  )}
+
+                  <form className="col" style={{ gap: 8, marginTop: 8 }} onSubmit={onConnectAccount}>
+                    <select
+                      value={accountPlatform}
+                      onChange={(event) => setAccountPlatform(event.target.value)}
+                      style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                    >
+                      <option value="instagram">Instagram</option>
+                      <option value="facebook">Facebook page</option>
+                      <option value="threads">Threads</option>
+                    </select>
+                    <input
+                      placeholder="Handle (optional)"
+                      value={accountHandle}
+                      onChange={(event) => setAccountHandle(event.target.value)}
+                      style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                    />
+                    <input
+                      placeholder="IG user id / Page id"
+                      value={accountExternal}
+                      onChange={(event) => setAccountExternal(event.target.value)}
+                      style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                    />
+                    <input
+                      type="password"
+                      placeholder="Access token"
+                      value={accountToken}
+                      onChange={(event) => setAccountToken(event.target.value)}
+                      style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                    />
+                    <button
+                      className="primary"
+                      type="submit"
+                      disabled={accountBusy || !accountExternal.trim() || !accountToken.trim()}
+                    >
+                      {accountBusy ? "Connecting…" : "Connect channel"}
+                    </button>
+                  </form>
+                  <span className="fd-note">
+                    Tokens are sealed before storage and never returned by the API.
+                  </span>
                 </div>
               </div>
             </section>

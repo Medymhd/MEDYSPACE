@@ -47,7 +47,13 @@ async function publishPost(db: PrismaClient, post: Record<string, any>): Promise
       results[platform] = { ok: false, error: "channel_not_connected" };
       continue;
     }
-    const token = secretBox.open(account.accessToken);
+    const token = (() => {
+      try {
+        return secretBox.open(account.accessToken);
+      } catch {
+        return null;
+      }
+    })();
     if (!token || !account.externalId) {
       results[platform] = { ok: false, error: "token_unreadable" };
       continue;
@@ -94,7 +100,7 @@ export function socialRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!externalId || !accessToken) return reply.status(400).send({ error: "externalId and accessToken required" });
 
     const handle = text(body.handle) || null;
-    const sealed = String(secretBox.seal(accessToken));
+    const sealed = secretBox.seal(accessToken).sealed;
     const existing = await db.socialAccount.findFirst({ where: { workspaceId, platform, handle } });
     const row = existing
       ? await db.socialAccount.update({
@@ -124,7 +130,7 @@ export function socialRoutes(app: FastifyInstance, db: PrismaClient): void {
 
     const data: Record<string, unknown> = {};
     if (typeof body.accessToken === "string" && body.accessToken) {
-      data.accessToken = String(secretBox.seal(body.accessToken));
+      data.accessToken = secretBox.seal(body.accessToken).sealed;
       data.status = "connected";
     }
     if (typeof body.externalId === "string") data.externalId = body.externalId;
