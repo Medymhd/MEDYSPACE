@@ -6,13 +6,17 @@ import {
   clearSession,
   createSocialAccount,
   createSocialPost,
+  createMemoryFact,
+  deleteMemoryFact,
   getToken,
   listDrafts,
   listLeads,
+  listMemoryFacts,
   listSocialAccounts,
   listSocialPosts,
   listThreads,
   publishSocialPost,
+  seedMemory,
   sendDraft,
   signIn,
   submitSocialPost,
@@ -22,14 +26,16 @@ import {
   type SocialAccount,
   type SocialPost,
   type Thread,
+  type WorkspaceFact,
 } from "./api";
 
-type Screen = "pipeline" | "inbox" | "social" | "campaigns" | "approvals" | "settings";
+type Screen = "pipeline" | "inbox" | "social" | "memory" | "campaigns" | "approvals" | "settings";
 
 const NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
   { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
   { id: "social", label: "Social", hint: "Post and approve" },
+  { id: "memory", label: "Memory", hint: "What the agents may say" },
   { id: "campaigns", label: "Campaigns", hint: "Sequences" },
   { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
   { id: "settings", label: "Settings", hint: "Persona and channels" },
@@ -108,23 +114,30 @@ export default function App() {
   const [accountExternal, setAccountExternal] = useState("");
   const [accountToken, setAccountToken] = useState("");
   const [accountBusy, setAccountBusy] = useState(false);
+  const [facts, setFacts] = useState<WorkspaceFact[] | null>(null);
+  const [factKind, setFactKind] = useState("fact");
+  const [factTitle, setFactTitle] = useState("");
+  const [factBody, setFactBody] = useState("");
+  const [memoryBusy, setMemoryBusy] = useState(false);
 
-  const live = Boolean(getToken() && (leads || threads || drafts || socialPosts));
+  const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts));
 
   async function load() {
     if (!apiEnabled() || !getToken()) return;
-    const [l, t, d, p, a] = await Promise.all([
+    const [l, t, d, p, a, f] = await Promise.all([
       listLeads(),
       listThreads(),
       listDrafts(),
       listSocialPosts(),
       listSocialAccounts(),
+      listMemoryFacts(),
     ]);
     setLeads(l);
     setThreads(t);
     setDrafts(d);
     setSocialPosts(p);
     setSocialAccounts(a);
+    setFacts(f);
   }
 
   async function refreshSocial() {
@@ -218,8 +231,7 @@ export default function App() {
     );
   }
 
-  async function onConnectAccount(event: FormEvent) {
-    event.preventDefault();
+  async function onConnectAccount(event: FormEvent) {    event.preventDefault();
     if (!accountExternal.trim() || !accountToken.trim()) return;
     setAccountBusy(true);
     const created = await createSocialAccount({
@@ -238,6 +250,49 @@ export default function App() {
     setAccountHandle("");
     await refreshSocial();
     setNotice(`${created.platform} connected.`);
+  }
+
+  async function refreshMemory() {
+    setFacts(await listMemoryFacts());
+  }
+
+  async function onSeedMemory() {
+    setMemoryBusy(true);
+    const result = await seedMemory();
+    setMemoryBusy(false);
+    if (!result) {
+      setNotice("Could not load the default facts.");
+      return;
+    }
+    await refreshMemory();
+    setNotice(`Memory: ${result.created} created, ${result.updated} updated.`);
+  }
+
+  async function onCreateFact(event: FormEvent) {
+    event.preventDefault();
+    if (!factTitle.trim() || !factBody.trim()) return;
+    const created = await createMemoryFact({
+      kind: factKind,
+      title: factTitle.trim(),
+      body: factBody.trim(),
+    });
+    if (!created) {
+      setNotice("Could not save that fact.");
+      return;
+    }
+    setFactTitle("");
+    setFactBody("");
+    await refreshMemory();
+    setNotice("Fact saved.");
+  }
+
+  async function onDeleteFact(id: string) {
+    const ok = await deleteMemoryFact(id);
+    if (!ok) {
+      setNotice("Could not remove that fact.");
+      return;
+    }
+    await refreshMemory();
   }
 
   const shownLeads = leads ?? PREVIEW_LEADS;
@@ -482,6 +537,83 @@ export default function App() {
                 ))}
                 {socialPosts && socialPosts.length === 0 && <p className="small muted">No posts yet.</p>}
                 {!live && <p className="small muted">Sign in from Settings to load live posts.</p>}
+              </div>
+            </section>
+          )}
+
+          {screen === "memory" && (
+            <section className="col">
+              <div className="page-header">
+                <div className="titles">
+                  <span className="kicker">Memory</span>
+                  <h2>What the agents may say.</h2>
+                </div>
+                <span className="small muted">{facts?.length ?? 0} facts</span>
+              </div>
+
+              <div className="card col">
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                  <span className="kicker">Company facts</span>
+                  <button className="primary" type="button" onClick={onSeedMemory} disabled={memoryBusy}>
+                    {memoryBusy ? "Loading…" : "Load MEDYSPACE defaults"}
+                  </button>
+                </div>
+                <span className="fd-note">
+                  Idempotent: pressing it again updates the canonical rows instead of duplicating them.
+                </span>
+                {(!facts || facts.length === 0) && <span className="small muted">No memory yet.</span>}
+                {["fact", "proof", "rule", "voice"].map((kind) => {
+                  const rows = (facts ?? []).filter((fact) => fact.kind === kind);
+                  if (rows.length === 0) return null;
+                  return (
+                    <div className="col" key={kind} style={{ gap: 8, marginTop: 12 }}>
+                      <span className="kicker">{kind}</span>
+                      {rows.map((fact) => (
+                        <div className="fd-thread" key={fact.id}>
+                          <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                            <b className="small">{fact.title}</b>
+                            <button className="ghost" type="button" onClick={() => onDeleteFact(fact.id)}>
+                              Remove
+                            </button>
+                          </div>
+                          <span className="small muted">{fact.body}</span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="card col">
+                <span className="kicker">Add a fact</span>
+                <form className="col" style={{ gap: 8 }} onSubmit={onCreateFact}>
+                  <select
+                    value={factKind}
+                    onChange={(event) => setFactKind(event.target.value)}
+                    style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                  >
+                    <option value="fact">Fact</option>
+                    <option value="proof">Proof</option>
+                    <option value="rule">Rule</option>
+                    <option value="voice">Voice</option>
+                  </select>
+                  <input
+                    placeholder="Title"
+                    value={factTitle}
+                    onChange={(event) => setFactTitle(event.target.value)}
+                    style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                  />
+                  <textarea
+                    rows={3}
+                    placeholder="What is true, in one short paragraph"
+                    value={factBody}
+                    onChange={(event) => setFactBody(event.target.value)}
+                    style={{ padding: "10px 12px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", font: "inherit" }}
+                  />
+                  <button className="primary" type="submit" disabled={!factTitle.trim() || !factBody.trim()}>
+                    Save fact
+                  </button>
+                </form>
               </div>
             </section>
           )}

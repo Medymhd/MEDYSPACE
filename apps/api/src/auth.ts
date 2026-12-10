@@ -69,7 +69,7 @@ export function registerAuth(app: FastifyInstance): void {
  */
 export function registerWorkspaceGuard(app: FastifyInstance, db: PrismaClient): void {
   app.addHook("preHandler", async (req, reply) => {
-    if (!req.url.startsWith("/v1/verticals") && !req.url.startsWith("/v1/social")) return;
+    if (!req.url.startsWith("/v1/verticals") && !req.url.startsWith("/v1/social") && !req.url.startsWith("/v1/memory")) return;
     if (req.url.startsWith("/v1/social/publish-due")) return;
 
     const user = req.user;
