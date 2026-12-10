@@ -51,3 +51,11 @@ services:
         generateValue: true
       - key: RELAY_HMAC_SECRET
         generateValue: true
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
+      - key: TELEGRAM_ALLOWED_CHATS
+        sync: false
+      - key: TELEGRAM_WORKSPACE_ID
+        sync: false

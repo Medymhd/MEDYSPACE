@@ -1,0 +1,39 @@
+TELEGRAM CONTROL BOT - SETUP
+============================
+
+1. Create the bot
+   - Open Telegram, talk to @BotFather
+   - /newbot, choose a name (MEDYSPACE Desk) and a username
+   - Copy the token
+
+2. Find your chat id
+   - Message @userinfobot, it replies with your numeric id
+
+3. Add to Render -> medyspace-api -> Environment
+   TELEGRAM_BOT_TOKEN       the token from BotFather
+   TELEGRAM_WEBHOOK_SECRET  any long random string (32+ chars)
+   TELEGRAM_ALLOWED_CHATS   your chat id (comma-separated for more people)
+   TELEGRAM_WORKSPACE_ID    73c77385-cd6d-48d2-bd37-ccccbc51aa8a
+
+   Save. Render restarts the service.
+
+4. Register the webhook (replace TOKEN and SECRET)
+   curl -X POST "https://api.telegram.org/botTOKEN/setWebhook" \
+     -d "url=https://api.medyspace.co.ke/v1/telegram/webhook" \
+     -d "secret_token=SECRET"
+
+   Check it:
+   curl "https://api.telegram.org/botTOKEN/getWebhookInfo"
+
+5. In the chat with your bot
+   /help
+   /status
+   /checkin
+   /pending
+   /approve <id>
+   /posts
+
+Notes
+- The webhook verifies Telegram's secret header, then checks your chat id.
+- /approve only approves; nothing sends until a channel is connected.
+- To disable the bot, remove TELEGRAM_BOT_TOKEN or call deleteWebhook.
