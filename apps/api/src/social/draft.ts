@@ -2,9 +2,10 @@
  * Social drafting.
  *
  * Grounded in workspace memory: the model may only use the facts it is given.
- * Provider chain: Groq -> OpenRouter (free router) -> Gemini. The first
- * configured provider that answers wins; with none configured the route says
- * so instead of inventing a post.
+ * Ranked free chain: Groq Qwen -> Groq 120B -> Groq 20B -> Gemini Flash ->
+ * OpenRouter pinned free -> OpenRouter auto router. First configured
+ * provider that answers wins; with none configured the route says so
+ * instead of inventing a post.
  */
 import { env } from "../env.js";
 
@@ -44,7 +45,7 @@ function userPrompt(facts: Fact[], brief: string, platform: string): string {
   ].join("\n");
 }
 
-async function callGroq(system: string, user: string): Promise<string> {
+async function callGroq(system: string, user: string, model: string): Promise<string> {
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -52,7 +53,7 @@ async function callGroq(system: string, user: string): Promise<string> {
       "content-type": "application/json",
     },
     body: JSON.stringify({
-      model: env.groqModel,
+      model,
       temperature: 0.6,
       max_tokens: 400,
       messages: [
@@ -92,7 +93,7 @@ async function callGemini(system: string, user: string): Promise<string> {
   return text.trim();
 }
 
-async function callOpenRouter(system: string, user: string): Promise<string> {
+async function callOpenRouter(system: string, user: string, model: string): Promise<string> {
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -101,7 +102,7 @@ async function callOpenRouter(system: string, user: string): Promise<string> {
       "x-title": "MEDYSPACE Desk",
     },
     body: JSON.stringify({
-      model: env.openrouterModel,
+      model,
       temperature: 0.6,
       max_tokens: 400,
       messages: [
@@ -128,19 +129,30 @@ export async function draftSocialPost(input: {
   const system = systemPrompt();
   const user = userPrompt(input.facts, input.brief, input.platform);
 
+  // Ranked free chain. Groq's per-model pools mean three models triple the
+  // daily budget; Gemini (known model, ~20/day free) outranks OpenRouter's
+  // auto router, which stays last because the routed model varies per call.
   const attempts: Array<() => Promise<string>> = [];
   const meta: Array<{ provider: string; model: string }> = [];
+  const add = (provider: string, model: string, run: () => Promise<string>) => {
+    attempts.push(run);
+    meta.push({ provider, model });
+  };
+
   if (env.groqApiKey) {
-    attempts.push(() => callGroq(system, user));
-    meta.push({ provider: "groq", model: env.groqModel });
-  }
-  if (env.openrouterApiKey) {
-    attempts.push(() => callOpenRouter(system, user));
-    meta.push({ provider: "openrouter", model: env.openrouterModel });
+    const groqModels = [...new Set([env.groqModel, "openai/gpt-oss-120b", "openai/gpt-oss-20b"])];
+    for (const model of groqModels) {
+      add("groq", model, () => callGroq(system, user, model));
+    }
   }
   if (env.geminiApiKey) {
-    attempts.push(() => callGemini(system, user));
-    meta.push({ provider: "gemini", model: env.geminiModel });
+    add("gemini", env.geminiModel, () => callGemini(system, user));
+  }
+  if (env.openrouterApiKey) {
+    const orModels = [...new Set([env.openrouterModel, "openrouter/free"])];
+    for (const model of orModels) {
+      add("openrouter", model, () => callOpenRouter(system, user, model));
+    }
   }
   if (attempts.length === 0) throw new Error("no_llm_configured");
 
