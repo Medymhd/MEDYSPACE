@@ -26,6 +26,7 @@ interface DeskDb {
     findMany(args?: { where?: Json; orderBy?: Json; take?: number }): Promise<DbRow[]>;
     findFirst(args: { where: Json }): Promise<DbRow | null>;
     update(args: { where: { id: string }; data: Json }): Promise<DbRow>;
+    delete(args: { where: { id: string } }): Promise<DbRow>;
     count(args?: { where?: Json }): Promise<number>;
   };
   deskThread: {
@@ -33,17 +34,22 @@ interface DeskDb {
     findMany(args?: { where?: Json; orderBy?: Json; take?: number; include?: Json }): Promise<DbRow[]>;
     findFirst(args: { where: Json }): Promise<DbRow | null>;
     update(args: { where: { id: string }; data: Json }): Promise<DbRow>;
+    delete(args: { where: { id: string } }): Promise<DbRow>;
+    deleteMany(args: { where: Json }): Promise<{ count: number }>;
     count(args?: { where?: Json }): Promise<number>;
   };
   deskMessage: {
     create(args: { data: Json }): Promise<DbRow>;
     findMany(args?: { where?: Json; orderBy?: Json; take?: number }): Promise<DbRow[]>;
+    deleteMany(args: { where: Json }): Promise<{ count: number }>;
   };
   deskDraft: {
     create(args: { data: Json }): Promise<DbRow>;
     findMany(args?: { where?: Json; orderBy?: Json; take?: number }): Promise<DbRow[]>;
     findFirst(args: { where: Json }): Promise<DbRow | null>;
     update(args: { where: { id: string }; data: Json }): Promise<DbRow>;
+    delete(args: { where: { id: string } }): Promise<DbRow>;
+    deleteMany(args: { where: Json }): Promise<{ count: number }>;
     count(args?: { where?: Json }): Promise<number>;
   };
   deskCampaign: {
@@ -192,6 +198,25 @@ export const vertical: VerticalRegistration = {
       reply.send({ lead: serialize(updated) });
     });
 
+    /** Remove a lead and everything attached to it (test/spam cleanup). */
+    register.delete("/leads/:id", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const workspaceId = workspaceIdOf(req);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const id = paramsOf(req).id ?? "";
+      const lead = await db.deskLead.findFirst({ where: { id, workspaceId } });
+      if (!lead) return reply.status(404).send({ error: "lead not found" });
+
+      await db.deskDraft.deleteMany({ where: { workspaceId, leadId: id } });
+      const threads = await db.deskThread.findMany({ where: { workspaceId, leadId: id } });
+      for (const thread of threads) {
+        await db.deskMessage.deleteMany({ where: { threadId: thread.id } });
+        await db.deskThread.delete({ where: { id: thread.id } });
+      }
+      await db.deskLead.delete({ where: { id } });
+      reply.send({ ok: true });
+    });
+
     // ── threads & messages ────────────────────────────────────────────────
     register.get("/threads", async (req, reply) => {
       if (!db) return noDb(reply);
@@ -223,6 +248,18 @@ export const vertical: VerticalRegistration = {
         data: { workspaceId, leadId, channel, subject: optional(body.subject), status: "open" },
       });
       reply.status(201).send({ thread: serialize(thread) });
+    });
+
+    register.delete("/threads/:id", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const workspaceId = workspaceIdOf(req);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const id = paramsOf(req).id ?? "";
+      const thread = await db.deskThread.findFirst({ where: { id, workspaceId } });
+      if (!thread) return reply.status(404).send({ error: "thread not found" });
+      await db.deskMessage.deleteMany({ where: { threadId: id } });
+      await db.deskThread.delete({ where: { id } });
+      reply.send({ ok: true });
     });
 
     register.get("/threads/:id/messages", async (req, reply) => {
@@ -340,6 +377,17 @@ export const vertical: VerticalRegistration = {
 
       const updated = await db.deskDraft.update({ where: { id }, data });
       reply.send({ draft: serialize(updated) });
+    });
+
+    register.delete("/drafts/:id", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const workspaceId = workspaceIdOf(req);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const id = paramsOf(req).id ?? "";
+      const draft = await db.deskDraft.findFirst({ where: { id, workspaceId } });
+      if (!draft) return reply.status(404).send({ error: "draft not found" });
+      await db.deskDraft.delete({ where: { id } });
+      reply.send({ ok: true });
     });
 
     /** Approve-and-send is gated on a connected channel. No channel adapter

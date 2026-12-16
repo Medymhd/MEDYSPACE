@@ -191,7 +191,7 @@ async function handleReceivedEvent(
       pain: text(current.pain) ? current.pain : body.slice(0, 500),
       lastMessage: body.slice(0, 500),
     };
-    const stage = ["New", "Contacted", "Replied"].includes(lead.stage) ? "Replied" : lead.stage;
+    const stage = ["Won", "Call booked"].includes(lead.stage) ? lead.stage : "Replied";
     lead = await db.deskLead.update({
       where: { id: lead.id },
       data: {
