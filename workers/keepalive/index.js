@@ -1,0 +1,41 @@
+const API = "https://api.medyspace.co.ke";
+
+async function ping(path, init = {}) {
+  try {
+    await fetch(API + path, {
+      ...init,
+      headers: { "user-agent": "medyspace-keepalive", ...(init.headers ?? {}) },
+    });
+  } catch {
+    /* next tick retries */
+  }
+}
+
+export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(
+      (async () => {
+        await ping("/v1/health");
+        if (env.CRON_SECRET) {
+          await ping("/v1/social/publish-due", {
+            method: "POST",
+            headers: { "x-cron-key": env.CRON_SECRET, "content-type": "application/json" },
+            body: "{}",
+          });
+        }
+        // Hourly pipeline: score leads and draft follow-ups for approval.
+        if (event.cron === "7 * * * *" && env.CRON_SECRET) {
+          await ping("/v1/agents/cron-run", {
+            method: "POST",
+            headers: { "x-cron-key": env.CRON_SECRET, "content-type": "application/json" },
+            body: "{}",
+          });
+        }
+      })()
+    );
+  },
+
+  async fetch() {
+    return new Response("medyspace-keepalive", { status: 200 });
+  },
+};
