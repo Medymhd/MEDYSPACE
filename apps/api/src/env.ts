@@ -61,6 +61,8 @@ export const env = {
   groqModel: process.env.GROQ_MODEL ?? "openai/gpt-oss-20b",
   geminiApiKey: process.env.GEMINI_API_KEY ?? "",
   geminiModel: process.env.GEMINI_MODEL ?? "gemini-2.0-flash",
+  openrouterApiKey: process.env.OPENROUTER_API_KEY ?? "",
+  openrouterModel: process.env.OPENROUTER_MODEL ?? "openrouter/free",
 } as const;
 
 if (env.nodeEnv === "production") {

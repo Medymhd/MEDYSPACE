@@ -21,6 +21,24 @@ function text(value: unknown): string {
 }
 
 export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
+  /**
+   * Hourly pipeline run from the Cloudflare Worker cron. Authenticated by the
+   * shared CRON_SECRET, scoped to the intake workspace.
+   */
+  app.post("/v1/agents/cron-run", async (req, reply) => {
+    if (!env.cronSecret) return reply.status(404).send({ error: "not_found" });
+    const provided = req.headers["x-cron-key"];
+    const key = Array.isArray(provided) ? provided[0] : provided;
+    if (!key || !constantTimeEqual(key, env.cronSecret)) {
+      return reply.status(401).send({ error: "unauthorized" });
+    }
+    const workspaceId = env.intakeWorkspace || env.telegramWorkspace;
+    if (!workspaceId) return reply.status(409).send({ error: "no_workspace_configured" });
+
+    const result = await runPipeline(db, workspaceId);
+    return reply.send({ stats: result.stats, summary: result.summary });
+  });
+
   /** Run the deterministic pipeline once: score, ask the next question, chase due follow-ups. */
   app.post("/v1/agents/run", async (req, reply) => {
     const body = bodyOf(req);

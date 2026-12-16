@@ -2,8 +2,9 @@
  * Social drafting.
  *
  * Grounded in workspace memory: the model may only use the facts it is given.
- * Groq is tried first, Gemini second; with neither configured the route says so
- * instead of inventing a post.
+ * Provider chain: Groq -> OpenRouter (free router) -> Gemini. The first
+ * configured provider that answers wins; with none configured the route says
+ * so instead of inventing a post.
  */
 import { env } from "../env.js";
 
@@ -91,6 +92,34 @@ async function callGemini(system: string, user: string): Promise<string> {
   return text.trim();
 }
 
+async function callOpenRouter(system: string, user: string): Promise<string> {
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.openrouterApiKey}`,
+      "content-type": "application/json",
+      "x-title": "MEDYSPACE Desk",
+    },
+    body: JSON.stringify({
+      model: env.openrouterModel,
+      temperature: 0.6,
+      max_tokens: 400,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+    }),
+  });
+  const body = (await res.json().catch(() => null)) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    error?: { message?: string };
+  } | null;
+  if (!res.ok) throw new Error(body?.error?.message ?? `openrouter_${res.status}`);
+  const text = body?.choices?.[0]?.message?.content ?? "";
+  if (!text.trim()) throw new Error("openrouter_empty");
+  return text.trim();
+}
+
 export async function draftSocialPost(input: {
   facts: Fact[];
   brief: string;
@@ -99,13 +128,35 @@ export async function draftSocialPost(input: {
   const system = systemPrompt();
   const user = userPrompt(input.facts, input.brief, input.platform);
 
+  const attempts: Array<() => Promise<string>> = [];
+  const meta: Array<{ provider: string; model: string }> = [];
   if (env.groqApiKey) {
-    return { text: clean(await callGroq(system, user)), provider: "groq", model: env.groqModel };
+    attempts.push(() => callGroq(system, user));
+    meta.push({ provider: "groq", model: env.groqModel });
+  }
+  if (env.openrouterApiKey) {
+    attempts.push(() => callOpenRouter(system, user));
+    meta.push({ provider: "openrouter", model: env.openrouterModel });
   }
   if (env.geminiApiKey) {
-    return { text: clean(await callGemini(system, user)), provider: "gemini", model: env.geminiModel };
+    attempts.push(() => callGemini(system, user));
+    meta.push({ provider: "gemini", model: env.geminiModel });
   }
-  throw new Error("no_llm_configured");
+  if (attempts.length === 0) throw new Error("no_llm_configured");
+
+  let lastError: Error | null = null;
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    const info = meta[i];
+    if (!attempt || !info) continue;
+    try {
+      const text = clean(await attempt());
+      return { text, provider: info.provider, model: info.model };
+    } catch (error) {
+      lastError = error as Error;
+    }
+  }
+  throw lastError ?? new Error("draft_failed");
 }
 
 function clean(text: string): string {
