@@ -1,0 +1,273 @@
+/**
+ * Autonomous sales loop.
+ *
+ * Deterministic by default (scoring, missing-field detection, cadence) so it
+ * works without a model key and cannot invent numbers. Message drafting is
+ * template-based here; anything outward-facing still lands as a pending draft
+ * for a human. Nothing in this file sends.
+ */
+import type { PrismaClient } from "@prisma/client";
+
+export interface Qualification {
+  need?: string;
+  timeline?: string;
+  budgetBand?: string;
+  decisionMaker?: string;
+  location?: string;
+  pain?: string;
+  preferredChannel?: string;
+  nextStep?: string;
+  [key: string]: unknown;
+}
+
+const REQUIRED: Array<{ key: keyof Qualification; label: string; question: string }> = [
+  { key: "need", label: "what they need", question: "What are you trying to fix or launch first?" },
+  { key: "timeline", label: "timeline", question: "When do you need it live by?" },
+  { key: "budgetBand", label: "budget range", question: "Do you have a budget range in mind? A rough band helps me scope properly; there are no surprises in the quote." },
+  { key: "decisionMaker", label: "who decides", question: "Who else will weigh in on the decision?" },
+  { key: "location", label: "location", question: "Which town or area is the business in?" },
+];
+
+export function missingFields(lead: { qualificationJson?: unknown }): Array<(typeof REQUIRED)[number]> {
+  const q = (typeof lead.qualificationJson === "object" && lead.qualificationJson !== null
+    ? (lead.qualificationJson as Qualification)
+    : {}) as Qualification;
+  return REQUIRED.filter((field) => !String(q[field.key] ?? "").trim());
+}
+
+export function scoreLead(lead: {
+  qualificationJson?: unknown;
+  email?: string | null;
+  phone?: string | null;
+  website?: string | null;
+  stage?: string;
+}): number {
+  const q = (lead.qualificationJson ?? {}) as Qualification;
+  let score = 0;
+  if (String(q.need ?? "").trim()) score += 30;
+  if (String(q.timeline ?? "").trim()) score += 20;
+  if (String(q.budgetBand ?? "").trim()) score += 15;
+  if (String(q.decisionMaker ?? "").trim()) score += 10;
+  if (String(q.location ?? "").trim()) score += 10;
+  if (lead.email) score += 5;
+  if (lead.phone) score += 5;
+  if (lead.website) score += 5;
+  if (lead.stage === "Replied") score += 10;
+  if (lead.stage === "Call booked") score += 20;
+  return Math.min(100, score);
+}
+
+export function nextQuestion(lead: { qualificationJson?: unknown }): (typeof REQUIRED)[number] | null {
+  return missingFields(lead)[0] ?? null;
+}
+
+export function qualificationDraft(input: {
+  business: string;
+  field: (typeof REQUIRED)[number];
+  channel: string;
+}): { subject: string; body: string } {
+  const name = input.business;
+  if (input.field.key === "need") {
+    return {
+      subject: `${name} - a quick question`,
+      body: [
+        `Hi ${name} team,`,
+        "",
+        `I'm Medy from MEDYSPACE. ${input.field.question}`,
+        "",
+        "A one-line answer is fine. I will reply with the sensible next step, and there is no obligation.",
+        "",
+        "Medy",
+        "medyspace.co.ke",
+      ].join("\n"),
+    };
+  }
+  return {
+    subject: `${name} - ${input.field.label}`,
+    body: [
+      `Hi ${name} team,`,
+      "",
+      input.field.question,
+      "",
+      "If this is not relevant, reply \"no\" and I will not follow up.",
+      "",
+      "Medy",
+      "medyspace.co.ke",
+    ].join("\n"),
+  };
+}
+
+const FOLLOWUPS: Array<{ day: number; subject: string; body: (business: string) => string }> = [
+  {
+    day: 3,
+    subject: "following up",
+    body: (b) =>
+      [
+        `Hi ${b} team,`,
+        "",
+        "Following up with one useful thing: we can put together a free homepage concept (desktop and phone) before any commitment, so you can judge the work first.",
+        "",
+        "Worth a look?",
+        "",
+        "Medy",
+        "medyspace.co.ke",
+      ].join("\n"),
+  },
+  {
+    day: 7,
+    subject: "a different angle",
+    body: (b) =>
+      [
+        `Hi ${b} team,`,
+        "",
+        "A different angle: most businesses lose enquiries because the site does not make the next step obvious. We fix that first, then the design.",
+        "",
+        "Want me to send a short example of what that looks like?",
+        "",
+        "Medy",
+        "medyspace.co.ke",
+      ].join("\n"),
+  },
+  {
+    day: 14,
+    subject: "closing the loop",
+    body: (b) =>
+      [
+        `Hi ${b} team,`,
+        "",
+        "Closing the loop so I do not keep nudging: if a website, till or hosting is on your list this quarter, reply \"later\" and I will check back then. If not, no reply needed and I will leave it there.",
+        "",
+        "Medy",
+        "medyspace.co.ke",
+      ].join("\n"),
+  },
+];
+
+/** Which follow-up (if any) is due for a lead last contacted N days ago. */
+export function dueFollowup(lastContactAt: Date | null, createdAt: Date, now = new Date()) {
+  const base = lastContactAt ?? createdAt;
+  const ageDays = Math.floor((now.getTime() - base.getTime()) / 86_400_000);
+  for (const step of FOLLOWUPS) {
+    if (ageDays >= step.day) return { ...step, ageDays };
+  }
+  return null;
+}
+
+export function channelFor(lead: { email?: string | null; phone?: string | null }): string {
+  if (lead.email) return "email";
+  if (lead.phone) return "whatsapp";
+  return "phone";
+}
+
+const dayMs = 86_400_000;
+
+export async function runPipeline(db: PrismaClient, workspaceId: string) {
+  const now = new Date();
+  const stats = {
+    leadsScanned: 0,
+    scored: 0,
+    qualifyDrafts: 0,
+    followupDrafts: 0,
+    skippedOptOut: 0,
+    skippedNoContact: 0,
+  };
+
+  const leads = await db.deskLead.findMany({
+    where: { workspaceId, stage: { notIn: ["Won", "Lost"] } },
+    orderBy: { createdAt: "asc" },
+    take: 200,
+  });
+
+  for (const lead of leads) {
+    stats.leadsScanned += 1;
+
+    if (lead.optOut) {
+      stats.skippedOptOut += 1;
+      continue;
+    }
+
+    const score = scoreLead(lead);
+    const update: Record<string, unknown> = { score };
+    if (score !== lead.score) stats.scored += 1;
+
+    const channel = channelFor(lead);
+    if (!lead.email && !lead.phone) {
+      stats.skippedNoContact += 1;
+      if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
+      continue;
+    }
+
+    const openDraft = await db.deskDraft.findFirst({
+      where: { workspaceId, leadId: lead.id, status: "pending" },
+      select: { id: true },
+    });
+
+    if (!openDraft) {
+      const field = nextQuestion(lead);
+      const isNew =
+        lead.stage === "New" &&
+        (!lead.lastContactAt) &&
+        Math.floor((now.getTime() - lead.createdAt.getTime()) / dayMs) < 1;
+
+      if (field && (isNew || lead.stage === "Replied" || lead.stage === "Contacted")) {
+        const draft = qualificationDraft({ business: lead.business, field, channel });
+        await db.deskDraft.create({
+          data: {
+            workspaceId,
+            leadId: lead.id,
+            channel,
+            subject: draft.subject,
+            body: draft.body,
+            agentId: "reception",
+            status: "pending",
+          },
+        });
+        stats.qualifyDrafts += 1;
+        update.nextActionAt = new Date(now.getTime() + dayMs);
+      } else {
+        const due = dueFollowup(lead.lastContactAt, lead.createdAt, now);
+        if (due && lead.stage !== "Replied" && lead.stage !== "Call booked") {
+          await db.deskDraft.create({
+            data: {
+              workspaceId,
+              leadId: lead.id,
+              channel,
+              subject: due.subject,
+              body: due.body(lead.business),
+              agentId: "follow-up",
+              status: "pending",
+            },
+          });
+          stats.followupDrafts += 1;
+          update.nextActionAt = new Date(now.getTime() + 4 * dayMs);
+        }
+      }
+    }
+
+    if (Object.keys(update).length) {
+      await db.deskLead.update({ where: { id: lead.id }, data: update });
+    }
+  }
+
+  const summary = [
+    `Scanned ${stats.leadsScanned} leads.`,
+    `${stats.qualifyDrafts} qualification draft(s) created.`,
+    `${stats.followupDrafts} follow-up draft(s) created.`,
+    `${stats.skippedOptOut} opted out, ${stats.skippedNoContact} with no contact route.`,
+    "All drafts are pending human approval; nothing was sent.",
+  ].join(" ");
+
+  const run = await db.agentRun.create({
+    data: {
+      workspaceId,
+      verticalId: "desk",
+      agentId: "orchestrator",
+      status: "done",
+      inputJson: { kind: "pipeline" },
+      outputJson: { summary, stats },
+      completedAt: now,
+    },
+  });
+
+  return { run, stats, summary };
+}

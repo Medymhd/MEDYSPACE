@@ -25,6 +25,10 @@ export interface Lead {
   notes?: string | null;
   ownerAgent?: string | null;
   optOut?: boolean;
+  score?: number;
+  qualificationJson?: Record<string, unknown>;
+  nextActionAt?: string | null;
+  lastContactAt?: string | null;
   createdAt?: string;
 }
 
@@ -40,6 +44,7 @@ export interface Thread {
 export interface Draft {
   id: string;
   leadId?: string | null;
+  threadId?: string | null;
   channel: string;
   subject?: string | null;
   body: string;
@@ -338,4 +343,38 @@ export async function draftSocialPost(
   } catch {
     return { error: "network_error" };
   }
+}
+
+export interface AgentRun {
+  id: string;
+  agentId: string;
+  status: string;
+  inputJson?: { kind?: string } | null;
+  outputJson?: { summary?: string; stats?: Record<string, number> } | null;
+  startedAt?: string;
+  completedAt?: string | null;
+}
+
+export async function runAgentPipeline(): Promise<{ summary?: string } | null> {
+  return request(`/v1/agents/run`, { method: "POST", body: JSON.stringify({ workspaceId: ws() }) });
+}
+
+export async function listAgentRuns(): Promise<AgentRun[] | null> {
+  const data = await request<{ runs: AgentRun[] }>(`/v1/agents/runs?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.runs ?? null;
+}
+
+export async function qualifyLead(id: string, answers: Record<string, string>): Promise<boolean> {
+  const data = await request(`/v1/agents/leads/${encodeURIComponent(id)}/qualify`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), answers }),
+  });
+  return Boolean(data);
+}
+
+export async function listThreadMessages(threadId: string): Promise<Array<{ id: string; direction: string; body: string; sentAt?: string }> | null> {
+  const data = await request<{ messages: Array<{ id: string; direction: string; body: string; sentAt?: string }> }>(
+    `/v1/verticals/desk/threads/${encodeURIComponent(threadId)}/messages?workspaceId=${encodeURIComponent(ws())}`
+  );
+  return data?.messages ?? null;
 }

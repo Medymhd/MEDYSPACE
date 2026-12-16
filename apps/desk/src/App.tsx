@@ -14,16 +14,21 @@ import {
   listLeads,
   listMemoryFacts,
   listMemoryNotes,
+  listAgentRuns,
   listSocialAccounts,
   listSocialPosts,
+  listThreadMessages,
   listThreads,
   publishSocialPost,
+  qualifyLead,
   runHeartbeat,
+  runAgentPipeline,
   seedMemory,
   sendDraft,
   signIn,
   submitSocialPost,
   updateDraft,
+  type AgentRun,
   type Draft,
   type Lead,
   type SocialAccount,
@@ -33,16 +38,25 @@ import {
   type WorkspaceNote,
 } from "./api";
 
-type Screen = "pipeline" | "inbox" | "social" | "memory" | "campaigns" | "approvals" | "settings";
+type Screen = "pipeline" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "settings";
 
 const NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
   { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
+  { id: "agents", label: "Agents", hint: "Autonomous follow-up" },
   { id: "social", label: "Social", hint: "Post and approve" },
   { id: "memory", label: "Memory", hint: "What the agents may say" },
   { id: "campaigns", label: "Campaigns", hint: "Sequences" },
   { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
   { id: "settings", label: "Settings", hint: "Persona and channels" },
+];
+
+const QUAL_FIELDS: Array<{ key: string; label: string }> = [
+  { key: "need", label: "need" },
+  { key: "timeline", label: "timeline" },
+  { key: "budgetBand", label: "budget" },
+  { key: "decisionMaker", label: "who decides" },
+  { key: "location", label: "location" },
 ];
 
 const PREVIEW_LEADS: Lead[] = [
@@ -127,13 +141,18 @@ export default function App() {
   const [factTitle, setFactTitle] = useState("");
   const [factBody, setFactBody] = useState("");
   const [memoryBusy, setMemoryBusy] = useState(false);
+  const [runs, setRuns] = useState<AgentRun[] | null>(null);
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Array<{ id: string; direction: string; body: string; sentAt?: string }> | null>(null);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [qualAnswers, setQualAnswers] = useState<Record<string, string>>({});
 
   const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts));
 
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
-    const [l, t, d, p, a, f, n] = await Promise.all([
+    const [l, t, d, p, a, f, n, r] = await Promise.all([
       listLeads(),
       listThreads(),
       listDrafts(),
@@ -141,6 +160,7 @@ export default function App() {
       listSocialAccounts(),
       listMemoryFacts(),
       listMemoryNotes(),
+      listAgentRuns(),
     ]);
     setLeads(l);
     setThreads(t);
@@ -149,6 +169,7 @@ export default function App() {
     setSocialAccounts(a);
     setFacts(f);
     setNotes(n);
+    setRuns(r);
     setLoading(false);
   }
 
@@ -286,6 +307,37 @@ export default function App() {
     const [f, n] = await Promise.all([listMemoryFacts(), listMemoryNotes()]);
     setFacts(f);
     setNotes(n);
+  }
+
+  async function onRunPipeline() {
+    setAgentBusy(true);
+    const result = await runAgentPipeline();
+    setAgentBusy(false);
+    if (!result) {
+      setNotice("Pipeline run failed.");
+      return;
+    }
+    await load();
+    setNotice(result.summary ?? "Pipeline run complete. Review the new drafts in Approvals.");
+  }
+
+  async function openThread(threadId: string) {
+    setSelectedThreadId(threadId);
+    setMessages(await listThreadMessages(threadId));
+  }
+
+  async function onQualify(leadId: string, field: string) {
+    const answers = qualAnswers[`${leadId}:${field}`];
+    if (!answers?.trim()) return;
+    setAgentBusy(true);
+    const ok = await qualifyLead(leadId, { [field]: answers });
+    setAgentBusy(false);
+    if (!ok) {
+      setNotice("Could not save that answer.");
+      return;
+    }
+    await load();
+    setNotice("Saved. The next question is drafted in Approvals.");
   }
 
   async function onRunHeartbeat() {
@@ -447,40 +499,174 @@ export default function App() {
               <div className="page-header">
                 <div className="titles">
                   <span className="kicker">Inbox</span>
-                  <h2>Replies, in one place.</h2>
+                  <h2>Conversations, remembered.</h2>
                 </div>
+                <span className="small muted">{shownThreads.filter((t) => t.status === "needs_reply").length} need a reply</span>
               </div>
 
-              <div className="fd-split">
+              <div className="chat-layout">
                 <div className="card col">
                   <span className="kicker">Threads</span>
                   {threads && threads.length === 0 && (
                     <div className="empty">No replies yet. When someone answers, the thread lands here.</div>
                   )}
-                  {shownThreads.map((thread) => (
-                    <div className="fd-thread" key={thread.id}>
-                      <div className="row" style={{ justifyContent: "space-between" }}>
-                        <b>{thread.subject ?? thread.channel}</b>
-                        <Pill tone={toneForStatus(thread.status)}>{thread.status.replace("_", " ")}</Pill>
-                      </div>
-                      <span className="small muted">{thread.channel}</span>
-                    </div>
-                  ))}
+                  {shownThreads.map((thread) => {
+                    const lead = shownLeads.find((l) => l.id === thread.leadId);
+                    return (
+                      <button
+                        key={thread.id}
+                        type="button"
+                        className={selectedThreadId === thread.id ? "thread-btn on" : "thread-btn"}
+                        onClick={() => openThread(thread.id)}
+                      >
+                        <span className="row" style={{ justifyContent: "space-between" }}>
+                          <b>{lead?.business ?? thread.subject ?? thread.channel}</b>
+                          <Pill tone={toneForStatus(thread.status)}>{thread.status.replace("_", " ")}</Pill>
+                        </span>
+                        <span className="small muted">{thread.subject ?? thread.channel} · {thread.channel}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <div className="card col">
-                  <span className="kicker">Draft reply</span>
-                  <p className="small">
-                    Hi Jackie — thanks for the reply. I’ll send the one-page concept on WhatsApp today.
-                    If it is useful, we can walk through the booking flow on a short call.
-                  </p>
-                  <div className="row">
-                    <button className="primary" type="button" disabled={!live}>Approve and send</button>
-                    <button className="ghost" type="button" disabled={!live}>Edit</button>
-                  </div>
-                  <span className="fd-note">
-                    {live ? "Sending needs a connected channel." : "Preview only — sign in and connect a channel to send."}
-                  </span>
+                  {(() => {
+                    const thread = shownThreads.find((t) => t.id === selectedThreadId);
+                    const lead = thread ? shownLeads.find((l) => l.id === thread.leadId) : undefined;
+                    const q = (lead?.qualificationJson ?? {}) as Record<string, unknown>;
+                    const known = QUAL_FIELDS.filter((f) => String(q[f.key] ?? "").trim());
+                    const missing = QUAL_FIELDS.filter((f) => !String(q[f.key] ?? "").trim());
+                    const suggested = [...shownDrafts]
+                      .filter((d) => d.status === "pending" && (d.threadId === selectedThreadId || d.leadId === lead?.id))
+                      .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")))[0];
+                    if (!thread) {
+                      return (
+                        <div className="empty">
+                          Pick a conversation on the left. We will show what we know, what is still missing, and the suggested reply.
+                        </div>
+                      );
+                    }
+                    return (
+                      <>
+                        <div className="chat">
+                          {(messages ?? []).length === 0 && (
+                            <p className="small muted">No messages in this thread yet. Outbound drafts appear in Approvals first.</p>
+                          )}
+                          {(messages ?? []).map((m) => (
+                            <div key={m.id} className={m.direction === "inbound" ? "bubble in" : "bubble out"}>
+                              <span style={{ whiteSpace: "pre-wrap" }}>{m.body}</span>
+                            </div>
+                          ))}
+                        </div>
+                        {lead && (
+                          <div className="memory-strip">
+                            <span className="kicker">What we know</span>
+                            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                              {known.length ? known.map((f) => <span key={f.key} className="chip on">{f.label}: {String(q[f.key])}</span>) : <span className="small muted">Nothing captured yet.</span>}
+                            </div>
+                            <span className="kicker" style={{ marginTop: 8 }}>Still need</span>
+                            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                              {missing.length ? missing.map((f) => <span key={f.key} className="chip">{f.label}</span>) : <span className="small muted">Ready to book a call.</span>}
+                            </div>
+                          </div>
+                        )}
+                        {suggested ? (
+                          <div className="col" style={{ gap: 8 }}>
+                            <span className="kicker">Suggested reply · {suggested.agentId ?? "desk"}</span>
+                            <p className="small" style={{ whiteSpace: "pre-wrap" }}>{suggested.body}</p>
+                            <div className="row">
+                              <button className="primary" type="button" onClick={() => onApprove(suggested)}>Approve draft</button>
+                              <span className="fd-note">Sending still needs a connected channel.</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="fd-note">No suggested reply yet. Run the pipeline in Agents.</span>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {screen === "agents" && (
+            <section className="col">
+              <div className="page-header">
+                <div className="titles">
+                  <span className="kicker">Agents</span>
+                  <h2>Your team, on the follow-through.</h2>
+                </div>
+                <button className="primary" type="button" onClick={onRunPipeline} disabled={agentBusy || !live}>
+                  {agentBusy ? "Running…" : "Run pipeline"}
+                </button>
+              </div>
+
+              <div className="card col">
+                <span className="kicker">How it works</span>
+                <p className="small" style={{ margin: 0, lineHeight: 1.6 }}>
+                  Reach finds businesses with a measurable gap. Reception asks one question at a time and remembers the answers.
+                  Follow-up chases on day 3, 7 and 14 with something new to say. Nothing sends without your approval.
+                </p>
+                {runs?.[0] && (
+                  <span className="fd-note">Last run: {runs[0].outputJson?.summary ?? runs[0].status}</span>
+                )}
+              </div>
+
+              <div className="agents-layout">
+                <div className="card col">
+                  <span className="kicker">Needs qualification</span>
+                  {(leads ?? []).filter((l) => !l.optOut).slice(0, 8).map((lead) => {
+                    const q = (lead.qualificationJson ?? {}) as Record<string, unknown>;
+                    const missing = QUAL_FIELDS.filter((f) => !String(q[f.key] ?? "").trim());
+                    const next = missing[0];
+                    const score = lead.score ?? 0;
+                    return (
+                      <div className="fd-thread" key={lead.id}>
+                        <div className="row" style={{ justifyContent: "space-between" }}>
+                          <b className="small">{lead.business}</b>
+                          <Pill tone={score >= 60 ? "good" : score >= 30 ? "info" : "neutral"}>{score}</Pill>
+                        </div>
+                        <div className="scorebar"><i style={{ width: score + "%" }} /></div>
+                        <span className="small muted">
+                          {lead.stage} · {lead.email ?? lead.phone ?? "no contact route"}
+                          {missing.length ? " · still need: " + missing.map((f) => f.label).join(", ") : " · ready to book"}
+                        </span>
+                        {next && (lead.email || lead.phone) && (
+                          <div className="row" style={{ gap: 8, marginTop: 6 }}>
+                            <input
+                              placeholder={next.label}
+                              value={qualAnswers[lead.id + ":" + next.key] ?? ""}
+                              onChange={(e) => setQualAnswers((rows) => ({ ...rows, [lead.id + ":" + next.key]: e.target.value }))}
+                              style={{ flex: 1, padding: "8px 10px" }}
+                            />
+                            <button className="ghost" type="button" onClick={() => onQualify(lead.id, next.key)} disabled={agentBusy}>
+                              Save answer
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {leads && leads.length === 0 && (
+                    <div className="empty">No leads yet. Import a screened batch with tools/prospect/import.mjs.</div>
+                  )}
+                </div>
+
+                <div className="card col">
+                  <span className="kicker">Recent runs</span>
+                  {(runs ?? []).slice(0, 8).map((run) => (
+                    <div className="fd-thread" key={run.id}>
+                      <div className="row" style={{ justifyContent: "space-between" }}>
+                        <b className="small">{run.agentId}</b>
+                        <span className="small muted">{run.startedAt ? new Date(run.startedAt).toLocaleString() : ""}</span>
+                      </div>
+                      <span className="small muted">{run.outputJson?.summary ?? (run.inputJson?.kind ?? "run") + " · " + run.status}</span>
+                    </div>
+                  ))}
+                  {(!runs || runs.length === 0) && (
+                    <div className="empty">No runs yet. Press “Run pipeline” and the next questions will be drafted for approval.</div>
+                  )}
                 </div>
               </div>
             </section>
