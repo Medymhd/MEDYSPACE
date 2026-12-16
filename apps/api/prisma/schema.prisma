@@ -405,6 +405,9 @@ model DeskLead {
   notes       String?
   ownerAgent  String?  @map("owner_agent") // reach | follow-up | reception | supervisor
   optOut      Boolean  @default(false) @map("opt_out")
+  // Outbound email health from Resend delivery webhooks: bounced | complained.
+  // Both stop further email drafts; complaint also sets optOut.
+  emailStatus String?  @map("email_status")
   // Agent working state. score is 0-100 fit + readiness; qualification holds
   // structured answers (need, timeline, budgetBand, decisionMaker, ...).
   score             Int       @default(0)
@@ -442,13 +445,14 @@ model DeskThread {
 }
 
 model DeskMessage {
-  id        String   @id @default(uuid())
-  threadId  String   @map("thread_id")
-  direction String // inbound | outbound | note
-  channel   String
-  body      String
-  agentId   String?  @map("agent_id")
-  sentAt    DateTime @default(now()) @map("sent_at") @db.Timestamptz
+  id                String   @id @default(uuid())
+  threadId          String   @map("thread_id")
+  direction         String // inbound | outbound | note
+  channel           String
+  body              String
+  agentId           String?  @map("agent_id")
+  providerMessageId String?  @unique @map("provider_message_id") // Resend inbound email id (dedupe)
+  sentAt            DateTime @default(now()) @map("sent_at") @db.Timestamptz
 
   thread DeskThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
@@ -464,17 +468,20 @@ model DeskDraft {
   channel     String
   subject     String?
   body        String
-  agentId     String?  @map("agent_id") // authoring role: reach | follow-up | reception
-  status      String   @default("pending") // pending | approved | sent | rejected
-  reviewedBy  String?  @map("reviewed_by")
-  reviewedAt  DateTime? @map("reviewed_at") @db.Timestamptz
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+  agentId           String?   @map("agent_id") // authoring role: reach | follow-up | reception
+  status            String    @default("pending") // pending | approved | sent | rejected
+  providerMessageId String?   @map("provider_message_id") // Resend email id from send
+  deliveryStatus    String?   @map("delivery_status") // sent | delivered | delayed | bounced | complained | failed | suppressed
+  reviewedBy        String?   @map("reviewed_by")
+  reviewedAt        DateTime? @map("reviewed_at") @db.Timestamptz
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
   lead DeskLead? @relation(fields: [leadId], references: [id], onDelete: SetNull)
 
   @@index([workspaceId, status])
   @@index([workspaceId, createdAt])
+  @@index([providerMessageId])
   @@map("desk_drafts")
 }
 

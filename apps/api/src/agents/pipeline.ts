@@ -159,6 +159,25 @@ export function channelFor(lead: { email?: string | null; phone?: string | null 
   return "phone";
 }
 
+/** Reply draft for an inbound email. Deterministic: it only asks the next
+ *  missing qualification question (or acknowledges) and waits for approval. */
+export function receptionReplyDraft(input: {
+  business: string;
+  subject: string;
+  field: (typeof REQUIRED)[number] | null;
+}): { subject: string; body: string } {
+  const base = input.subject.trim();
+  const subject = base ? (/^re:/i.test(base) ? base : `Re: ${base}`) : `${input.business} - hello from MEDYSPACE`;
+  const lines = [`Hi ${input.business} team,`, "", "Thanks for your message."];
+  if (input.field) {
+    lines.push("", input.field.question);
+  } else {
+    lines.push("", "I have what I need to put together the sensible next step and will come back to you shortly.");
+  }
+  lines.push("", "Medy", "medyspace.co.ke");
+  return { subject, body: lines.join("\n") };
+}
+
 const dayMs = 86_400_000;
 
 export async function runPipeline(db: PrismaClient, workspaceId: string) {
@@ -169,6 +188,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     qualifyDrafts: 0,
     followupDrafts: 0,
     skippedOptOut: 0,
+    skippedEmailBlocked: 0,
     skippedNoContact: 0,
   };
 
@@ -190,7 +210,14 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     const update: Record<string, unknown> = { score };
     if (score !== lead.score) stats.scored += 1;
 
-    const channel = channelFor(lead);
+    const emailBlocked = lead.emailStatus === "bounced" || lead.emailStatus === "complained";
+    if (emailBlocked && !lead.phone) {
+      stats.skippedEmailBlocked += 1;
+      if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
+      continue;
+    }
+
+    const channel = emailBlocked ? "whatsapp" : channelFor(lead);
     if (!lead.email && !lead.phone) {
       stats.skippedNoContact += 1;
       if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
@@ -253,7 +280,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     `Scanned ${stats.leadsScanned} leads.`,
     `${stats.qualifyDrafts} qualification draft(s) created.`,
     `${stats.followupDrafts} follow-up draft(s) created.`,
-    `${stats.skippedOptOut} opted out, ${stats.skippedNoContact} with no contact route.`,
+    `${stats.skippedOptOut} opted out, ${stats.skippedEmailBlocked} with blocked email, ${stats.skippedNoContact} with no contact route.`,
     "All drafts are pending human approval; nothing was sent.",
   ].join(" ");
 

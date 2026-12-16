@@ -18,6 +18,7 @@ import { recallRoutes } from "./routes/recall.js";
 import { socialRoutes } from "./routes/social.js";
 import { memoryRoutes } from "./routes/memory.js";
 import { telegramRoutes } from "./routes/telegram.js";
+import { emailEventsRoutes } from "./routes/emailEvents.js";
 import { agentRoutes } from "./routes/agents.js";import { profileRoutes } from "./routes/profile.js";
 import { contextRoutes } from "./routes/contexts.js";
 import { startModelProbeScheduler } from "./ai/modelProbeScheduler.js";
@@ -93,7 +94,9 @@ async function buildApp() {
 
   // Bodyless POSTs (start/pause/complete, approvals) send content-type json with
   // no payload; default parser rejects that with 400. Treat empty as {}.
-  app.addContentTypeParser<string>("application/json", { parseAs: "string" }, (_req, body, done) => {
+  app.addContentTypeParser<string>("application/json", { parseAs: "string" }, (req, body, done) => {
+    // Webhook signature checks (Svix/Resend) sign the exact raw bytes.
+    (req as unknown as { rawBody?: string }).rawBody = typeof body === "string" ? body : "";
     if (body === "" || body === undefined) return done(null, {});
     try {
       done(null, JSON.parse(body));
@@ -120,6 +123,7 @@ async function buildApp() {
   socialRoutes(app, prisma);
   memoryRoutes(app, prisma);
   telegramRoutes(app, prisma);
+  emailEventsRoutes(app, prisma);
   agentRoutes(app, prisma);
 
   workspaceRoutes(app, prisma);

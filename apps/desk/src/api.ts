@@ -25,6 +25,7 @@ export interface Lead {
   notes?: string | null;
   ownerAgent?: string | null;
   optOut?: boolean;
+  emailStatus?: string | null;
   score?: number;
   qualificationJson?: Record<string, unknown>;
   nextActionAt?: string | null;
@@ -50,6 +51,8 @@ export interface Draft {
   body: string;
   agentId?: string | null;
   status: string;
+  deliveryStatus?: string | null;
+  providerMessageId?: string | null;
   createdAt?: string;
 }
 

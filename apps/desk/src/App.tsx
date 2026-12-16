@@ -108,6 +108,13 @@ function toneForStatus(status: string): "neutral" | "good" | "warn" | "info" {
   return "neutral";
 }
 
+function toneForDelivery(status: string): "neutral" | "good" | "warn" | "info" {
+  if (["delivered", "sent"].includes(status)) return "good";
+  if (["bounced", "complained", "failed", "suppressed"].includes(status)) return "warn";
+  if (status === "delayed") return "info";
+  return "neutral";
+}
+
 function Pill({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "good" | "warn" | "info" }) {
   return <span className={`fd-pill fd-pill--${tone}`}>{children}</span>;
 }
@@ -484,7 +491,12 @@ export default function App() {
                           <td className="muted">{lead.category ?? "—"}</td>
                           <td className="muted">{lead.area ?? "—"}</td>
                           <td className="muted">{lead.source ?? "—"}</td>
-                          <td><Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill></td>
+                          <td>
+                            <span className="row" style={{ gap: 6 }}>
+                              <Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill>
+                              {lead.emailStatus && <Pill tone="warn">email {lead.emailStatus}</Pill>}
+                            </span>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -576,7 +588,7 @@ export default function App() {
                             <p className="small" style={{ whiteSpace: "pre-wrap" }}>{suggested.body}</p>
                             <div className="row">
                               <button className="primary" type="button" onClick={() => onApprove(suggested)}>Approve draft</button>
-                              <span className="fd-note">Sending still needs a connected channel.</span>
+                              <span className="fd-note">Approve here, then send it from Approvals.</span>
                             </div>
                           </div>
                         ) : (
@@ -955,7 +967,9 @@ export default function App() {
                   <div className="card col" key={draft.id}>
                     <div className="row" style={{ justifyContent: "space-between" }}>
                       <b>{draft.agentId ?? "Desk"}</b>
-                      <Pill tone={toneForStatus(draft.status)}>{draft.status}</Pill>
+                      <Pill tone={draft.deliveryStatus ? toneForDelivery(draft.deliveryStatus) : toneForStatus(draft.status)}>
+                        {draft.deliveryStatus ?? draft.status}
+                      </Pill>
                     </div>
                     <span className="small muted">Subject: {draft.subject ?? "—"} · {draft.channel}</span>
                     <p className="small">{draft.body}</p>
