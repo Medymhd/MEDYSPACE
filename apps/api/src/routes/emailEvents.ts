@@ -75,16 +75,19 @@ function stripHtml(html: string): string {
 async function fetchReceivedEmail(input: {
   emailId: string;
   apiKey: string;
-}): Promise<{ text: string; subject: string } | null> {
-  if (!input.apiKey) return null;
+}): Promise<{ text: string; subject: string }> {
+  if (!input.apiKey) throw new Error("resend_key_missing");
   const res = await fetch(`https://api.resend.com/emails/receiving/${encodeURIComponent(input.emailId)}`, {
     headers: { authorization: `Bearer ${input.apiKey}` },
   });
-  if (!res.ok) return null;
   const body = (await res.json().catch(() => null)) as
-    | { text?: string | null; html?: string | null; subject?: string | null }
+    | { text?: string | null; html?: string | null; subject?: string | null; message?: string; name?: string }
     | null;
-  if (!body) return null;
+  if (!res.ok) {
+    const detail = body?.message ?? body?.name ?? "";
+    throw new Error(`retrieve_received_${res.status}${detail ? `: ${detail}` : ""}`);
+  }
+  if (!body) throw new Error("retrieve_received_empty");
   const rawText = (body.text ?? "").trim();
   const textBody = rawText || stripHtml(body.html ?? "");
   return { text: textBody, subject: (body.subject ?? "").trim() };
@@ -152,7 +155,6 @@ async function handleReceivedEvent(
   }
 
   const retrieved = await fetchReceivedEmail({ emailId, apiKey: env.resendApiKey });
-  if (!retrieved) throw new Error("retrieve_received_failed");
 
   const subject = text(data.subject) || retrieved.subject || "(no subject)";
   const body = (retrieved.text.trim() || "(empty message)").slice(0, 12_000);
