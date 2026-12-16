@@ -58,11 +58,11 @@ export const env = {
   telegramWorkspace: process.env.TELEGRAM_WORKSPACE_ID ?? "",
   /** Free-tier LLM keys for drafting. Groq first, Gemini as fallback. */
   groqApiKey: process.env.GROQ_API_KEY ?? "",
-  groqModel: process.env.GROQ_MODEL ?? "openai/gpt-oss-20b",
+  groqModel: process.env.GROQ_MODEL ?? "qwen/qwen3.8-27b",
   geminiApiKey: process.env.GEMINI_API_KEY ?? "",
-  geminiModel: process.env.GEMINI_MODEL ?? "gemini-2.0-flash",
+  geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.8-flash",
   openrouterApiKey: process.env.OPENROUTER_API_KEY ?? "",
-  openrouterModel: process.env.OPENROUTER_MODEL ?? "openrouter/free",
+  openrouterModel: process.env.OPENROUTER_MODEL ?? "google/gemma-4-31b-it:free",
 } as const;
 
 if (env.nodeEnv === "production") {

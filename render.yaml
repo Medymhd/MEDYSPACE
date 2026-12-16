@@ -62,7 +62,7 @@ services:
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_MODEL
-        value: openai/gpt-oss-20b
+        value: qwen/qwen3.8-27b
       - key: GEMINI_API_KEY
         sync: false
       - key: INTAKE_SECRET
@@ -72,4 +72,4 @@ services:
       - key: OPENROUTER_API_KEY
         sync: false
       - key: OPENROUTER_MODEL
-        value: openrouter/free
+        value: google/gemma-4-31b-it:free
