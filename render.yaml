@@ -65,3 +65,7 @@ services:
         value: openai/gpt-oss-20b
       - key: GEMINI_API_KEY
         sync: false
+      - key: INTAKE_SECRET
+        sync: false
+      - key: INTAKE_WORKSPACE_ID
+        sync: false

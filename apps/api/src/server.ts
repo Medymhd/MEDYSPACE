@@ -17,7 +17,8 @@ import { visionRoutes } from "./routes/vision.js";
 import { recallRoutes } from "./routes/recall.js";
 import { socialRoutes } from "./routes/social.js";
 import { memoryRoutes } from "./routes/memory.js";
-import { telegramRoutes } from "./routes/telegram.js";import { profileRoutes } from "./routes/profile.js";
+import { telegramRoutes } from "./routes/telegram.js";
+import { agentRoutes } from "./routes/agents.js";import { profileRoutes } from "./routes/profile.js";
 import { contextRoutes } from "./routes/contexts.js";
 import { startModelProbeScheduler } from "./ai/modelProbeScheduler.js";
 import { registerRealtime, bootWarmStt } from "./realtime/ws.js";
@@ -119,6 +120,7 @@ async function buildApp() {
   socialRoutes(app, prisma);
   memoryRoutes(app, prisma);
   telegramRoutes(app, prisma);
+  agentRoutes(app, prisma);
 
   workspaceRoutes(app, prisma);
   providerRoutes(app, prisma);

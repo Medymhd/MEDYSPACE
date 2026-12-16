@@ -45,6 +45,9 @@ export const env = {
   emailReplyTo: process.env.EMAIL_REPLY_TO ?? "medyspaces@gmail.com",
   /** Shared secret for the scheduler's publish-due call. */
   cronSecret: process.env.CRON_SECRET ?? "",
+  /** Secret the marketing site sends when capturing an enquiry. */
+  intakeSecret: process.env.INTAKE_SECRET ?? "",
+  intakeWorkspace: process.env.INTAKE_WORKSPACE_ID ?? "",
   /** Telegram control bot. Empty token disables the webhook. */
   telegramToken: process.env.TELEGRAM_BOT_TOKEN ?? "",
   telegramSecret: process.env.TELEGRAM_WEBHOOK_SECRET ?? "",

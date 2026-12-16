@@ -405,14 +405,21 @@ model DeskLead {
   notes       String?
   ownerAgent  String?  @map("owner_agent") // reach | follow-up | reception | supervisor
   optOut      Boolean  @default(false) @map("opt_out")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+  // Agent working state. score is 0-100 fit + readiness; qualification holds
+  // structured answers (need, timeline, budgetBand, decisionMaker, ...).
+  score             Int       @default(0)
+  qualificationJson Json      @default("{}") @map("qualification_json")
+  nextActionAt      DateTime? @map("next_action_at") @db.Timestamptz
+  lastContactAt     DateTime? @map("last_contact_at") @db.Timestamptz
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
   threads  DeskThread[]
   drafts   DeskDraft[]
 
   @@index([workspaceId, stage])
   @@index([workspaceId, createdAt])
+  @@index([workspaceId, nextActionAt])
   @@map("desk_leads")
 }
 
