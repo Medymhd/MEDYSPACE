@@ -1,0 +1,313 @@
+/**
+ * Resend email events: outbound delivery tracking + inbound email intake.
+ *
+ * Authenticated by the Resend/Svix webhook signature (`RESEND_WEBHOOK_SECRET`),
+ * never by a Desk session. Dormant (404) until the secret is configured.
+ *
+ * Outbound: email.sent/delivered/delayed/bounced/complained/failed/suppressed
+ * update the DeskDraft delivery status. Bounce/complaint flags the lead and
+ * stops further email drafts; a complaint also sets optOut.
+ *
+ * Inbound: email.received creates or reuses a lead, appends the message to an
+ * email thread and drafts a reply for human approval. Nothing is sent here.
+ */
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { PrismaClient } from "@prisma/client";
+import { logger } from "@app/observability";
+import { env } from "../env.js";
+import { verifySvixSignature } from "../integrations/svix.js";
+import { missingFields, receptionReplyDraft, scoreLead, type Qualification } from "../agents/pipeline.js";
+
+const log = logger({ svc: "email-events" });
+
+const DELIVERY_EVENTS: Record<string, string> = {
+  "email.sent": "sent",
+  "email.delivered": "delivered",
+  "email.delivery_delayed": "delayed",
+  "email.complained": "complained",
+  "email.bounced": "bounced",
+  "email.failed": "failed",
+  "email.suppressed": "suppressed",
+};
+
+const BLOCKING_STATUSES = new Set(["bounced", "complained", "failed", "suppressed"]);
+
+interface ResendEvent {
+  type?: string;
+  data?: Record<string, unknown>;
+}
+
+function headerOf(req: FastifyRequest, name: string): string {
+  const value = req.headers[name];
+  return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function parseAddress(input: string): { email: string; name: string } {
+  const raw = input.trim();
+  const angle = raw.match(/^(.*)<([^>]+)>$/);
+  const email = (angle ? (angle[2] ?? "") : raw).trim().toLowerCase();
+  const quotedName = (angle ? (angle[1] ?? "") : "").trim().replace(/^"|"$/g, "");
+  const name = quotedName || (email.includes("@") ? (email.split("@")[0] ?? "") : "");
+  return { email, name };
+}
+
+function stripHtml(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function fetchReceivedEmail(input: {
+  emailId: string;
+  apiKey: string;
+}): Promise<{ text: string; subject: string } | null> {
+  if (!input.apiKey) return null;
+  const res = await fetch(`https://api.resend.com/emails/receiving/${encodeURIComponent(input.emailId)}`, {
+    headers: { authorization: `Bearer ${input.apiKey}` },
+  });
+  if (!res.ok) return null;
+  const body = (await res.json().catch(() => null)) as
+    | { text?: string | null; html?: string | null; subject?: string | null }
+    | null;
+  if (!body) return null;
+  const rawText = (body.text ?? "").trim();
+  const textBody = rawText || stripHtml(body.html ?? "");
+  return { text: textBody, subject: (body.subject ?? "").trim() };
+}
+
+async function handleDeliveryEvent(
+  db: PrismaClient,
+  type: string,
+  data: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const deliveryStatus = DELIVERY_EVENTS[type];
+  const emailId = text(data.email_id) || text(data.id);
+  if (!deliveryStatus || !emailId) return { ignored: true };
+
+  const draft = await db.deskDraft.findFirst({ where: { providerMessageId: emailId } });
+  if (!draft) return { matched: false };
+
+  await db.deskDraft.update({ where: { id: draft.id }, data: { deliveryStatus } });
+
+  if (BLOCKING_STATUSES.has(deliveryStatus)) {
+    if (draft.leadId) {
+      const lead = await db.deskLead.findFirst({ where: { id: draft.leadId } });
+      if (lead) {
+        if (deliveryStatus === "complained") {
+          await db.deskLead.update({
+            where: { id: lead.id },
+            data: { emailStatus: "complained", optOut: true },
+          });
+        } else if (deliveryStatus === "bounced" || deliveryStatus === "failed" || deliveryStatus === "suppressed") {
+          await db.deskLead.update({ where: { id: lead.id }, data: { emailStatus: "bounced" } });
+        }
+      }
+      // Stop every queued email draft for this lead; none should reach a dead box.
+      await db.deskDraft.updateMany({
+        where: { workspaceId: draft.workspaceId, leadId: draft.leadId, channel: "email", status: "pending" },
+        data: { status: "rejected" },
+      });
+    }
+  }
+
+  return { matched: true, deliveryStatus };
+}
+
+async function handleReceivedEvent(
+  db: PrismaClient,
+  data: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const workspaceId = env.intakeWorkspace || env.telegramWorkspace;
+  if (!workspaceId) throw new Error("no_workspace_configured");
+
+  const emailId = text(data.email_id) || text(data.id);
+  if (!emailId) return { ignored: "missing_email_id" };
+
+  // Idempotency: webhooks are retried. One Resend email id = one message.
+  const existing = await db.deskMessage.findUnique({ where: { providerMessageId: emailId } });
+  if (existing) return { duplicate: true, threadId: existing.threadId };
+
+  const from = parseAddress(text(data.from));
+  if (!from.email || !from.email.includes("@")) return { ignored: "invalid_sender" };
+
+  // Loop guard: never intake or auto-reply to mail from our own sending domain.
+  const sendingDomain = parseAddress(env.emailFrom).email.split("@")[1] ?? "";
+  if (sendingDomain && from.email.endsWith(`@${sendingDomain}`)) {
+    return { ignored: "self_domain" };
+  }
+
+  const retrieved = await fetchReceivedEmail({ emailId, apiKey: env.resendApiKey });
+  if (!retrieved) throw new Error("retrieve_received_failed");
+
+  const subject = text(data.subject) || retrieved.subject || "(no subject)";
+  const body = (retrieved.text.trim() || "(empty message)").slice(0, 12_000);
+  const now = new Date();
+
+  let lead = await db.deskLead.findFirst({
+    where: { workspaceId, email: { equals: from.email, mode: "insensitive" } },
+  });
+
+  if (!lead) {
+    const qualification: Qualification = {
+      pain: body.slice(0, 500),
+      lastMessage: body.slice(0, 500),
+    };
+    const business = from.name || from.email.split("@")[0] || "Email enquiry";
+    lead = await db.deskLead.create({
+      data: {
+        workspaceId,
+        business,
+        source: "Email inbound",
+        stage: "Replied",
+        contactName: from.name || null,
+        email: from.email,
+        ownerAgent: "reception",
+        qualificationJson: qualification as never,
+        score: scoreLead({ qualificationJson: qualification, email: from.email, stage: "Replied" }),
+        lastContactAt: now,
+      },
+    });
+  } else {
+    const current = (lead.qualificationJson ?? {}) as Qualification;
+    const qualification: Qualification = {
+      ...current,
+      pain: text(current.pain) ? current.pain : body.slice(0, 500),
+      lastMessage: body.slice(0, 500),
+    };
+    const stage = ["New", "Contacted", "Replied"].includes(lead.stage) ? "Replied" : lead.stage;
+    lead = await db.deskLead.update({
+      where: { id: lead.id },
+      data: {
+        qualificationJson: qualification as never,
+        stage,
+        lastContactAt: now,
+        emailStatus: null,
+        score: scoreLead({ ...lead, qualificationJson: qualification, stage, email: lead.email ?? from.email }),
+      },
+    });
+  }
+
+  let thread = await db.deskThread.findFirst({
+    where: { workspaceId, leadId: lead.id, channel: "email" },
+    orderBy: { lastActivityAt: "desc" },
+  });
+  if (!thread) {
+    thread = await db.deskThread.create({
+      data: { workspaceId, leadId: lead.id, channel: "email", subject, status: "needs_reply" },
+    });
+  }
+
+  const message = await db.deskMessage.create({
+    data: {
+      threadId: thread.id,
+      direction: "inbound",
+      channel: "email",
+      body,
+      agentId: "reception",
+      providerMessageId: emailId,
+      sentAt: now,
+    },
+  });
+
+  await db.deskThread.update({
+    where: { id: thread.id },
+    data: {
+      status: "needs_reply",
+      lastActivityAt: now,
+      ...(thread.subject ? {} : { subject }),
+    },
+  });
+
+  let draft: { id: string } | null = null;
+  const pending = await db.deskDraft.findFirst({
+    where: { workspaceId, leadId: lead.id, status: "pending" },
+    select: { id: true },
+  });
+  if (!lead.optOut && !pending) {
+    const field = missingFields(lead)[0] ?? null;
+    const reply = receptionReplyDraft({ business: lead.business, subject, field });
+    draft = await db.deskDraft.create({
+      data: {
+        workspaceId,
+        leadId: lead.id,
+        threadId: thread.id,
+        channel: "email",
+        subject: reply.subject,
+        body: reply.body,
+        agentId: "reception",
+        status: "pending",
+      },
+    });
+  }
+
+  await db.agentRun.create({
+    data: {
+      workspaceId,
+      verticalId: "desk",
+      agentId: "reception",
+      status: "done",
+      inputJson: { kind: "email.received", emailId, leadId: lead.id, threadId: thread.id, from: from.email },
+      outputJson: {
+        summary: `Inbound email from ${from.email}: ${subject}`,
+        draftId: draft?.id ?? null,
+      },
+      completedAt: now,
+    },
+  });
+
+  return { leadId: lead.id, threadId: thread.id, messageId: message.id, draftId: draft?.id ?? null };
+}
+
+export function emailEventsRoutes(app: FastifyInstance, db: PrismaClient): void {
+  app.post("/v1/integrations/email/events", async (req, reply) => {
+    if (!env.resendWebhookSecret) return reply.status(404).send({ error: "not_found" });
+
+    const rawBody = (req as FastifyRequest & { rawBody?: string }).rawBody ?? "";
+    const verified = verifySvixSignature({
+      secret: env.resendWebhookSecret,
+      id: headerOf(req, "svix-id"),
+      timestamp: headerOf(req, "svix-timestamp"),
+      signature: headerOf(req, "svix-signature"),
+      rawBody,
+    });
+    if (!verified) {
+      return reply.status(401).send({ error: "invalid_signature" });
+    }
+
+    const event = (req.body ?? {}) as ResendEvent;
+    const type = text(event.type);
+    const data = (typeof event.data === "object" && event.data !== null ? event.data : {}) as Record<string, unknown>;
+    if (!type) return reply.status(400).send({ error: "missing_event_type" });
+
+    try {
+      if (type in DELIVERY_EVENTS) {
+        const result = await handleDeliveryEvent(db, type, data);
+        return reply.send({ received: true, type, ...result });
+      }
+      if (type === "email.received") {
+        const result = await handleReceivedEvent(db, data);
+        return reply.send({ received: true, type, ...result });
+      }
+      return reply.send({ received: true, type, ignored: "unhandled_event" });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log.error("email event failed", { type, message });
+      return reply.status(502).send({ error: "event_processing_failed", message });
+    }
+  });
+}

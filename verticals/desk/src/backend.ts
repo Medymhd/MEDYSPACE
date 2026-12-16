@@ -373,6 +373,12 @@ export const vertical: VerticalRegistration = {
         if (lead.optOut === true) {
           return reply.status(409).send({ error: "lead_opted_out" });
         }
+        if (lead.emailStatus === "bounced" || lead.emailStatus === "complained") {
+          return reply.status(409).send({
+            error: "email_blocked",
+            hint: "this address bounced or complained; update the lead email before sending",
+          });
+        }
 
         try {
           const sent = await services.email.send({
@@ -382,8 +388,29 @@ export const vertical: VerticalRegistration = {
           });
           const updated = await db.deskDraft.update({
             where: { id: draft.id },
-            data: { status: "sent", reviewedAt: new Date() },
+            data: { status: "sent", reviewedAt: new Date(), providerMessageId: sent.id, deliveryStatus: "sent" },
           });
+          // Keep the conversation whole: record the sent reply in its thread.
+          if (draft.threadId) {
+            const thread = await db.deskThread.findFirst({
+              where: { id: draft.threadId, workspaceId },
+            });
+            if (thread) {
+              await db.deskMessage.create({
+                data: {
+                  threadId: thread.id,
+                  direction: "outbound",
+                  channel,
+                  body: String(draft.body ?? ""),
+                  agentId: draft.agentId ?? "desk",
+                },
+              });
+              await db.deskThread.update({
+                where: { id: thread.id },
+                data: { lastActivityAt: new Date(), status: "replied" },
+              });
+            }
+          }
           reply.send({ ok: true, channel, providerId: sent.id, draft: serialize(updated) });
           return;
         } catch (error) {
