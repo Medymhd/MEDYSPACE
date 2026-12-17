@@ -15,10 +15,12 @@ import {
   listMemoryFacts,
   listMemoryNotes,
   listAgentRuns,
+  listReconCards,
   listSocialAccounts,
   listSocialPosts,
   listThreadMessages,
   listThreads,
+  promoteReconCard,
   publishSocialPost,
   qualifyLead,
   runHeartbeat,
@@ -31,6 +33,7 @@ import {
   type AgentRun,
   type Draft,
   type Lead,
+  type ReconCardSummary,
   type SocialAccount,
   type SocialPost,
   type Thread,
@@ -38,10 +41,11 @@ import {
   type WorkspaceNote,
 } from "./api";
 
-type Screen = "pipeline" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "settings";
+type Screen = "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "settings";
 
 const NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
+  { id: "candidates", label: "Candidates", hint: "Screened Recon Cards" },
   { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
   { id: "agents", label: "Agents", hint: "Autonomous follow-up" },
   { id: "social", label: "Social", hint: "Post and approve" },
@@ -119,6 +123,27 @@ function Pill({ children, tone = "neutral" }: { children: ReactNode; tone?: "neu
   return <span className={`fd-pill fd-pill--${tone}`}>{children}</span>;
 }
 
+function ScoreBar({ label, value, hint }: { label: string; value: number; hint?: string }) {
+  const clamped = Math.max(0, Math.min(100, Number(value) || 0));
+  return (
+    <div className="col" style={{ gap: 4 }}>
+      <span className="row" style={{ justifyContent: "space-between" }}>
+        <span className="small muted">{label}</span>
+        <b className="small">{clamped}</b>
+      </span>
+      <div aria-hidden="true" style={{ height: 6, borderRadius: 999, background: "rgba(127,127,127,0.18)", overflow: "hidden" }}>
+        <div style={{ width: `${clamped}%`, height: "100%", borderRadius: 999, background: "currentColor", opacity: 0.55 }} />
+      </div>
+      {hint && <span className="small muted" style={{ fontSize: 11 }}>{hint}</span>}
+    </div>
+  );
+}
+
+function shortDate(value: unknown): string {
+  if (typeof value !== "string" || !value) return "—";
+  return value.slice(0, 10);
+}
+
 export default function App() {
   const [screen, setScreen] = useState<Screen>("pipeline");
   const [leads, setLeads] = useState<Lead[] | null>(null);
@@ -149,17 +174,20 @@ export default function App() {
   const [factBody, setFactBody] = useState("");
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [runs, setRuns] = useState<AgentRun[] | null>(null);
+  const [reconCards, setReconCards] = useState<ReconCardSummary[] | null>(null);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [promotingId, setPromotingId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Array<{ id: string; direction: string; body: string; sentAt?: string }> | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
   const [qualAnswers, setQualAnswers] = useState<Record<string, string>>({});
 
-  const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts));
+  const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards));
 
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
-    const [l, t, d, p, a, f, n, r] = await Promise.all([
+    const [l, t, d, p, a, f, n, r, rc] = await Promise.all([
       listLeads(),
       listThreads(),
       listDrafts(),
@@ -168,6 +196,7 @@ export default function App() {
       listMemoryFacts(),
       listMemoryNotes(),
       listAgentRuns(),
+      listReconCards(),
     ]);
     setLeads(l);
     setThreads(t);
@@ -177,7 +206,21 @@ export default function App() {
     setFacts(f);
     setNotes(n);
     setRuns(r);
+    setReconCards(rc);
     setLoading(false);
+  }
+
+  async function onPromoteCard(cardId: string) {
+    setPromotingId(cardId);
+    const result = await promoteReconCard(cardId);
+    setPromotingId(null);
+    if (!result) {
+      setNotice("Could not promote that card. Check you are signed in and the card still exists.");
+      return;
+    }
+    setReconCards((current) => (current ?? []).map((c) => (c.cardId === cardId ? result.card : c)));
+    setLeads(await listLeads());
+    setNotice(`Promoted ${result.lead.business} into the Pipeline. No message was sent; drafts still need your approval.`);
   }
 
   async function refreshSocial() {
@@ -503,6 +546,172 @@ export default function App() {
                   </table>
                 </div>
               </div>
+            </section>
+          )}
+
+          {screen === "candidates" && (
+            <section className="col">
+              <div className="page-header">
+                <div className="titles">
+                  <span className="kicker">Candidates</span>
+                  <h2>Recon Cards, screened and scored.</h2>
+                </div>
+                <span className="small muted">{reconCards ? `${reconCards.length} loaded` : "Sign in to load"}</span>
+              </div>
+
+              {loading && !reconCards && <div className="loading">Loading candidates…</div>}
+              {!loading && !reconCards && (
+                <div className="card"><div className="empty">Sign in with the API connected to load screened Recon Cards.</div></div>
+              )}
+              {reconCards && reconCards.length === 0 && (
+                <div className="card">
+                  <div className="empty">
+                    No Recon Cards imported yet. Run the passive recon worker and import its batch to the API with the cron key.
+                  </div>
+                </div>
+              )}
+
+              {reconCards && reconCards.length > 0 && (() => {
+                const chosen = reconCards.find((c) => c.id === selectedCardId) ?? reconCards[0];
+                if (!chosen) return null;
+                const now = Date.now();
+                const measured = (chosen.card.evidence ?? []).filter(
+                  (e) => e.method !== "overture_attr" && e.claim && (!e.expiresAt || Date.parse(e.expiresAt) > now)
+                );
+                const listing = (chosen.card.evidence ?? []).find((e) => e.method === "overture_attr" && e.kind === "identity");
+                const site = chosen.card.recon?.site;
+                const website = chosen.card.identity?.website || site?.finalUrl || site?.url || null;
+                const emails = chosen.card.identity?.emails ?? [];
+                const phone = chosen.card.identity?.phone?.e164 ?? null;
+                const idx = measured.slice(0, 8);
+                return (
+                  <>
+                    <div className="fd-grid">
+                      <div className="card stat"><span className="label">Screened</span><span className="value">{reconCards.filter((c) => c.status === "screened").length}</span></div>
+                      <div className="card stat"><span className="label">High priority 50+</span><span className="value">{reconCards.filter((c) => c.scores.priority >= 50).length}</span></div>
+                      <div className="card stat"><span className="label">Gap 30+</span><span className="value">{reconCards.filter((c) => c.scores.gap >= 30).length}</span></div>
+                      <div className="card stat"><span className="label">Promoted</span><span className="value">{reconCards.filter((c) => c.status === "imported").length}</span></div>
+                    </div>
+
+                    <div className="chat-layout">
+                      <div className="card col">
+                        <span className="kicker">Shortlist · expected value</span>
+                        <div className="col" style={{ gap: 6, maxHeight: 620, overflowY: "auto" }}>
+                          {reconCards.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              className={chosen.id === c.id ? "thread-btn on" : "thread-btn"}
+                              onClick={() => setSelectedCardId(c.id)}
+                            >
+                              <span className="row" style={{ justifyContent: "space-between" }}>
+                                <b>{c.name}</b>
+                                <Pill tone={c.status === "imported" ? "good" : c.scores.priority >= 50 ? "warn" : "info"}>{c.status}</Pill>
+                              </span>
+                              <span className="small muted">
+                                {[c.categoryGroup, c.area].filter(Boolean).join(" · ") || "—"} · priority {c.scores.priority} · value {c.scores.value} · gap {c.scores.gap}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="card col" style={{ gap: 14 }}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
+                          <div className="col" style={{ gap: 4 }}>
+                            <span className="kicker">{[chosen.categoryGroup, chosen.area].filter(Boolean).join(" · ") || "Recon Card"}</span>
+                            <h3 style={{ margin: 0 }}>{chosen.name}</h3>
+                          </div>
+                          <div className="row" style={{ gap: 6 }}>
+                            {chosen.offer && <Pill tone="info">{chosen.offer}</Pill>}
+                            {chosen.channel && <Pill tone="neutral">{chosen.channel}</Pill>}
+                          </div>
+                        </div>
+
+                        {chosen.summary && <p style={{ margin: 0 }}>{chosen.summary}</p>}
+                        {chosen.card.recommendation?.rationale && (
+                          <div className="card col" style={{ gap: 4 }}>
+                            <span className="kicker">Recommended angle</span>
+                            <span className="small">{chosen.card.recommendation.rationale}</span>
+                          </div>
+                        )}
+
+                        <div className="col" style={{ gap: 10 }}>
+                          <ScoreBar label="Priority (expected value)" value={chosen.scores.priority} hint="Deal value × win probability (fit 45%, gap 35%, confidence 20%). Ordering aid only." />
+                          <ScoreBar label="Deal value" value={chosen.scores.value} hint="Public proxies only: category, digital investment, maturity, access, location. Not a verified budget." />
+                          <ScoreBar label="Presence" value={chosen.scores.presence} />
+                          <ScoreBar label="Reach" value={chosen.scores.reach} hint="Profiles, listings, search, archive. Followers and reviews are not measured." />
+                          <ScoreBar label="Gap" value={chosen.scores.gap} />
+                          <ScoreBar label="Fit" value={chosen.scores.fit} />
+                          <ScoreBar label="Confidence" value={chosen.scores.confidence} />
+                        </div>
+
+                        <div className="col" style={{ gap: 6 }}>
+                          <span className="kicker">Routes</span>
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            {emails.map((email) => <Pill key={email} tone="neutral">email · {email}</Pill>)}
+                            {phone && <Pill tone="neutral">phone · {phone}</Pill>}
+                            {(chosen.card.identity?.socials ?? []).filter((s) => s.platform !== "whatsapp").slice(0, 6).map((s) => (
+                              <a key={s.url} className="fd-pill fd-pill--neutral" href={s.url} target="_blank" rel="noreferrer">{s.platform}</a>
+                            ))}
+                            {website && <a className="small" href={website} target="_blank" rel="noreferrer">{website}</a>}
+                          </div>
+                        </div>
+
+                        <div className="col" style={{ gap: 8 }}>
+                          <span className="row" style={{ justifyContent: "space-between" }}>
+                            <span className="kicker">Evidence</span>
+                            <span className="small muted">Measured, with source and observation time</span>
+                          </span>
+                          {idx.length === 0 && (
+                            <div className="small muted">
+                              No current measurement evidence on this card. It may need a fresh recon run before outreach.
+                            </div>
+                          )}
+                          {idx.map((e) => (
+                            <div key={e.id} className="col" style={{ gap: 3 }}>
+                              <span className="row" style={{ gap: 6 }}>
+                                <Pill tone={e.kind === "gap" || e.kind === "risk" ? "warn" : "info"}>{e.kind}</Pill>
+                                {typeof e.weight === "number" && e.weight > 0 && <Pill tone="neutral">weight {e.weight}</Pill>}
+                                <span className="small muted">{e.method} · observed {shortDate(e.observedAt)}{e.expiresAt ? ` · expires ${shortDate(e.expiresAt)}` : ""}</span>
+                              </span>
+                              <span className="small">{e.claim}</span>
+                              {e.sourceUrl && (
+                                <a className="small" href={e.sourceUrl} target="_blank" rel="noreferrer">{e.sourceUrl}</a>
+                              )}
+                            </div>
+                          ))}
+                          {listing?.claim && (
+                            <div className="col" style={{ gap: 3 }}>
+                              <span className="row" style={{ gap: 6 }}>
+                                <Pill tone="neutral">listing</Pill>
+                                <span className="small muted">overture_attr · observed {shortDate(listing.observedAt)}</span>
+                              </span>
+                              <span className="small muted">{listing.claim}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                          <span className="small muted">Promoting creates a lead only. Drafts still wait for your approval.</span>
+                          <button
+                            className="primary"
+                            type="button"
+                            disabled={promotingId === chosen.cardId || chosen.status === "imported"}
+                            onClick={() => void onPromoteCard(chosen.cardId)}
+                          >
+                            {chosen.status === "imported"
+                              ? "In Pipeline"
+                              : promotingId === chosen.cardId
+                                ? "Promoting…"
+                                : "Promote to Pipeline"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
             </section>
           )}
 
