@@ -1213,8 +1213,15 @@ export default function App() {
                         className={selectedThreadId === thread.id ? "thread-btn on" : "thread-btn"}
                         onClick={() => openThread(thread.id)}
                       >
-                        <span className="row" style={{ justifyContent: "space-between" }}>
-                          <b>{lead?.business ?? thread.subject ?? thread.channel}</b>
+                        <span className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                          <span className="row" style={{ gap: 6, alignItems: "center", minWidth: 0 }}>
+                            <b>{lead?.business ?? thread.subject ?? thread.channel}</b>
+                            {lead && (
+                              <span className={`score-chip score-chip--${scoreTone(Number(lead.score) || 0)}`} title="Lead score">
+                                {Number(lead.score) || 0}
+                              </span>
+                            )}
+                          </span>
                           <Pill tone={toneForStatus(thread.status)}>{thread.status.replace("_", " ")}</Pill>
                         </span>
                         <span className="small muted">{thread.subject ?? thread.channel} · {thread.channel}</span>
@@ -1242,6 +1249,21 @@ export default function App() {
                     }
                     return (
                       <>
+                        {lead && (
+                          <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
+                            <div className="col" style={{ gap: 4, minWidth: 0 }}>
+                              <span className="kicker">Conversation · {thread.channel}</span>
+                              <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                                <h3 style={{ margin: 0 }}>{lead.business}</h3>
+                                <span className={`score-chip score-chip--${scoreTone(Number(lead.score) || 0)}`} title="Lead score">
+                                  Score {Number(lead.score) || 0}
+                                </span>
+                              </div>
+                              <span className="persona-badge">{leadPersona(lead).label}</span>
+                            </div>
+                            <Pill tone={toneForStatus(thread.status)}>{thread.status.replace("_", " ")}</Pill>
+                          </div>
+                        )}
                         <div className="chat">
                           {(messages ?? []).length === 0 && (
                             <p className="small muted">No messages in this thread yet. Outbound drafts appear in Approvals first.</p>
@@ -1254,6 +1276,10 @@ export default function App() {
                         </div>
                         {lead && (
                           <div className="memory-strip">
+                            <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                              <span className="chip on">Lead score: {Number(lead.score) || 0}</span>
+                              <span className="chip on">{leadPersona(lead).label}</span>
+                            </div>
                             <span className="kicker">What we know</span>
                             <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                               {known.length ? known.map((f) => <span key={f.key} className="chip on">{f.label}: {String(q[f.key])}</span>) : <span className="small muted">Nothing captured yet.</span>}
@@ -1735,7 +1761,15 @@ export default function App() {
                       <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
                         <div className="col" style={{ gap: 2, minWidth: 0 }}>
                           <span className="kicker">{roleLabel(draft.agentId)} · {channelLabel(draft.channel)}</span>
-                          <b>{lead?.business ?? "Draft message"}</b>
+                          <span className="row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                            <b>{lead?.business ?? "Draft message"}</b>
+                            {lead && (
+                              <span className={`score-chip score-chip--${scoreTone(Number(lead.score) || 0)}`} title="Lead score">
+                                {Number(lead.score) || 0}
+                              </span>
+                            )}
+                          </span>
+                          {lead && <span className="persona-badge" style={{ fontSize: 10, padding: "3px 8px", alignSelf: "flex-start" }}>{leadPersona(lead).label}</span>}
                           {ctx.recipient ? (
                             <span className="small muted">To {ctx.recipient}</span>
                           ) : (
