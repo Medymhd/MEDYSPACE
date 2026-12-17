@@ -59,6 +59,7 @@ export function registerAuth(app: FastifyInstance): void {
       req.url.startsWith("/v1/telegram") ||
       req.url.startsWith("/v1/agents/capture") ||
       req.url.startsWith("/v1/agents/cron-run") ||
+      req.url.startsWith("/v1/recon/import") ||
       req.url.startsWith("/v1/integrations/email/events")
     )
       return;
