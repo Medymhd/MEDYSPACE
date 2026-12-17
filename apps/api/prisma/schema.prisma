@@ -591,6 +591,8 @@ model ReconCard {
   reach         Int       @default(0)
   gap           Int       @default(0)
   fit           Int       @default(0)
+  value         Int       @default(0)
+  priority      Int       @default(0)
   confidence    Int       @default(0)
   cardJson      Json      @map("card_json")
   observedAt    DateTime? @map("observed_at") @db.Timestamptz
@@ -598,6 +600,7 @@ model ReconCard {
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
   @@unique([workspaceId, cardId])
+  @@index([workspaceId, priority])
   @@index([workspaceId, fit])
   @@index([workspaceId, categoryGroup])
   @@index([workspaceId, updatedAt])

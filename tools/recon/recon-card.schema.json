@@ -263,7 +263,19 @@
         },
         "gap": { "$ref": "#/$defs/score" },
         "fit": { "$ref": "#/$defs/score" },
+        "value": { "$ref": "#/$defs/score" },
         "confidence": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "priority": {
+      "type": ["object", "null"],
+      "description": "Expected-value ordering: deal value (public proxies for ability/willingness to invest) times win probability (fit, measured gap, confidence). Used for outreach order only; never auto-contacts.",
+      "additionalProperties": false,
+      "properties": {
+        "score": { "type": "number", "minimum": 0, "maximum": 100 },
+        "dealValue": { "type": "number", "minimum": 0, "maximum": 100 },
+        "winProbability": { "type": "number", "minimum": 0, "maximum": 100 },
+        "notes": { "type": "array", "items": { "type": "string" } }
       }
     },
     "peerComparison": {

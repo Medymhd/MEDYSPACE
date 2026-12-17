@@ -573,6 +573,127 @@ export function computeScores(facts) {
   };
 }
 
+// ── deal value + expected-value priority ────────────────────────────────────
+const CATEGORY_VALUE = { dental: 25, hardware: 20, pharmacy: 20, salon: 18, restaurant: 12, other: 8 };
+const PREMIUM_AREAS = new Set([
+  "westlands", "kilimani", "kileleshwa", "lavington", "gigiri", "riverside", "parklands",
+  "upper hill", "nairobi cbd", "cbd", "karen", "runda", "muthaiga", "spring valley",
+  "hurlingham", "loresho", "kitisuru", "rosslyn", "nyari", "woodley",
+]);
+const GENERIC_EMAIL_LOCALS = new Set([
+  "info", "contact", "contacts", "hello", "hi", "admin", "administrator", "sales", "support",
+  "bookings", "booking", "reception", "office", "enquiries", "enquiry", "inquiries", "inquiry",
+  "mail", "email", "team", "care", "customercare", "orders", "order", "service", "services",
+  "frontdesk", "appointments", "appointment", "help", "marketing", "accounts", "billing",
+]);
+
+function clampScore(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function yearsSince(isoValue) {
+  const t = Date.parse(String(isoValue ?? ""));
+  if (!Number.isFinite(t)) return null;
+  return Math.max(0, (Date.now() - t) / (365.25 * DAY_MS));
+}
+
+function looksLikeNamedEmail(email) {
+  const local = String(email ?? "").toLowerCase().split("@")[0] ?? "";
+  if (local.length < 3) return false;
+  if (GENERIC_EMAIL_LOCALS.has(local)) return false;
+  if (/^\d+$/.test(local)) return false;
+  return true;
+}
+
+/**
+ * Deal value: public proxies for a business's likely ability and willingness to
+ * invest. Explicitly a proxy — never a verified budget, and never used to
+ * auto-contact anyone. Components sum to at most 100:
+ *   category ceiling 25, digital investment 25, maturity 20,
+ *   decision-maker access 15, location 15.
+ */
+export function computeValue(facts = {}) {
+  const {
+    group = "other", closed = false, area = null, liveWebsite = false,
+    bookingOrWhatsApp = false, customDomainEmail = false, emails = [],
+    observedEmailOnSite = false, hasPhone = false, socialPlatformCount = 0,
+    rdapRegisteredAt = null, archiveFirstSnapshotAt = null,
+  } = facts;
+
+  if (closed) {
+    const zero = { categoryPotential: 0, digitalInvestment: 0, businessMaturity: 0, decisionAccess: 0, locationPremium: 0 };
+    return { score: 0, components: zero, signals: ["listed as permanently closed"], notes: ["Value is zero for permanently closed businesses; do not contact."] };
+  }
+
+  const categoryPotential = CATEGORY_VALUE[group] ?? 8;
+  const digitalInvestment =
+    (liveWebsite ? 10 : 0)
+    + (bookingOrWhatsApp ? 6 : 0)
+    + (customDomainEmail ? 5 : 0)
+    + (socialPlatformCount >= 2 ? 4 : socialPlatformCount === 1 ? 2 : 0);
+
+  const domainYears = yearsSince(rdapRegisteredAt);
+  const domainAge = domainYears == null ? 0 : domainYears >= 5 ? 10 : domainYears >= 2 ? 6 : 3;
+  const archiveYears = yearsSince(archiveFirstSnapshotAt);
+  const archiveHistory = archiveYears == null ? 0 : archiveYears >= 3 ? 10 : 5;
+  const businessMaturity = domainAge + archiveHistory;
+
+  const emailList = (emails ?? []).filter(Boolean).map((e) => String(e));
+  const namedEmail = emailList.some(looksLikeNamedEmail);
+  const observedEmail = Boolean(observedEmailOnSite || emailList.length > 0);
+  const decisionAccess = (hasPhone ? 5 : 0) + (observedEmail ? 5 : 0) + (namedEmail ? 5 : 0);
+
+  const areaKey = String(area ?? "").trim().toLowerCase();
+  const locationPremium = areaKey ? (PREMIUM_AREAS.has(areaKey) ? 15 : 8) : 4;
+
+  const components = { categoryPotential, digitalInvestment, businessMaturity, decisionAccess, locationPremium };
+  const score = clampScore(Object.values(components).reduce((a, b) => a + b, 0));
+
+  const signals = [group === "other" ? "other category" : `${group} category ceiling`];
+  if (liveWebsite) signals.push("live website");
+  if (bookingOrWhatsApp) signals.push("booking/WhatsApp action");
+  if (customDomainEmail) signals.push("custom-domain email");
+  if (socialPlatformCount >= 2) signals.push(`${socialPlatformCount} social platforms`);
+  if (domainAge > 0) signals.push(domainYears >= 5 ? "domain 5+ years old" : "domain age recorded");
+  if (archiveHistory > 0) signals.push("archive history");
+  if (hasPhone) signals.push("phone route");
+  if (observedEmail) signals.push("email route");
+  if (namedEmail) signals.push("named inbox");
+  if (locationPremium >= 15) signals.push("premium commercial area");
+
+  return {
+    score, components, signals,
+    notes: ["Value is a proxy from public business signals (category ceiling, digital investment, maturity, decision-maker access, location). It is not a verified budget or willingness to pay."],
+  };
+}
+
+/**
+ * Priority = expected value: deal value times win probability / 100.
+ * Win probability blends fit (45%), measured gap (35%) and evidence confidence (20%).
+ */
+export function computePriority(input = {}) {
+  if (input.closed) {
+    return { score: 0, dealValue: 0, winProbability: 0, notes: ["Listed as permanently closed; priority is zero."] };
+  }
+  const dealValue = clampScore(input.valueScore);
+  const fit = clampScore(input.fitScore);
+  const gap = clampScore(input.gapScore);
+  const confidence = clampScore(input.confidence);
+  const winProbability = clampScore(0.45 * fit + 0.35 * gap + 0.20 * confidence);
+  return {
+    score: clampScore((dealValue * winProbability) / 100),
+    dealValue,
+    winProbability,
+    notes: [
+      "Priority = deal value × win probability / 100 (0–100).",
+      "Win probability = 0.45×fit + 0.35×gap + 0.20×confidence.",
+      "Ordering aid only: a high-value, verified gap still needs a human-approved draft and a real reply before pricing assumptions are confirmed.",
+    ],
+  };
+}
+
 // ── recommendation + one-sentence summary ────────────────────────────────────
 const PLATFORM_NAMES = {
   instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok", youtube: "YouTube",

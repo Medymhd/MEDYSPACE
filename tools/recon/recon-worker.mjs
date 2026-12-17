@@ -28,7 +28,7 @@ import {
   DAY_MS, OVERTURE_SOURCE_URL, FREE_EMAIL_DOMAINS, NON_OWNED_HOSTS, CATEGORY_FIT,
   iso, shortHash, hostOf, normalizeEmail, normalizePhone, nameTokens,
   socialPlatformForHost, socialProfileFromUrl, isDirectoryHost, decodeEntities,
-  computeScores, buildNarrative,
+  computeScores, computeValue, computePriority, buildNarrative,
 } from "./recon-lib.mjs";
 import { ReconCache, Quota, inspectWebsite, reconDomain, reconWayback, tavilySearch } from "./recon-net.mjs";
 
@@ -204,7 +204,18 @@ export function rankEligible(cards, index = EMPTY_INDEX, { categories = [] } = {
     if (profile.hasWhatsApp) rank += 4;
     if (!profile.ownedWebsites.length && profile.emailDomains.length) rank += 5;
     if (profile.platforms.length) rank += 3;
-    ranked.push({ card, profile, rank });
+    // Provisional deal-value proxy from listing fields only, so high-value
+    // categories/areas with a real gap surface first even before enrichment.
+    const provisional = computeValue({
+      group: profile.group, closed: profile.closed, area: card.identity?.area ?? null,
+      liveWebsite: false, bookingOrWhatsApp: profile.hasWhatsApp,
+      customDomainEmail: profile.emailDomains.length > 0, emails: profile.usableEmails,
+      observedEmailOnSite: false, hasPhone: profile.usablePhones.length > 0,
+      socialPlatformCount: profile.platforms.length,
+    });
+    rank += provisional.score;
+    if (!profile.ownedWebsites.length && profile.emailDomains.length) rank += 5;
+    ranked.push({ card, profile, rank, provisionalValue: provisional.score });
   }
   ranked.sort((a, b) => b.rank - a.rank || String(a.card.id).localeCompare(String(b.card.id)));
   return ranked;
@@ -857,7 +868,37 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
     reviewCount: null, rating: null, lastPostAt: null, directoryListingCount: directoryHits.length || null,
   };
 
+  // Deal value (public proxies) and expected-value priority. Kept separate from
+  // fit/gap so the Desk can show both ability to invest and likelihood to act.
+  const valueEmailDomains = uniqueStrings([
+    ...profile.emailDomains,
+    ...(siteConfirmed ? discoveredEmails : [])
+      .map((email) => String(email).slice(String(email).lastIndexOf("@") + 1))
+      .filter((domain) => domain && !FREE_EMAIL_DOMAINS.has(domain)),
+  ]);
+  const valueBlock = computeValue({
+    group, closed: profile.closed, area,
+    liveWebsite: computed.liveWebsite,
+    bookingOrWhatsApp: Boolean(siteConfirmed && (site?.booking || site?.whatsapp)),
+    customDomainEmail: valueEmailDomains.length > 0,
+    emails: uniqueStrings([...finalEmails, ...(siteConfirmed ? discoveredEmails : [])]),
+    observedEmailOnSite: emailObservedOnSite,
+    hasPhone,
+    socialPlatformCount: socialPlatforms.length,
+    rdapRegisteredAt: primaryDomain?.rdap?.registeredAt ?? null,
+    archiveFirstSnapshotAt: archiveFirst,
+  });
+  computed.scores.value = valueBlock;
+  const priority = computePriority({
+    valueScore: valueBlock.score,
+    fitScore: computed.scores.fit.score,
+    gapScore: computed.scores.gap.score,
+    confidence: computed.scores.confidence,
+    closed: profile.closed,
+  });
+
   card.scores = computed.scores;
+  card.priority = priority;
   card.recommendation = narrative.recommendation;
   card.summary = narrative.summary;
   card.status = "screened";
@@ -870,7 +911,11 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
       id: previous.id, name, group,
       listedWebsite, siteHost, siteConfirmed, siteFromCandidate,
       candidateAttempted, candidateBlockedRobots, searchChecked, archiveChecked, rdapOk,
-      scores: { presence: card.scores.presence.score, reach: card.scores.reach.score, gap: card.scores.gap.score, fit: card.scores.fit.score, confidence: card.scores.confidence },
+      scores: {
+        presence: card.scores.presence.score, reach: card.scores.reach.score, gap: card.scores.gap.score,
+        fit: card.scores.fit.score, value: card.scores.value.score, priority: card.priority.score,
+        confidence: card.scores.confidence,
+      },
       offer: card.recommendation?.offer ?? null, channel: card.recommendation?.channel ?? null,
       summary: card.summary,
     },
@@ -1059,7 +1104,7 @@ export async function runWorker(argv = process.argv.slice(2), { log = console.lo
       await quota.recordCard();
       await writeJson(statePath, state);
       const m = outcome.meta;
-      log(`✓ ${m.id} ${m.name} [${m.group}] P${m.scores.presence} R${m.scores.reach} G${m.scores.gap} F${m.scores.fit} C${m.scores.confidence} → ${m.offer}/${m.channel} (${Date.now() - started}ms)`);
+      log(`✓ ${m.id} ${m.name} [${m.group}] P${m.scores.presence} R${m.scores.reach} G${m.scores.gap} F${m.scores.fit} V${m.scores.value} #${m.scores.priority} C${m.scores.confidence} → ${m.offer}/${m.channel} (${Date.now() - started}ms)`);
     } catch (e) {
       failures += 1;
       error(`✗ ${card.id} ${card.identity?.name ?? ""}: ${e?.message || e}`);

@@ -588,14 +588,14 @@ export default function App() {
                   <>
                     <div className="fd-grid">
                       <div className="card stat"><span className="label">Screened</span><span className="value">{reconCards.filter((c) => c.status === "screened").length}</span></div>
+                      <div className="card stat"><span className="label">High priority 50+</span><span className="value">{reconCards.filter((c) => c.scores.priority >= 50).length}</span></div>
                       <div className="card stat"><span className="label">Gap 30+</span><span className="value">{reconCards.filter((c) => c.scores.gap >= 30).length}</span></div>
-                      <div className="card stat"><span className="label">Website offer</span><span className="value">{reconCards.filter((c) => c.offer === "website").length}</span></div>
                       <div className="card stat"><span className="label">Promoted</span><span className="value">{reconCards.filter((c) => c.status === "imported").length}</span></div>
                     </div>
 
                     <div className="chat-layout">
                       <div className="card col">
-                        <span className="kicker">Shortlist · fit then gap</span>
+                        <span className="kicker">Shortlist · expected value</span>
                         <div className="col" style={{ gap: 6, maxHeight: 620, overflowY: "auto" }}>
                           {reconCards.map((c) => (
                             <button
@@ -606,10 +606,10 @@ export default function App() {
                             >
                               <span className="row" style={{ justifyContent: "space-between" }}>
                                 <b>{c.name}</b>
-                                <Pill tone={c.status === "imported" ? "good" : c.scores.gap >= 30 ? "warn" : "info"}>{c.status}</Pill>
+                                <Pill tone={c.status === "imported" ? "good" : c.scores.priority >= 50 ? "warn" : "info"}>{c.status}</Pill>
                               </span>
                               <span className="small muted">
-                                {[c.categoryGroup, c.area].filter(Boolean).join(" · ") || "—"} · fit {c.scores.fit} · gap {c.scores.gap}
+                                {[c.categoryGroup, c.area].filter(Boolean).join(" · ") || "—"} · priority {c.scores.priority} · value {c.scores.value} · gap {c.scores.gap}
                               </span>
                             </button>
                           ))}
@@ -637,6 +637,8 @@ export default function App() {
                         )}
 
                         <div className="col" style={{ gap: 10 }}>
+                          <ScoreBar label="Priority (expected value)" value={chosen.scores.priority} hint="Deal value × win probability (fit 45%, gap 35%, confidence 20%). Ordering aid only." />
+                          <ScoreBar label="Deal value" value={chosen.scores.value} hint="Public proxies only: category, digital investment, maturity, access, location. Not a verified budget." />
                           <ScoreBar label="Presence" value={chosen.scores.presence} />
                           <ScoreBar label="Reach" value={chosen.scores.reach} hint="Profiles, listings, search, archive. Followers and reviews are not measured." />
                           <ScoreBar label="Gap" value={chosen.scores.gap} />

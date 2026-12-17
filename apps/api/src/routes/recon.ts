@@ -60,6 +60,17 @@ function normaliseCard(raw: unknown): { ok: true; card: Json } | { ok: false; er
   return { ok: true, card };
 }
 
+function priorityValue(card: Json): number {
+  const raw = asObject(card.priority);
+  const explicit = Number(raw.score);
+  if (Number.isFinite(explicit)) return scoreValue(explicit);
+  const scores = asObject(card.scores);
+  const value = scoreValue(scores.value);
+  if (!value) return 0;
+  const win = 0.45 * scoreValue(scores.fit) + 0.35 * scoreValue(scores.gap) + 0.20 * scoreValue(scores.confidence);
+  return scoreValue((value * Math.min(100, win)) / 100);
+}
+
 function rowFor(workspaceId: string, card: Json) {
   const identity = asObject(card.identity);
   const scores = asObject(card.scores);
@@ -80,6 +91,8 @@ function rowFor(workspaceId: string, card: Json) {
     reach: scoreValue(scores.reach),
     gap: scoreValue(scores.gap),
     fit: scoreValue(scores.fit),
+    value: scoreValue(scores.value),
+    priority: priorityValue(card),
     confidence: scoreValue(scores.confidence),
     cardJson: card as never,
     observedAt: observedAt && Number.isFinite(Date.parse(observedAt)) ? new Date(observedAt) : null,
@@ -103,6 +116,8 @@ function presentRow(row: Record<string, unknown>): Json {
       reach: row.reach,
       gap: row.gap,
       fit: row.fit,
+      value: row.value ?? 0,
+      priority: row.priority ?? 0,
       confidence: row.confidence,
     },
     observedAt: row.observedAt instanceof Date ? row.observedAt.toISOString() : row.observedAt,
@@ -200,12 +215,16 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (str(query.q)) where.name = { contains: str(query.q), mode: "insensitive" };
     const minGap = Number(query.minGap);
     if (Number.isFinite(minGap) && minGap > 0) where.gap = { gte: Math.floor(minGap) };
+    const minPriority = Number(query.minPriority);
+    if (Number.isFinite(minPriority) && minPriority > 0) where.priority = { gte: Math.floor(minPriority) };
 
     const sort = str(query.sort);
     const orderBy =
       sort === "recent" ? [{ updatedAt: "desc" }]
-        : sort === "gap" ? [{ gap: "desc" }, { fit: "desc" }]
-          : [{ fit: "desc" }, { gap: "desc" }, { updatedAt: "desc" }];
+        : sort === "gap" ? [{ gap: "desc" }, { priority: "desc" }]
+          : sort === "value" ? [{ value: "desc" }, { priority: "desc" }]
+            : sort === "fit" ? [{ fit: "desc" }, { gap: "desc" }]
+              : [{ priority: "desc" }, { fit: "desc" }, { gap: "desc" }, { updatedAt: "desc" }];
     const whereClause = { where: where as never, orderBy: orderBy as never, take: limit };
     const [rows, total] = await Promise.all([
       db.reconCard.findMany(whereClause),
@@ -258,6 +277,8 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       reach: record.reach,
       gap: record.gap,
       fit: record.fit,
+      value: record.value,
+      priority: record.priority,
       confidence: record.confidence,
       offer: record.offer,
       channel: record.channel,

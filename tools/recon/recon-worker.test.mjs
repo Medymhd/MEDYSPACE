@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizePhone, normalizeEmail, parseRobotsTxt, robotsPolicyFor, isPathAllowed,
-  analyzeHtml, socialProfileFromUrl, computeScores, buildNarrative,
+  analyzeHtml, socialProfileFromUrl, computeScores, computeValue, computePriority, buildNarrative,
 } from "./recon-lib.mjs";
 import {
   parseHttpUrl, badWebsiteHostReason, buildCardIndex, evaluateCard, rankEligible,
@@ -324,6 +324,66 @@ test("selectCandidates skips state-processed cards unless refresh", () => {
   assert.deepEqual(selectCandidates(cards, { args, index, state }).map((c) => c.card.id), ["rc_two000000000002"]);
   assert.equal(selectCandidates(cards, { args: { ...args, refresh: true }, index, state }).length, 2);
   assert.deepEqual(selectCandidates(cards, { args: { ...args, only: ["rc_one000000000001"] }, index, state }).map((c) => c.card.id), ["rc_one000000000001"]);
+});
+
+test("value score rewards ability/willingness to invest and stays explainable", () => {
+  const premium = computeValue({
+    group: "dental", area: "Kilimani", liveWebsite: true, bookingOrWhatsApp: true,
+    customDomainEmail: true, emails: ["dr.otieno@lakedental.co.ke"], observedEmailOnSite: true,
+    hasPhone: true, socialPlatformCount: 3,
+    rdapRegisteredAt: "2019-01-01T00:00:00Z", archiveFirstSnapshotAt: "2020-01-01T00:00:00Z",
+  });
+  assert.equal(premium.score, 100);
+  assert.deepEqual(premium.components, {
+    categoryPotential: 25, digitalInvestment: 25, businessMaturity: 20, decisionAccess: 15, locationPremium: 15,
+  });
+  assert.equal(premium.components.categoryPotential, 25);
+  assert.ok(premium.signals.includes("named inbox"));
+  assert.ok(premium.notes[0].includes("not a verified budget"));
+
+  const lean = computeValue({
+    group: "restaurant", area: "Mlolongo", liveWebsite: false, bookingOrWhatsApp: false,
+    customDomainEmail: false, emails: ["thebarcode2023@gmail.com"], observedEmailOnSite: false,
+    hasPhone: true, socialPlatformCount: 1, rdapRegisteredAt: null, archiveFirstSnapshotAt: null,
+  });
+  assert.ok(lean.score < premium.score);
+  assert.equal(lean.components.categoryPotential, 12);
+  assert.equal(lean.components.businessMaturity, 0);
+  assert.equal(lean.components.locationPremium, 8);
+  assert.equal(lean.score, lean.components.categoryPotential + lean.components.digitalInvestment + lean.components.decisionAccess + lean.components.locationPremium);
+
+  const generic = computeValue({ group: "salon", area: "Westlands", emails: ["info@salon.co.ke"], hasPhone: true, liveWebsite: true });
+  assert.ok(!generic.signals.includes("named inbox"));
+
+  const closed = computeValue({ group: "dental", closed: true, liveWebsite: true, hasPhone: true });
+  assert.equal(closed.score, 0);
+  assert.ok(closed.signals[0].includes("permanently closed"));
+});
+
+test("priority multiplies deal value by win probability", () => {
+  const p = computePriority({ valueScore: 80, fitScore: 100, gapScore: 50, confidence: 90 });
+  assert.equal(p.dealValue, 80);
+  assert.equal(p.winProbability, 81);
+  assert.equal(p.score, 65);
+  assert.ok(p.notes[0].includes("deal value"));
+
+  const closed = computePriority({ valueScore: 100, fitScore: 100, gapScore: 100, confidence: 100, closed: true });
+  assert.equal(closed.score, 0);
+
+  const highValue = computePriority({ valueScore: 90, fitScore: 85, gapScore: 40, confidence: 60 });
+  const lowValue = computePriority({ valueScore: 30, fitScore: 85, gapScore: 40, confidence: 60 });
+  assert.ok(highValue.score > lowValue.score);
+});
+
+test("ranking prefers high-value leads when need and contactability are similar", () => {
+  const dental = baseCard({ id: "rc_valuedental0001", identity: { name: "Valued Dental", categoryGroup: "dental", area: "Westlands", emails: ["care@valuedental.co.ke"] } });
+  const cafe = baseCard({ id: "rc_valuecafe000001", identity: { name: "Value Cafe", categoryGroup: "restaurant", area: "Mlolongo", emails: ["valuecafe@gmail.com"] } });
+  for (const c of [dental, cafe]) {
+    c.contacts = [{ type: "email", value: c.identity.emails[0], source: "overture", verified: "single_source", confidence: 0.45 }];
+  }
+  const ranked = rankEligible([cafe, dental], buildCardIndex([cafe, dental]));
+  assert.deepEqual(ranked.map((r) => r.card.id), ["rc_valuedental0001", "rc_valuecafe000001"]);
+  assert.ok(ranked[0].provisionalValue > ranked[1].provisionalValue);
 });
 
 test("serialiseCards round-trips gzip JSONL", () => {

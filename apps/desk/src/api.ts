@@ -403,7 +403,7 @@ export interface ReconCardSummary {
   summary?: string | null;
   offer?: string | null;
   channel?: string | null;
-  scores: { presence: number; reach: number; gap: number; fit: number; confidence: number };
+  scores: { presence: number; reach: number; gap: number; fit: number; value: number; priority: number; confidence: number };
   observedAt?: string | null;
   updatedAt?: string | null;
   card: {
