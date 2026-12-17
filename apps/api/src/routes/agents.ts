@@ -3,7 +3,7 @@ import type { PrismaClient } from "@prisma/client";
 import { constantTimeEqual } from "@app/security";
 import { env } from "../env.js";
 import { channelFor, missingFields, qualificationDraft, runPipeline, scoreLead, type Qualification } from "../agents/pipeline.js";
-import { draftOutreach } from "../agents/outreach.js";
+import { draftOutreach, reviseOutreach } from "../agents/outreach.js";
 import { detectPersona } from "../agents/persona.js";
 
 function bodyOf(req: FastifyRequest): Record<string, unknown> {
@@ -149,6 +149,104 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       persona: effectivePersona,
       updatedExisting: Boolean(existingUnsent),
     });
+  });
+
+  /**
+   * Copilot edit: rewrite a draft from a natural-language instruction without
+   * saving or sending. The owner reviews the revised subject/body in the
+   * editor and presses Save changes.
+   */
+  app.post("/v1/agents/drafts/:id/copilot", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const params = (req.params ?? {}) as { id?: string };
+    const id = text(params.id);
+    const draft = await db.deskDraft.findFirst({ where: { id, workspaceId } });
+    if (!draft) return reply.status(404).send({ error: "draft_not_found" });
+    const instruction = text(body.instruction).slice(0, 1000);
+    if (!instruction) return reply.status(400).send({ error: "instruction required" });
+    const lead = draft.leadId ? await db.deskLead.findFirst({ where: { id: draft.leadId, workspaceId } }) : null;
+    if (!lead) return reply.status(409).send({ error: "lead_not_found", hint: "This draft is not linked to a lead." });
+
+    const qualification = (lead.qualificationJson ?? {}) as Record<string, unknown>;
+    const recon = (qualification.recon ?? {}) as Record<string, unknown>;
+    const evidenceClaims = Array.isArray(recon.evidenceClaims)
+      ? recon.evidenceClaims.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+      : String(lead.notes ?? "")
+          .split(/\r?\n/)
+          .map((line) => line.replace(/^[-•]\s*/, "").trim())
+          .filter((line) => line.length > 24)
+          .slice(0, 5);
+
+    const leadThreads = await db.deskThread.findMany({
+      where: { workspaceId, leadId: lead.id },
+      select: { id: true },
+      take: 20,
+    });
+    const threadIds = leadThreads.map((t) => t.id);
+    const latestInbound = threadIds.length
+      ? await db.deskMessage.findFirst({
+          where: { threadId: { in: threadIds }, direction: "inbound" },
+          orderBy: { sentAt: "desc" },
+        })
+      : null;
+    const persona = detectPersona({
+      text: [
+        typeof qualification.lastMessage === "string" ? qualification.lastMessage : "",
+        latestInbound?.body ?? "",
+      ].join("\n"),
+      email: lead.email ?? null,
+    });
+
+    const facts = await db.workspaceFact.findMany({
+      where: { workspaceId, active: true },
+      orderBy: [{ kind: "asc" }, { title: "asc" }],
+      take: 40,
+    });
+
+    const currentSubject = typeof body.subject === "string" ? body.subject.trim() : typeof draft.subject === "string" ? draft.subject : "";
+    const currentBody = typeof body.body === "string" ? body.body : String(draft.body ?? "");
+
+    try {
+      const revised = await reviseOutreach({
+        business: lead.business,
+        contactName: lead.contactName ?? null,
+        category: lead.category ?? null,
+        area: lead.area ?? null,
+        website: lead.website ?? null,
+        evidence: evidenceClaims.slice(0, 8),
+        offer: typeof recon.offer === "string" ? recon.offer : null,
+        channel: draft.channel ?? "email",
+        rationale: typeof recon.rationale === "string" ? recon.rationale : null,
+        summary: typeof recon.summary === "string" ? recon.summary : null,
+        persona,
+        facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
+        currentSubject,
+        currentBody,
+        instruction,
+      });
+      return reply.send({
+        subject: revised.subject,
+        body: revised.body,
+        provider: revised.provider,
+        model: revised.model,
+        persona,
+      });
+    } catch (error) {
+      const message = String((error as Error)?.message ?? error);
+      if (message.includes("no_llm_configured")) {
+        return reply.status(503).send({ error: "no_llm_configured", hint: "No drafting model is configured on the API." });
+      }
+      if (message.startsWith("revision_rejected:")) {
+        return reply.status(422).send({
+          error: "revision_rejected",
+          hint: "The copilot's revision did not pass the truth/plain-language check. Try rephrasing the instruction.",
+          detail: message.slice("revision_rejected:".length),
+        });
+      }
+      return reply.status(502).send({ error: "copilot_failed", hint: "The model did not answer. Try again in a moment." });
+    }
   });
 
   /** Run the deterministic pipeline once: score, ask the next question, chase due follow-ups. */

@@ -473,3 +473,36 @@ export async function draftLeadEmail(leadId: string): Promise<DraftEmailResult> 
     return { error: "network_error" };
   }
 }
+
+export interface CopilotResult {
+  subject?: string;
+  body?: string;
+  provider?: string;
+  model?: string;
+  persona?: { type?: string; label?: string };
+  error?: string;
+  hint?: string;
+  detail?: string;
+}
+
+export async function reviseDraftWithCopilot(
+  draftId: string,
+  input: { instruction: string; subject?: string; body?: string }
+): Promise<CopilotResult> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/agents/drafts/${encodeURIComponent(draftId)}/copilot`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify({ workspaceId: ws(), ...input }),
+    });
+    const data = (await res.json().catch(() => null)) as CopilotResult | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}`, hint: data?.hint, detail: data?.detail };
+    return data ?? { error: "copilot_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
