@@ -282,6 +282,8 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       confidence: record.confidence,
       offer: record.offer,
       channel: record.channel,
+      summary: str(record.summary) || null,
+      rationale: str(recommendation.rationale) || null,
       evidenceClaims: claims,
       promotedAt: new Date().toISOString(),
     };

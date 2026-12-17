@@ -8,6 +8,7 @@ import {
   createSocialPost,
   createMemoryFact,
   deleteMemoryFact,
+  draftLeadEmail,
   draftSocialPost,
   getToken,
   listDrafts,
@@ -146,7 +147,12 @@ function shortDate(value: unknown): string {
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("pipeline");
+  const [session, setSession] = useState<boolean>(() => Boolean(getToken()));
+  const [demoMode, setDemoMode] = useState(false);
   const [leads, setLeads] = useState<Lead[] | null>(null);
+  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
+  const [draftingLeadId, setDraftingLeadId] = useState<string | null>(null);
+  const [draftingCardId, setDraftingCardId] = useState<string | null>(null);
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -223,6 +229,59 @@ export default function App() {
     setNotice(`Promoted ${result.lead.business} into the Pipeline. No message was sent; drafts still need your approval.`);
   }
 
+  async function onDraftFromCard(card: ReconCardSummary) {
+    setDraftingCardId(card.cardId);
+    const promoted = await promoteReconCard(card.cardId);
+    if (!promoted) {
+      setDraftingCardId(null);
+      setNotice("Could not start a draft for that card. Check you are signed in and try again.");
+      return;
+    }
+    setReconCards((current) => (current ?? []).map((c) => (c.cardId === card.cardId ? promoted.card : c)));
+    setLeads(await listLeads());
+    const result = await draftLeadEmail(promoted.lead.id);
+    setDraftingLeadId(promoted.lead.id);
+    const freshDrafts = await listDrafts();
+    setDraftingLeadId(null);
+    setDraftingCardId(null);
+    if (freshDrafts) setDrafts(freshDrafts);
+    if (!result.draft) {
+      setNotice(
+        result.error === "no_email"
+          ? `${card.name} is in the Pipeline, but has no email address on file yet. Add one before drafting.`
+          : `Promoted ${card.name}, but the custom draft could not be generated. You can retry from the Pipeline.`,
+      );
+      return;
+    }
+    const how = result.provider === "template" ? "a grounded template" : `${result.provider} (${result.model})`;
+    setNotice(`Custom email drafted for ${card.name} using ${how}. Review, edit, approve and send it in Approvals.`);
+    setScreen("approvals");
+  }
+
+  async function onDraftLead(lead: Lead) {
+    if (!lead.email) {
+      setNotice("This lead has no email address on file. Add one before drafting an email.");
+      return;
+    }
+    setDraftingLeadId(lead.id);
+    const result = await draftLeadEmail(lead.id);
+    const [freshLeads, freshDrafts] = await Promise.all([listLeads(), listDrafts()]);
+    setDraftingLeadId(null);
+    if (freshLeads) setLeads(freshLeads);
+    if (freshDrafts) setDrafts(freshDrafts);
+    if (!result.draft) {
+      setNotice(
+        result.error === "no_email"
+          ? "This lead has no email address on file."
+          : "Could not draft an email. Check the API connection and try again.",
+      );
+      return;
+    }
+    const how = result.provider === "template" ? "a grounded template" : `${result.provider} (${result.model})`;
+    setNotice(`Custom draft ready for ${lead.business} using ${how}. Review, approve and send it in Approvals.`);
+    setScreen("approvals");
+  }
+
   async function refreshSocial() {
     const [p, a] = await Promise.all([listSocialPosts(), listSocialAccounts()]);
     setSocialPosts(p);
@@ -284,6 +343,23 @@ export default function App() {
 
   useEffect(() => {
     void load();
+    const onUnauthorized = () => {
+      clearSession();
+      setSession(false);
+      setDemoMode(false);
+      setLeads(null);
+      setThreads(null);
+      setDrafts(null);
+      setReconCards(null);
+      setSocialPosts(null);
+      setSocialAccounts(null);
+      setFacts(null);
+      setNotes(null);
+      setRuns(null);
+      setNotice("Your session expired. Sign in again to load live data.");
+    };
+    window.addEventListener("desk:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("desk:unauthorized", onUnauthorized);
   }, []);
 
   const stats = useMemo(() => {
@@ -301,11 +377,13 @@ export default function App() {
     const ok = await signIn(email.trim(), password);
     setBusy(false);
     if (!ok) {
-      setNotice("Sign-in failed. Check the email and password, or press Connect again.");
+      setNotice("Sign-in failed. Check the email and password, then try again.");
       return;
     }
+    setSession(true);
+    setDemoMode(false);
     await load();
-    setNotice("Connected to the Desk API.");
+    setNotice("Signed in. Showing live Desk data.");
   }
 
   async function onApprove(draft: Draft) {
@@ -315,7 +393,7 @@ export default function App() {
       return;
     }
     setDrafts((rows) => rows?.map((d) => (d.id === draft.id ? updated : d)) ?? rows);
-    setNotice("Draft approved. Connect the channel, then send.");
+    setNotice("Draft approved. Press Send to deliver it.");
   }
 
   async function onSend(draft: Draft) {
@@ -441,6 +519,63 @@ export default function App() {
     await refreshMemory();
   }
 
+  if (apiEnabled() && !session && !demoMode) {
+    return (
+      <main className="content">
+        <div className="content-inner" style={{ maxWidth: 440, margin: "0 auto", paddingTop: "10vh" }}>
+          <div className="card col" style={{ gap: 14, padding: 24 }}>
+            <div className="row" style={{ gap: 10, alignItems: "center" }}>
+              <img src="/brand-mark.svg" alt="" width={44} height={44} style={{ borderRadius: 10 }} />
+              <div className="col" style={{ gap: 0 }}>
+                <b>{APP_NAME}</b>
+                <span className="small muted">Desk</span>
+              </div>
+            </div>
+            <div className="col" style={{ gap: 4 }}>
+              <span className="kicker">Sign in</span>
+              <h2 style={{ margin: 0 }}>Your live pipeline, candidates and approvals.</h2>
+            </div>
+            <span className="small muted">
+              Use your MEDYSPACE account to load live leads, Recon Cards and pending drafts. Nothing is sent without your approval.
+            </span>
+            {notice && (
+              <div className="notice">
+                <span>{notice}</span>
+              </div>
+            )}
+            <form className="col" onSubmit={onSignIn} style={{ gap: 8 }}>
+              <input
+                type="email"
+                required
+                autoComplete="username"
+                placeholder="you@medyspace.co.ke"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid rgba(127,127,127,0.3)" }}
+              />
+              <input
+                type="password"
+                required
+                autoComplete="current-password"
+                placeholder="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid rgba(127,127,127,0.3)" }}
+              />
+              <button className="primary" type="submit" disabled={busy}>
+                {busy ? "Signing in…" : "Sign in"}
+              </button>
+            </form>
+            <button className="ghost" type="button" onClick={() => setDemoMode(true)}>
+              Preview demo data instead
+            </button>
+            <span className="small muted">Demo mode shows sample leads only. Sign in any time from Settings.</span>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   const shownLeads = leads ?? PREVIEW_LEADS;
   const shownThreads = threads ?? PREVIEW_THREADS;
   const shownDrafts = drafts ?? PREVIEW_DRAFTS;
@@ -511,7 +646,7 @@ export default function App() {
               <div className="card col">
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <span className="kicker">Priority leads</span>
-                  <span className="small muted">{live ? "From the Desk database" : "Preview sample"}</span>
+                  <span className="small muted">{live ? "Tap a lead to see contact routes and drafts" : "Preview sample · sign in for live clients"}</span>
                 </div>
                 <div className="fd-table-wrap">
                   <table className="fd-table">
@@ -529,7 +664,11 @@ export default function App() {
                         </tr>
                       )}
                       {shownLeads.map((lead) => (
-                        <tr key={lead.id}>
+                        <tr
+                          key={lead.id}
+                          onClick={() => setSelectedLeadId(lead.id)}
+                          style={{ cursor: "pointer", background: selectedLeadId === lead.id ? "rgba(127,127,127,0.10)" : undefined }}
+                        >
                           <td><b>{lead.business}</b></td>
                           <td className="muted">{lead.category ?? "—"}</td>
                           <td className="muted">{lead.area ?? "—"}</td>
@@ -546,6 +685,86 @@ export default function App() {
                   </table>
                 </div>
               </div>
+
+              {(() => {
+                const lead = shownLeads.find((l) => l.id === selectedLeadId);
+                if (!lead) return null;
+                const recon = ((lead.qualificationJson ?? {}) as Record<string, unknown>).recon as Record<string, unknown> | undefined;
+                const claims = Array.isArray(recon?.evidenceClaims)
+                  ? recon!.evidenceClaims.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+                  : [];
+                const leadDrafts = shownDrafts
+                  .filter((d) => d.leadId === lead.id)
+                  .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
+                const pendingDraft = leadDrafts.find((d) => d.status === "pending");
+                return (
+                  <div className="card col" style={{ gap: 12 }}>
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
+                      <div className="col" style={{ gap: 4 }}>
+                        <span className="kicker">Lead detail</span>
+                        <h3 style={{ margin: 0 }}>{lead.business}</h3>
+                      </div>
+                      <Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill>
+                    </div>
+
+                    <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                      {lead.email ? <Pill tone="good">email · {lead.email}</Pill> : <Pill tone="warn">no email route</Pill>}
+                      {lead.phone && <Pill tone="neutral">phone · {lead.phone}</Pill>}
+                      {lead.website && (
+                        <a className="small" href={lead.website} target="_blank" rel="noreferrer">{lead.website}</a>
+                      )}
+                    </div>
+                    <span className="small muted">
+                      {[lead.category, lead.area, lead.source].filter(Boolean).join(" · ") || "No category or area recorded"}
+                      {typeof lead.score === "number" ? ` · score ${lead.score}` : ""}
+                    </span>
+
+                    {claims.length > 0 && (
+                      <div className="col" style={{ gap: 4 }}>
+                        <span className="kicker">Recon evidence</span>
+                        {claims.slice(0, 6).map((claim, index) => (
+                          <span key={index} className="small">• {claim}</span>
+                        ))}
+                      </div>
+                    )}
+
+                    {lead.notes && (
+                      <details>
+                        <summary className="small muted">Notes</summary>
+                        <p className="small" style={{ whiteSpace: "pre-wrap" }}>{lead.notes}</p>
+                      </details>
+                    )}
+
+                    {pendingDraft && (
+                      <div className="col" style={{ gap: 4 }}>
+                        <span className="kicker">Pending custom draft</span>
+                        <b className="small">{pendingDraft.subject}</b>
+                        <span className="small" style={{ whiteSpace: "pre-wrap" }}>{pendingDraft.body}</span>
+                      </div>
+                    )}
+                    {!pendingDraft && leadDrafts.length > 0 && (
+                      <span className="small muted">Latest draft status: {leadDrafts[0]?.status}{leadDrafts[0]?.deliveryStatus ? ` · ${leadDrafts[0].deliveryStatus}` : ""}</span>
+                    )}
+
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        className="primary"
+                        type="button"
+                        disabled={!live || draftingLeadId === lead.id || !lead.email}
+                        onClick={() => void onDraftLead(lead)}
+                      >
+                        {draftingLeadId === lead.id ? "Drafting…" : pendingDraft ? "Regenerate custom email" : "Draft custom email"}
+                      </button>
+                      <button className="ghost" type="button" onClick={() => setScreen("approvals")}>
+                        Open Approvals{drafts ? ` (${drafts.filter((d) => d.status === "pending").length})` : ""}
+                      </button>
+                    </div>
+                    {!lead.email && (
+                      <span className="small muted">No email address is on file for this lead yet, so an email draft cannot be sent.</span>
+                    )}
+                  </div>
+                );
+              })()}
             </section>
           )}
 
@@ -583,6 +802,9 @@ export default function App() {
                 const website = chosen.card.identity?.website || site?.finalUrl || site?.url || null;
                 const emails = chosen.card.identity?.emails ?? [];
                 const phone = chosen.card.identity?.phone?.e164 ?? null;
+                const cardEmail = emails[0]
+                  ?? (chosen.card.contacts ?? []).find((c) => c.type === "email")?.value
+                  ?? null;
                 const idx = measured.slice(0, 8);
                 return (
                   <>
@@ -692,20 +914,34 @@ export default function App() {
                           )}
                         </div>
 
-                        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-                          <span className="small muted">Promoting creates a lead only. Drafts still wait for your approval.</span>
-                          <button
-                            className="primary"
-                            type="button"
-                            disabled={promotingId === chosen.cardId || chosen.status === "imported"}
-                            onClick={() => void onPromoteCard(chosen.cardId)}
-                          >
-                            {chosen.status === "imported"
-                              ? "In Pipeline"
-                              : promotingId === chosen.cardId
-                                ? "Promoting…"
-                                : "Promote to Pipeline"}
-                          </button>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                          <span className="small muted" style={{ flex: "1 1 180px" }}>
+                            {cardEmail
+                              ? `Draft a custom email grounded in this evidence, sent to ${cardEmail}. Nothing sends without your approval.`
+                              : "No email address is on file for this card. Promote it to Pipeline to add one."}
+                          </span>
+                          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                            <button
+                              className="ghost"
+                              type="button"
+                              disabled={promotingId === chosen.cardId || draftingCardId === chosen.cardId || chosen.status === "imported"}
+                              onClick={() => void onPromoteCard(chosen.cardId)}
+                            >
+                              {chosen.status === "imported"
+                                ? "In Pipeline"
+                                : promotingId === chosen.cardId
+                                  ? "Promoting…"
+                                  : "Promote to Pipeline"}
+                            </button>
+                            <button
+                              className="primary"
+                              type="button"
+                              disabled={!live || draftingCardId === chosen.cardId || promotingId === chosen.cardId || !cardEmail}
+                              onClick={() => void onDraftFromCard(chosen)}
+                            >
+                              {draftingCardId === chosen.cardId ? "Drafting…" : "Draft & review email"}
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -1268,10 +1504,19 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           clearSession();
+                          setSession(false);
+                          setDemoMode(false);
                           setLeads(null);
                           setThreads(null);
                           setDrafts(null);
-                          setNotice("Signed out. Preview data is back.");
+                          setReconCards(null);
+                          setSocialPosts(null);
+                          setSocialAccounts(null);
+                          setFacts(null);
+                          setNotes(null);
+                          setRuns(null);
+                          setSelectedLeadId(null);
+                          setNotice("Signed out.");
                         }}
                       >
                         Sign out

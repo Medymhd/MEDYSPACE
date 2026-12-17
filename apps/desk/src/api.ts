@@ -105,7 +105,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T | nul
         ...(init.headers ?? {}),
       },
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (res.status === 401 && token) {
+        try {
+          window.dispatchEvent(new Event("desk:unauthorized"));
+        } catch {
+          /* non-browser */
+        }
+      }
+      return null;
+    }
     return (await res.json()) as T;
   } catch {
     return null;
@@ -433,4 +442,32 @@ export async function promoteReconCard(cardId: string): Promise<{ lead: Lead; ca
     body: JSON.stringify({ workspaceId: ws() }),
   });
   return data?.lead ? { lead: data.lead, card: data.card } : null;
+}
+
+export interface DraftEmailResult {
+  draft?: Draft;
+  provider?: string;
+  model?: string;
+  fallbackReason?: string | null;
+  error?: string;
+  hint?: string;
+}
+
+export async function draftLeadEmail(leadId: string): Promise<DraftEmailResult> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/agents/leads/${encodeURIComponent(leadId)}/draft`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify({ workspaceId: ws() }),
+    });
+    const data = (await res.json().catch(() => null)) as DraftEmailResult | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}`, hint: data?.hint };
+    return data ?? { error: "draft_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
 }

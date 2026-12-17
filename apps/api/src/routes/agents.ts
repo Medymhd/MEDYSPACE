@@ -3,6 +3,7 @@ import type { PrismaClient } from "@prisma/client";
 import { constantTimeEqual } from "@app/security";
 import { env } from "../env.js";
 import { channelFor, missingFields, qualificationDraft, runPipeline, scoreLead, type Qualification } from "../agents/pipeline.js";
+import { draftOutreach } from "../agents/outreach.js";
 
 function bodyOf(req: FastifyRequest): Record<string, unknown> {
   const body = (req.body ?? {}) as unknown;
@@ -37,6 +38,83 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
 
     const result = await runPipeline(db, workspaceId);
     return reply.send({ stats: result.stats, summary: result.summary });
+  });
+
+  /**
+   * Generate a grounded custom email draft for a lead. Uses workspace memory
+   * and the verified Recon evidence stored on the lead; falls back to a
+   * grounded template when no model answers. Never sends.
+   */
+  app.post("/v1/agents/leads/:id/draft", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const params = (req.params ?? {}) as { id?: string };
+    const id = text(params.id);
+    const lead = await db.deskLead.findFirst({ where: { id, workspaceId } });
+    if (!lead) return reply.status(404).send({ error: "lead_not_found" });
+    if (lead.optOut === true) return reply.status(409).send({ error: "lead_opted_out" });
+    if (!lead.email) {
+      return reply.status(409).send({ error: "no_email", hint: "Add an email address to the lead before drafting an email." });
+    }
+
+    const qualification = (lead.qualificationJson ?? {}) as Record<string, unknown>;
+    const recon = (qualification.recon ?? {}) as Record<string, unknown>;
+    const evidenceClaims = Array.isArray(recon.evidenceClaims)
+      ? recon.evidenceClaims.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+      : String(lead.notes ?? "")
+          .split(/\r?\n/)
+          .map((line) => line.replace(/^[-•]\s*/, "").trim())
+          .filter((line) => line.length > 24)
+          .slice(0, 5);
+
+    const facts = await db.workspaceFact.findMany({
+      where: { workspaceId, active: true },
+      orderBy: [{ kind: "asc" }, { title: "asc" }],
+      take: 40,
+    });
+
+    const drafted = await draftOutreach({
+      business: lead.business,
+      category: lead.category ?? null,
+      area: lead.area ?? null,
+      website: lead.website ?? null,
+      evidence: evidenceClaims.slice(0, 8),
+      offer: typeof recon.offer === "string" ? recon.offer : null,
+      channel: typeof recon.channel === "string" ? recon.channel : "email",
+      rationale: typeof recon.rationale === "string" ? recon.rationale : null,
+      summary: typeof recon.summary === "string" ? recon.summary : null,
+      facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
+    });
+
+    const existingPending = await db.deskDraft.findFirst({
+      where: { workspaceId, leadId: lead.id, channel: "email", status: "pending" },
+      orderBy: { createdAt: "desc" },
+    });
+    const draft = existingPending
+      ? await db.deskDraft.update({
+          where: { id: existingPending.id },
+          data: { subject: drafted.subject, body: drafted.body, agentId: "reach" },
+        })
+      : await db.deskDraft.create({
+          data: {
+            workspaceId,
+            leadId: lead.id,
+            channel: "email",
+            subject: drafted.subject,
+            body: drafted.body,
+            agentId: "reach",
+            status: "pending",
+          },
+        });
+
+    return reply.send({
+      draft,
+      provider: drafted.provider,
+      model: drafted.model,
+      fallbackReason: drafted.fallbackReason ?? null,
+      updatedExisting: Boolean(existingPending),
+    });
   });
 
   /** Run the deterministic pipeline once: score, ask the next question, chase due follow-ups. */
