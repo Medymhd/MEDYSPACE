@@ -153,6 +153,10 @@ export default function App() {
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [draftingLeadId, setDraftingLeadId] = useState<string | null>(null);
   const [draftingCardId, setDraftingCardId] = useState<string | null>(null);
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [editSubject, setEditSubject] = useState("");
+  const [editBody, setEditBody] = useState("");
+  const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -384,6 +388,29 @@ export default function App() {
     setDemoMode(false);
     await load();
     setNotice("Signed in. Showing live Desk data.");
+  }
+
+  async function onStartEditDraft(draft: Draft) {
+    setEditingDraftId(draft.id);
+    setEditSubject(draft.subject ?? "");
+    setEditBody(draft.body ?? "");
+  }
+
+  async function onSaveDraft(draft: Draft) {
+    if (!editBody.trim()) {
+      setNotice("Draft body cannot be empty.");
+      return;
+    }
+    setSavingDraftId(draft.id);
+    const updated = await updateDraft(draft.id, { subject: editSubject.trim(), body: editBody.trim() });
+    setSavingDraftId(null);
+    if (!updated) {
+      setNotice("Could not save the draft.");
+      return;
+    }
+    setDrafts((rows) => rows?.map((d) => (d.id === draft.id ? updated : d)) ?? rows);
+    setEditingDraftId(null);
+    setNotice("Draft updated. Nothing has been sent.");
   }
 
   async function onApprove(draft: Draft) {
@@ -632,7 +659,7 @@ export default function App() {
                   <h2>Who we are talking to.</h2>
                 </div>
                 <div className="actions">
-                  <button className="primary" type="button" disabled={!live}>Import leads</button>
+                  <button className="primary" type="button" onClick={() => setScreen("candidates")}>Screen candidates</button>
                 </div>
               </div>
 
@@ -1416,13 +1443,38 @@ export default function App() {
                         {draft.deliveryStatus ?? draft.status}
                       </Pill>
                     </div>
-                    <span className="small muted">Subject: {draft.subject ?? "—"} · {draft.channel}</span>
-                    <p className="small">{draft.body}</p>
-                    <div className="row">
+                    {editingDraftId === draft.id ? (
+                      <div className="col" style={{ gap: 8 }}>
+                        <input
+                          value={editSubject}
+                          onChange={(e) => setEditSubject(e.target.value)}
+                          placeholder="Subject"
+                          style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(127,127,127,0.3)", font: "inherit" }}
+                        />
+                        <textarea
+                          value={editBody}
+                          onChange={(e) => setEditBody(e.target.value)}
+                          rows={8}
+                          style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(127,127,127,0.3)", font: "inherit", resize: "vertical" }}
+                        />
+                        <div className="row" style={{ gap: 8 }}>
+                          <button className="primary" type="button" disabled={savingDraftId === draft.id} onClick={() => void onSaveDraft(draft)}>
+                            {savingDraftId === draft.id ? "Saving…" : "Save changes"}
+                          </button>
+                          <button className="ghost" type="button" onClick={() => setEditingDraftId(null)}>Cancel</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="small muted">Subject: {draft.subject ?? "—"} · {draft.channel}</span>
+                        <p className="small" style={{ whiteSpace: "pre-wrap" }}>{draft.body}</p>
+                      </>
+                    )}
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                       <button
                         className="primary"
                         type="button"
-                        disabled={!live || draft.status !== "pending"}
+                        disabled={!live || draft.status !== "pending" || editingDraftId === draft.id}
                         onClick={() => void onApprove(draft)}
                       >
                         Approve
@@ -1430,10 +1482,18 @@ export default function App() {
                       <button
                         className="ghost"
                         type="button"
-                        disabled={!live || draft.status !== "approved"}
+                        disabled={!live || draft.status !== "approved" || editingDraftId === draft.id}
                         onClick={() => void onSend(draft)}
                       >
                         Send
+                      </button>
+                      <button
+                        className="ghost"
+                        type="button"
+                        disabled={!live || draft.status === "sent" || editingDraftId === draft.id}
+                        onClick={() => void onStartEditDraft(draft)}
+                      >
+                        Edit
                       </button>
                     </div>
                   </div>
