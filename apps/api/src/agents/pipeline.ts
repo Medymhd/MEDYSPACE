@@ -219,6 +219,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     skippedOptOut: 0,
     skippedEmailBlocked: 0,
     skippedNoContact: 0,
+    skippedNoEmailChannel: 0,
   };
 
   const leads = await db.deskLead.findMany({
@@ -246,15 +247,25 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
       continue;
     }
 
-    const channel = emailBlocked ? "whatsapp" : channelFor(lead);
     if (!lead.email && !lead.phone) {
       stats.skippedNoContact += 1;
       if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
       continue;
     }
 
+    // Email is the only connected sending channel. Never compose a draft for a
+    // lead with no address on that channel (or for an unconnected channel);
+    // phone-only and blocked-email leads stay in the pipeline for manual or
+    // future WhatsApp handling without creating unsendable drafts.
+    if (!lead.email || emailBlocked) {
+      stats.skippedNoEmailChannel += 1;
+      if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
+      continue;
+    }
+    const channel = "email";
+
     const openDraft = await db.deskDraft.findFirst({
-      where: { workspaceId, leadId: lead.id, status: { in: ["pending", "approved"] } },
+      where: { workspaceId, leadId: lead.id, channel: "email", status: { in: ["pending", "approved"] } },
       select: { id: true },
     });
 
@@ -309,7 +320,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     `Scanned ${stats.leadsScanned} leads.`,
     `${stats.qualifyDrafts} qualification draft(s) created.`,
     `${stats.followupDrafts} follow-up draft(s) created.`,
-    `${stats.skippedOptOut} opted out, ${stats.skippedEmailBlocked} with blocked email, ${stats.skippedNoContact} with no contact route.`,
+    `${stats.skippedOptOut} opted out, ${stats.skippedEmailBlocked} with blocked email, ${stats.skippedNoContact} with no contact route, ${stats.skippedNoEmailChannel} without an email address on the connected channel.`,
     "All drafts are pending human approval; nothing was sent.",
   ].join(" ");
 
