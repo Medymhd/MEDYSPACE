@@ -17,6 +17,7 @@ import { logger } from "@app/observability";
 import { env } from "../env.js";
 import { verifySvixSignature } from "../integrations/svix.js";
 import { missingFields, receptionReplyDraft, scoreLead, type Qualification } from "../agents/pipeline.js";
+import { detectPersona } from "../agents/persona.js";
 
 const log = logger({ svc: "email-events" });
 
@@ -159,6 +160,9 @@ async function handleReceivedEvent(
   const subject = text(data.subject) || retrieved.subject || "(no subject)";
   const body = (retrieved.text.trim() || "(empty message)").slice(0, 12_000);
   const now = new Date();
+  // Read the sender's technical fluency from the reply so later drafts adapt:
+  // owners get plain language, technical contacts can get specifics.
+  const persona = detectPersona({ text: `${subject}\n${body}`, email: from.email, source: "Email inbound" });
 
   let lead = await db.deskLead.findFirst({
     where: { workspaceId, email: { equals: from.email, mode: "insensitive" } },
@@ -168,6 +172,7 @@ async function handleReceivedEvent(
     const qualification: Qualification = {
       pain: body.slice(0, 500),
       lastMessage: body.slice(0, 500),
+      persona,
     };
     const business = from.name || from.email.split("@")[0] || "Email enquiry";
     lead = await db.deskLead.create({
@@ -190,6 +195,7 @@ async function handleReceivedEvent(
       ...current,
       pain: text(current.pain) ? current.pain : body.slice(0, 500),
       lastMessage: body.slice(0, 500),
+      persona,
     };
     const stage = ["Won", "Call booked"].includes(lead.stage) ? lead.stage : "Replied";
     lead = await db.deskLead.update({

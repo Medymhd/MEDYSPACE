@@ -317,7 +317,7 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
           website: existing.website || website,
           notes: existing.notes ? existing.notes : noteLines.join("\n"),
           qualificationJson: qualification as never,
-          score: Math.max(Number(existing.score) || 0, Number(record.fit) || 0),
+          score: Math.max(Number(existing.score) || 0, Number(record.priority) || Number(record.fit) || 0),
         },
       });
     } else {
@@ -334,7 +334,7 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
           website,
           notes: noteLines.join("\n"),
           ownerAgent: "reach",
-          score: Number(record.fit) || 0,
+          score: Number(record.priority) || Number(record.fit) || 0,
           qualificationJson: qualification as never,
         },
       });

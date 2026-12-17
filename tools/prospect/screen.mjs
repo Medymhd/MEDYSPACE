@@ -150,7 +150,7 @@ function draft(candidate, paragraph) {
 
   const body = `Hi ${candidate.name} team,
 
-I'm Medy from MEDYSPACE, a studio in Nairobi.
+I'm Medy from MEDYSPACE, a technology company in Nairobi.
 
 ${opener}We handle ${offer}.
 
