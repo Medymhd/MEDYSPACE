@@ -27,7 +27,7 @@ export async function verifyPassword(password: string, stored: string | null): P
 }
 
 export function passwordProblem(password: string): string | null {
-  if (password.length < 10) return "password must be at least 10 characters";
+  if (password.length < 8) return "password must be at least 8 characters";
   if (password.length > 200) return "password is too long";
   return null;
 }
