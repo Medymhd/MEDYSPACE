@@ -672,3 +672,85 @@ a:hover {
     padding: 16px !important;
   }
 }
+
+/* Explee-inspired calm polish: one emerald action accent, crisp findings, queue progress */
+.primary {
+  background: linear-gradient(180deg, #35d399 0%, #0d9467 100%) !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  box-shadow: 0 8px 24px rgba(13, 148, 103, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
+}
+
+.nav-item.active {
+  background: linear-gradient(180deg, rgba(52, 211, 153, 0.18), rgba(13, 148, 103, 0.09)) !important;
+  border-color: rgba(52, 211, 153, 0.26) !important;
+  box-shadow: 0 8px 22px rgba(0, 90, 60, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+}
+
+.summary-tile.on {
+  border-color: rgba(52, 211, 153, 0.42) !important;
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.18), 0 10px 26px rgba(13, 148, 103, 0.14) !important;
+}
+
+.filter-tab.on {
+  background: rgba(13, 148, 103, 0.24) !important;
+  border-color: rgba(52, 211, 153, 0.4) !important;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: rgba(52, 211, 153, 0.6) !important;
+  box-shadow: 0 0 0 4px rgba(13, 148, 103, 0.16) !important;
+}
+
+.queue-card {
+  gap: 8px;
+  padding: 16px 18px !important;
+}
+
+.queue-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.queue-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0d9467, #34d399);
+}
+
+.finding-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-left: 3px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.finding-card--blocker,
+.finding-card--high {
+  border-left-color: #ff9f0a;
+}
+
+.finding-card--medium {
+  border-left-color: #64d2ff;
+}
+
+.finding-card--low {
+  border-left-color: rgba(255, 255, 255, 0.24);
+}
+
+.page-header h2 {
+  letter-spacing: -0.04em;
+}
+
+.fd-table th {
+  font-weight: 600;
+  color: rgba(235, 238, 245, 0.38);
+}

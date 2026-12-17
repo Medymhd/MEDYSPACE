@@ -9,7 +9,10 @@ import {
   createMemoryFact,
   deleteMemoryFact,
   draftLeadEmail,
+  draftProfileFromWebsite,
   draftSocialPost,
+  getBusinessProfile,
+  getReconQueue,
   getToken,
   reviseDraftWithCopilot,
   listDrafts,
@@ -18,6 +21,11 @@ import {
   listMemoryNotes,
   listAgentRuns,
   listReconCards,
+  listPlaybookTemplates,
+  listPlaybooks,
+  saveBusinessProfile,
+  usePlaybookTemplate,
+  activatePlaybook,
   listSocialAccounts,
   listSocialPosts,
   listThreadMessages,
@@ -33,9 +41,13 @@ import {
   submitSocialPost,
   updateDraft,
   type AgentRun,
+  type BusinessProfile,
   type Draft,
   type Lead,
+  type PlaybookSummary,
+  type PlaybookTemplate,
   type ReconCardSummary,
+  type ReconQueueInfo,
   type SocialAccount,
   type SocialPost,
   type Thread,
@@ -43,17 +55,18 @@ import {
   type WorkspaceNote,
 } from "./api";
 
-type Screen = "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "settings";
+type Screen = "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "brand" | "settings";
 
 const NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
   { id: "candidates", label: "Candidates", hint: "Screened Recon Cards" },
   { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
+  { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
+  { id: "brand", label: "Brand", hint: "Business profile and playbooks" },
   { id: "agents", label: "Agents", hint: "Autonomous follow-up" },
   { id: "social", label: "Social", hint: "Post and approve" },
   { id: "memory", label: "Memory", hint: "What the agents may say" },
   { id: "campaigns", label: "Campaigns", hint: "Sequences" },
-  { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
   { id: "settings", label: "Settings", hint: "Persona and channels" },
 ];
 
@@ -139,6 +152,21 @@ function ScoreBar({ label, value, hint }: { label: string; value: number; hint?:
       {hint && <span className="small muted" style={{ fontSize: 11 }}>{hint}</span>}
     </div>
   );
+}
+
+function profileToForm(p: BusinessProfile) {
+  return {
+    companyName: p.companyName ?? "",
+    website: p.website ?? "",
+    description: p.description ?? "",
+    whatWeSell: (p.whatWeSell ?? []).join("\n"),
+    offers: (p.offers ?? []).join("\n"),
+    proof: (p.proof ?? []).join("\n"),
+    targetCustomers: (p.targetCustomers ?? []).join("\n"),
+    signature: p.signature ?? "",
+    senderEmail: p.senderEmail ?? "",
+    bookingLink: p.bookingLink ?? "",
+  };
 }
 
 function shortDate(value: unknown): string {
@@ -288,6 +316,16 @@ export default function App() {
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [runs, setRuns] = useState<AgentRun[] | null>(null);
   const [reconCards, setReconCards] = useState<ReconCardSummary[] | null>(null);
+  const [reconQueue, setReconQueue] = useState<ReconQueueInfo | null>(null);
+  const [profile, setProfile] = useState<BusinessProfile | null>(null);
+  const [playbooks, setPlaybooks] = useState<PlaybookSummary[] | null>(null);
+  const [templates, setTemplates] = useState<PlaybookTemplate[] | null>(null);
+  const [websiteInput, setWebsiteInput] = useState("");
+  const [brandBusy, setBrandBusy] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    companyName: "", website: "", description: "", whatWeSell: "", offers: "", proof: "",
+    targetCustomers: "", signature: "", senderEmail: "", bookingLink: "",
+  });
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
@@ -300,7 +338,7 @@ export default function App() {
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
-    const [l, t, d, p, a, f, n, r, rc] = await Promise.all([
+    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt] = await Promise.all([
       listLeads(),
       listThreads(),
       listDrafts(),
@@ -310,6 +348,10 @@ export default function App() {
       listMemoryNotes(),
       listAgentRuns(),
       listReconCards(),
+      getReconQueue(),
+      getBusinessProfile(),
+      listPlaybooks(),
+      listPlaybookTemplates(),
     ]);
     setLeads(l);
     setThreads(t);
@@ -320,7 +362,80 @@ export default function App() {
     setNotes(n);
     setRuns(r);
     setReconCards(rc);
+    setReconQueue(rq);
+    setProfile(pr);
+    if (pr) setProfileForm(profileToForm(pr));
+    setPlaybooks(pb);
+    setTemplates(pt);
     setLoading(false);
+  }
+
+  async function onProfileFromWebsite() {
+    if (!websiteInput.trim()) {
+      setNotice("Enter your website address first.");
+      return;
+    }
+    setBrandBusy(true);
+    const result = await draftProfileFromWebsite(websiteInput.trim());
+    setBrandBusy(false);
+    if (!result.profile) {
+      setNotice(result.error === "invalid_url" ? "Enter a valid website address." : "Could not read that website. Fill the profile manually or try a different URL.");
+      return;
+    }
+    setProfileForm(profileToForm(result.profile));
+    setNotice(`Website analysed with ${result.provider ?? "AI"}. Review the draft profile below and press Save profile.`);
+  }
+
+  async function onSaveProfile() {
+    setBrandBusy(true);
+    const saved = await saveBusinessProfile({
+      companyName: profileForm.companyName.trim(),
+      website: profileForm.website.trim(),
+      description: profileForm.description.trim(),
+      whatWeSell: profileForm.whatWeSell.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean),
+      offers: profileForm.offers.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean),
+      proof: profileForm.proof.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+      targetCustomers: profileForm.targetCustomers.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean),
+      signature: profileForm.signature,
+      senderEmail: profileForm.senderEmail.trim(),
+      bookingLink: profileForm.bookingLink.trim(),
+    });
+    setBrandBusy(false);
+    if (!saved) {
+      setNotice("Could not save the profile. Check the company name and API connection.");
+      return;
+    }
+    setProfile(saved);
+    setProfileForm(profileToForm(saved));
+    const freshFacts = await listMemoryFacts();
+    if (freshFacts) setFacts(freshFacts);
+    setNotice("Business profile saved. New drafts and copilot rewrites now use this identity.");
+  }
+
+  async function onUseTemplate(templateId: string) {
+    setBrandBusy(true);
+    const created = await usePlaybookTemplate(templateId);
+    setBrandBusy(false);
+    if (!created) {
+      setNotice("Could not activate that playbook template.");
+      return;
+    }
+    const fresh = await listPlaybooks();
+    setPlaybooks(fresh);
+    setNotice(`Playbook “${created.name}” is now active.`);
+  }
+
+  async function onActivatePlaybook(id: string) {
+    setBrandBusy(true);
+    const updated = await activatePlaybook(id);
+    setBrandBusy(false);
+    if (!updated) {
+      setNotice("Could not activate that playbook.");
+      return;
+    }
+    const fresh = await listPlaybooks();
+    setPlaybooks(fresh);
+    setNotice(`Playbook “${updated.name}” is now active.`);
   }
 
   async function onPromoteCard(cardId: string) {
@@ -1049,6 +1164,26 @@ export default function App() {
                 <span className="small muted">{reconCards ? `${reconCards.length} loaded` : "Sign in to load"}</span>
               </div>
 
+              {reconQueue && (
+                <div className="card queue-card">
+                  <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                    <span className="kicker">Daily screening queue</span>
+                    <span className="small muted">
+                      {reconQueue.processed} / {reconQueue.inventoryTotal || "—"} checked · {reconQueue.remaining} remaining
+                      {reconQueue.lastRunAt ? ` · last run ${shortDate(reconQueue.lastRunAt)}` : ""}
+                    </span>
+                  </div>
+                  <div className="queue-bar" aria-hidden="true">
+                    <i style={{ width: `${reconQueue.inventoryTotal ? Math.min(100, Math.round((reconQueue.processed / reconQueue.inventoryTotal) * 100)) : 0}%` }} />
+                  </div>
+                  <span className="small muted">
+                    {reconQueue.lastRunAt
+                      ? `Last batch: ${reconQueue.lastBatchSize} card(s). New candidates are screened daily; low scores do not block fresh discovery.`
+                      : "No daily run reported yet. Run the daily screening script to start filling the queue."}
+                  </span>
+                </div>
+              )}
+
               {loading && !reconCards && <div className="loading">Loading candidates…</div>}
               {!loading && !reconCards && (
                 <div className="card"><div className="empty">Sign in with the API connected to load screened Recon Cards.</div></div>
@@ -1102,7 +1237,7 @@ export default function App() {
                                 <Pill tone={c.status === "imported" ? "good" : c.scores.priority >= 50 ? "warn" : "info"}>{c.status}</Pill>
                               </span>
                               <span className="small muted">
-                                {[c.categoryGroup, c.area].filter(Boolean).join(" · ") || "—"} · priority {c.scores.priority} · value {c.scores.value} · gap {c.scores.gap}
+                                {[c.categoryGroup, c.area].filter(Boolean).join(" · ") || "—"} · priority {c.scores.priority} · value {c.scores.value} · quality {(c.scores.website ?? 0) > 0 ? c.scores.website : "—"} · gap {c.scores.gap}
                               </span>
                             </button>
                           ))}
@@ -1130,6 +1265,9 @@ export default function App() {
                         )}
 
                         <div className="col" style={{ gap: 10 }}>
+                          {(chosen.scores.website ?? 0) > 0 && (
+                            <ScoreBar label="Website quality (higher is better)" value={chosen.scores.website ?? 0} hint="Derived from conversion, discovery, trust, mobile and performance findings." />
+                          )}
                           <ScoreBar label="Priority (expected value)" value={chosen.scores.priority} hint="Deal value × win probability (fit 45%, gap 35%, confidence 20%). Ordering aid only." />
                           <ScoreBar label="Deal value" value={chosen.scores.value} hint="Public proxies only: category, digital investment, maturity, access, location. Not a verified budget." />
                           <ScoreBar label="Presence" value={chosen.scores.presence} />
@@ -1138,6 +1276,23 @@ export default function App() {
                           <ScoreBar label="Fit" value={chosen.scores.fit} />
                           <ScoreBar label="Confidence" value={chosen.scores.confidence} />
                         </div>
+
+                        {(chosen.card.findings ?? []).length > 0 && (
+                          <div className="col" style={{ gap: 8 }}>
+                            <span className="kicker">What we found · all issues can coexist</span>
+                            {(chosen.card.findings ?? []).slice(0, 6).map((f) => (
+                              <div key={f.id} className={`finding-card finding-card--${String(f.severity)}`}>
+                                <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                  <b className="small">{f.title}</b>
+                                  <Pill tone={f.severity === "blocker" || f.severity === "high" ? "warn" : f.severity === "medium" ? "info" : "neutral"}>
+                                    {f.severity} · {f.category}
+                                  </Pill>
+                                </div>
+                                <span className="small">{f.plainImpact}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
                         <div className="col" style={{ gap: 6 }}>
                           <span className="kicker">Routes</span>
@@ -1978,6 +2133,133 @@ export default function App() {
               <span className="fd-note">
                 {live ? "Emails send from hello@medyspace.co.ke via Resend only after you approve and confirm; nothing sends automatically." : "Preview only — sign in to use the approval queue."}
               </span>
+            </section>
+          )}
+
+          {screen === "brand" && (
+            <section className="col">
+              <div className="page-header">
+                <div className="titles">
+                  <span className="kicker">Brand &amp; Playbooks</span>
+                  <h2>Tell Desk what you sell and who buys it.</h2>
+                </div>
+                <span className="small muted">{profile?.persisted ? "Profile saved" : "Not saved yet"}</span>
+              </div>
+
+              <div className="card col" style={{ gap: 12 }}>
+                <span className="kicker">1 · Start from your website</span>
+                <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                  <input
+                    value={websiteInput}
+                    onChange={(e) => setWebsiteInput(e.target.value)}
+                    placeholder="yourcompany.com"
+                    style={{ flex: "1 1 220px" }}
+                  />
+                  <button className="primary" type="button" disabled={brandBusy || !live} onClick={() => void onProfileFromWebsite()}>
+                    {brandBusy ? "Reading…" : "Draft profile from website"}
+                  </button>
+                </div>
+                <span className="small muted">AI reads your public site and fills the profile below. It only uses what the site actually says — review and edit before saving.</span>
+              </div>
+
+              <div className="card col" style={{ gap: 10 }}>
+                <span className="kicker">2 · Business profile</span>
+                <div className="fd-grid fd-grid--2" style={{ gap: 10 }}>
+                  <label className="col" style={{ gap: 4 }}>
+                    <span className="small muted">Company name</span>
+                    <input value={profileForm.companyName} onChange={(e) => setProfileForm({ ...profileForm, companyName: e.target.value })} placeholder="e.g. Larksilk" />
+                  </label>
+                  <label className="col" style={{ gap: 4 }}>
+                    <span className="small muted">Website</span>
+                    <input value={profileForm.website} onChange={(e) => setProfileForm({ ...profileForm, website: e.target.value })} placeholder="https://example.com" />
+                  </label>
+                </div>
+                <label className="col" style={{ gap: 4 }}>
+                  <span className="small muted">What the company does (one or two plain sentences)</span>
+                  <textarea rows={2} value={profileForm.description} onChange={(e) => setProfileForm({ ...profileForm, description: e.target.value })} placeholder="We supply contract-grade furniture to hotels and restaurants." />
+                </label>
+                <div className="fd-grid fd-grid--2" style={{ gap: 10 }}>
+                  <label className="col" style={{ gap: 4 }}>
+                    <span className="small muted">What you sell (one per line)</span>
+                    <textarea rows={3} value={profileForm.whatWeSell} onChange={(e) => setProfileForm({ ...profileForm, whatWeSell: e.target.value })} placeholder="Custom hotel furniture&#10;Outdoor dining sets" />
+                  </label>
+                  <label className="col" style={{ gap: 4 }}>
+                    <span className="small muted">Offers / next steps (one per line)</span>
+                    <textarea rows={3} value={profileForm.offers} onChange={(e) => setProfileForm({ ...profileForm, offers: e.target.value })} placeholder="Free samples box&#10;Room-by-room project quote" />
+                  </label>
+                </div>
+                <div className="fd-grid fd-grid--2" style={{ gap: 10 }}>
+                  <label className="col" style={{ gap: 4 }}>
+                    <span className="small muted">Who you serve (comma or line separated)</span>
+                    <textarea rows={2} value={profileForm.targetCustomers} onChange={(e) => setProfileForm({ ...profileForm, targetCustomers: e.target.value })} placeholder="Boutique hotels, lodges, restaurants" />
+                  </label>
+                  <label className="col" style={{ gap: 4 }}>
+                    <span className="small muted">Proof (one per line)</span>
+                    <textarea rows={2} value={profileForm.proof} onChange={(e) => setProfileForm({ ...profileForm, proof: e.target.value })} placeholder="45 years in business&#10;Projects delivered in Nairobi" />
+                  </label>
+                </div>
+                <div className="fd-grid fd-grid--2" style={{ gap: 10 }}>
+                  <label className="col" style={{ gap: 4 }}>
+                    <span className="small muted">Signature (one line per row)</span>
+                    <textarea rows={3} value={profileForm.signature} onChange={(e) => setProfileForm({ ...profileForm, signature: e.target.value })} placeholder={"Your name\nCompany\nwebsite.co.ke"} />
+                  </label>
+                  <div className="col" style={{ gap: 8 }}>
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="small muted">Reply-to / sender email</span>
+                      <input value={profileForm.senderEmail} onChange={(e) => setProfileForm({ ...profileForm, senderEmail: e.target.value })} placeholder="you@yourcompany.com" />
+                    </label>
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="small muted">Booking link (optional)</span>
+                      <input value={profileForm.bookingLink} onChange={(e) => setProfileForm({ ...profileForm, bookingLink: e.target.value })} placeholder="https://cal.com/..." />
+                    </label>
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 8 }}>
+                  <button className="primary" type="button" disabled={brandBusy || !live || !profileForm.companyName.trim()} onClick={() => void onSaveProfile()}>
+                    {brandBusy ? "Saving…" : "Save profile"}
+                  </button>
+                  <span className="small muted">Saved profile updates company memory used by drafting, copilot and follow-ups.</span>
+                </div>
+              </div>
+
+              <div className="card col" style={{ gap: 10 }}>
+                <span className="kicker">3 · Screening playbook</span>
+                <span className="small muted">
+                  A playbook defines who to target, what to check, and which offer to pitch. Active:
+                  {" "}
+                  <b>{playbooks?.find((p) => p.active)?.name ?? "none yet"}</b>
+                </span>
+                <div className="fd-grid fd-grid--2">
+                  {(templates ?? []).map((template) => {
+                    const active = Boolean(playbooks?.some((p) => p.active && p.template === template.id));
+                    return (
+                      <div className="card col" key={template.id} style={{ gap: 8 }}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                          <div className="col" style={{ gap: 2 }}>
+                            <b>{template.name}</b>
+                            <span className="small muted">{template.description}</span>
+                          </div>
+                          {active ? <Pill tone="good">Active</Pill> : null}
+                        </div>
+                        <p className="small" style={{ margin: 0 }}>{template.summary}</p>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                          {(template.segments ?? []).slice(0, 4).map((s) => <span className="chip" key={s.name}>{s.name}</span>)}
+                        </div>
+                        <span className="small muted">Checks: {(template.probes ?? []).map((p) => p.label).join(" · ")}</span>
+                        <div className="row">
+                          {active ? (
+                            <span className="small muted">This playbook governs screening and offer selection.</span>
+                          ) : (
+                            <button className="primary" type="button" disabled={brandBusy || !live} onClick={() => void onUseTemplate(template.id)}>
+                              Use this template
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </section>
           )}
 

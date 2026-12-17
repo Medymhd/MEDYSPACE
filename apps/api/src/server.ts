@@ -21,6 +21,7 @@ import { telegramRoutes } from "./routes/telegram.js";
 import { emailEventsRoutes } from "./routes/emailEvents.js";
 import { agentRoutes } from "./routes/agents.js";import { profileRoutes } from "./routes/profile.js";
 import { reconRoutes } from "./routes/recon.js";
+import { workspaceProfileRoutes } from "./routes/workspaceProfile.js";
 import { contextRoutes } from "./routes/contexts.js";
 import { startModelProbeScheduler } from "./ai/modelProbeScheduler.js";
 import { registerRealtime, bootWarmStt } from "./realtime/ws.js";
@@ -127,6 +128,7 @@ async function buildApp() {
   emailEventsRoutes(app, prisma);
   agentRoutes(app, prisma);
   reconRoutes(app, prisma);
+  workspaceProfileRoutes(app, prisma);
 
   workspaceRoutes(app, prisma);
   providerRoutes(app, prisma);

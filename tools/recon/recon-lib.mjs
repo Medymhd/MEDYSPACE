@@ -333,6 +333,80 @@ export function analyzeHtml(html, baseUrl, headers = {}) {
   const booking = bookingPlatform || /\b(book(?:ing|ings|ed)?|appointments?|reserve|reservations?|schedule)\b/i.test(visible);
   const menu = /\b(menu|price list|prices|services)\b/i.test(visible);
   const htmlSitemap = /<link[^>]+rel=["']sitemap["']/i.test(raw) || /href=["'][^"']*sitemap\.xml/i.test(raw);
+  const metaDescription = (() => {
+    const tag = metaTags.find((t) => /\bname\s*=\s*["']?description\b/i.test(t));
+    return tag ? cleanText(/\bcontent\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1] ?? "", 320) : "";
+  })();
+  const canonical = (() => {
+    const link = (raw.match(/<link\b[^>]*>/gi) ?? []).find((t) => /\brel\s*=\s*["']?canonical\b/i.test(t));
+    return link ? cleanText(/\bhref\s*=\s*["']([^"']+)["']/i.exec(link)?.[1] ?? "", 300) : "";
+  })();
+  const lang = cleanText(/<html\b[^>]*\blang\s*=\s*["']([^"']+)["']/i.exec(raw)?.[1] ?? "", 20);
+  const structuredData = (() => {
+    const types = new Set();
+    const blocks = raw.match(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi) ?? [];
+    for (const block of blocks.slice(0, 6)) {
+      for (const m of block.matchAll(/"@type"\s*:\s*"([^"]+)"/g)) {
+        if (m[1]) types.add(m[1].slice(0, 40));
+      }
+    }
+    return [...types].slice(0, 8);
+  })();
+  const imageTags = raw.match(/<img\b[^>]*>/gi) ?? [];
+  const imagesMissingAlt = imageTags.filter((tag) => !/\balt\s*=/i.test(tag)).length;
+  const mailtoLink = anchors.some((a) => /^mailto:/i.test(a.href));
+  const ctaText = /\b(book (now|online|an? appointment)|make an appointment|contact us|get in touch|get a quote|request a quote|call (us|now)|whatsapp us|order (now|online)|shop now|reserve (now|a table|your)|send (an )?enquir|enquire now|start your order)\b/i.test(visible);
+
+  // Forms are inspected statically (never submitted): presence of a contact or
+  // booking form and whether fields carry basic validation hints.
+  const formBlocks = (raw.match(/<form\b[\s\S]*?<\/form>/gi) ?? []).slice(0, 20);
+  let contactForms = 0;
+  let bookingForms = 0;
+  let newsletterForms = 0;
+  let searchForms = 0;
+  let contactFormValidated = false;
+  let contactFormRequiredCount = 0;
+  let captcha = false;
+  for (const block of formBlocks) {
+    const open = /^<form\b[^>]*>/i.exec(block)?.[0] ?? "";
+    const attrs = `${open} ${block}`.toLowerCase();
+    const fields = block.match(/<(input|select|textarea)\b[^>]*>/gi) ?? [];
+    const fieldMeta = fields.map((f) => ({
+      type: (/type\s*=\s*["']?([a-z0-9-]+)/i.exec(f)?.[1] ?? (f.toLowerCase().startsWith("<textarea") ? "textarea" : "text")).toLowerCase(),
+      name: (`${/name\s*=\s*["']([^"']+)/i.exec(f)?.[1] ?? ""} ${/id\s*=\s*["']([^"']+)/i.exec(f)?.[1] ?? ""}`).toLowerCase(),
+      required: /\brequired\b/i.test(f) || /aria-required\s*=\s*["']?true/i.test(f),
+      validated: /\brequired\b/i.test(f) || /aria-required\s*=\s*["']?true/i.test(f) || /\b(pattern|minlength|maxlength)\s*=/i.test(f) || /type\s*=\s*["']?(email|tel|number|date|datetime-local|time)/i.test(f),
+    }));
+    const allNames = fieldMeta.map((f) => `${f.type} ${f.name}`).join(" ");
+    const isSearch = fieldMeta.some((f) => f.type === "search") && !fieldMeta.some((f) => f.type === "email" || f.type === "textarea" || f.name.includes("message") || f.name.includes("email"));
+    const isNewsletter = /newsletter|subscribe/.test(attrs) && !/contact|message|enquir/.test(attrs);
+    const isBooking = !isSearch && !isNewsletter && (/date|datetime-local|time/.test(allNames) || /book|appointment|reserv|schedul|table/.test(attrs));
+    const hasEmail = fieldMeta.some((f) => f.type === "email" || /email|e-mail/.test(f.name));
+    const hasTel = fieldMeta.some((f) => f.type === "tel" || /phone|mobile|tel\b/.test(f.name));
+    const hasMessage = fieldMeta.some((f) => f.type === "textarea" || /message|comment|details|enquir|notes/.test(f.name));
+    const isContact = !isSearch && !isNewsletter && (hasEmail || hasMessage || (hasTel && fieldMeta.length >= 2) || /contact|enquir|inquir|get-in-touch|message/.test(attrs));
+    if (isSearch) searchForms += 1;
+    if (isNewsletter && !isContact) newsletterForms += 1;
+    if (isBooking) bookingForms += 1;
+    if (isContact) {
+      contactForms += 1;
+      const required = fieldMeta.filter((f) => f.required).length;
+      contactFormRequiredCount = Math.max(contactFormRequiredCount, required);
+      if (required >= 1 && fieldMeta.some((f) => f.validated) && (hasEmail || hasTel || hasMessage)) contactFormValidated = true;
+    }
+    if (/captcha|recaptcha|hcaptcha|turnstile/i.test(attrs)) captcha = true;
+  }
+  const formScriptCaptcha = /recaptcha|hcaptcha|turnstile|captcha/i.test(raw.slice(0, 250_000));
+  const forms = {
+    count: formBlocks.length,
+    contactForms,
+    bookingForms,
+    newsletterForms,
+    searchForms,
+    contactFormValidated,
+    contactFormRequiredCount,
+    captcha: captcha || formScriptCaptcha,
+  };
 
   const emails = new Set();
   const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
@@ -386,6 +460,26 @@ export function analyzeHtml(html, baseUrl, headers = {}) {
     }
   }
 
+  const linkMap = new Map();
+  for (const a of resolved) {
+    const host = a.url.hostname.toLowerCase().replace(/^www\./, "");
+    if (host !== baseHost) continue;
+    const path = (a.url.pathname + a.url.search).toLowerCase();
+    if (["#", "/", ""].includes(path) || /privacy|terms|policy|login|signin|sign-in|cart|checkout|logout|wp-admin|\.(jpg|jpeg|png|webp|svg|pdf|zip)$/i.test(path)) continue;
+    const hay = `${a.text} ${path}`;
+    let score = 1;
+    if (/contact|get-in-touch|reach-us|enquir/.test(hay)) score = 6;
+    else if (/book|appointment|reserve|schedule/.test(hay)) score = 5;
+    else if (/about|who-we-are|our-story|team/.test(hay)) score = 4;
+    else if (/service|pricing|price-list|menu|shop|product|treatment|solution/.test(hay)) score = 3;
+    const prev = linkMap.get(a.url.href) ?? 0;
+    if (score > prev) linkMap.set(a.url.href, score);
+  }
+  const internalLinks = [...linkMap.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)
+    .map(([href]) => href);
+
   return {
     title,
     viewport,
@@ -402,6 +496,18 @@ export function analyzeHtml(html, baseUrl, headers = {}) {
     htmlSitemap,
     hrefCount: anchors.length,
     hadHrefs: hrefText.length > 0,
+    metaDescription,
+    canonical,
+    lang,
+    structuredData,
+    imagesMissingAlt,
+    forms,
+    contactForm: forms.contactForms > 0,
+    contactFormValidated: forms.contactForms > 0 && contactFormValidated,
+    bookingForm: forms.bookingForms > 0,
+    ctaText,
+    mailtoLink,
+    internalLinks,
   };
 }
 
@@ -691,6 +797,83 @@ export function computePriority(input = {}) {
       "Win probability = 0.45×fit + 0.35×gap + 0.20×confidence.",
       "Ordering aid only: a high-value, verified gap still needs a human-approved draft and a real reply before pricing assumptions are confirmed.",
     ],
+  };
+}
+
+// ── findings → website quality + offer selection ────────────────────────────
+const OFFER_CODE_MAP = {
+  website: ["no_website", "website_unreachable", "not_verified_business_site", "not_mobile_friendly"],
+  booking: ["no_booking_path", "no_clear_next_step", "no_contact_form", "weak_form_validation"],
+  seo: ["missing_page_title", "missing_h1", "missing_seo_description", "no_structured_data", "search_visibility_weak"],
+  care: ["site_not_secure", "slow_site", "domain_expiry_risk"],
+};
+
+export function chooseOfferFromFindings(findings, { hasSiteRecord = false, liveWebsite = false } = {}) {
+  if (!hasSiteRecord && !liveWebsite) return "website";
+  if (hasSiteRecord && !liveWebsite) {
+    const codes = new Set((findings ?? []).map((f) => f.code));
+    if (codes.has("website_unreachable")) return "care";
+    return "other";
+  }
+  const byOffer = { website: 0, booking: 0, seo: 0, care: 0 };
+  for (const finding of findings ?? []) {
+    const impact = Number(finding?.impact) || 0;
+    for (const [offer, codes] of Object.entries(OFFER_CODE_MAP)) {
+      if (codes.includes(finding.code)) byOffer[offer] += impact;
+    }
+  }
+  let best = "other";
+  let bestScore = 0;
+  for (const offer of ["website", "booking", "seo", "care"]) {
+    if (byOffer[offer] > bestScore) {
+      best = offer;
+      bestScore = byOffer[offer];
+    }
+  }
+  return bestScore >= 12 ? best : "other";
+}
+
+/**
+ * Website quality score (0–100, higher is better): 100 minus measured finding
+ * impacts across conversion, discovery, trust, mobile and performance. Only
+ * categories with measured findings count; performance is included only when
+ * PageSpeed answered.
+ */
+export function computeWebsiteQuality(findings, { psi = null } = {}) {
+  const penalties = { conversion: 0, discovery: 0, trust: 0, mobile: 0, performance: 0 };
+  for (const finding of findings ?? []) {
+    const category = finding?.category;
+    if (!(category in penalties)) continue;
+    penalties[category] += Number(finding.impact) || 0;
+  }
+  const clamp = (n) => Math.max(0, Math.min(100, Math.round(100 - n)));
+  const components = {
+    conversion: clamp(penalties.conversion),
+    discovery: clamp(penalties.discovery),
+    trust: clamp(penalties.trust),
+    mobile: clamp(penalties.mobile),
+    performance: psi && typeof psi.score === "number" ? Math.max(0, Math.min(100, Math.round(psi.score))) : null,
+  };
+  const weights = { conversion: 0.35, discovery: 0.25, trust: 0.15, mobile: 0.15, performance: 0.1 };
+  let weighted = 0;
+  let totalWeight = 0;
+  for (const [key, weight] of Object.entries(weights)) {
+    if (components[key] == null) continue;
+    weighted += weight * components[key];
+    totalWeight += weight;
+  }
+  const score = totalWeight > 0 ? Math.round(weighted / totalWeight) : 0;
+  const signals = [];
+  if (components.conversion < 80) signals.push("conversion path needs work");
+  if (components.discovery < 80) signals.push("discovery / search snippet gaps");
+  if (components.trust < 80) signals.push("trust issues");
+  if (components.mobile < 80) signals.push("mobile experience");
+  if (components.performance != null && components.performance < 70) signals.push("slow mobile performance");
+  return {
+    score,
+    components,
+    signals,
+    notes: ["Website quality (0–100, higher is better) is derived from measured findings across conversion, discovery, trust, mobile and performance. Performance is included only when PageSpeed answered."],
   };
 }
 

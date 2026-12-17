@@ -5,6 +5,7 @@ import { env } from "../env.js";
 import { channelFor, missingFields, qualificationDraft, runPipeline, scoreLead, type Qualification } from "../agents/pipeline.js";
 import { draftOutreach, reviseOutreach } from "../agents/outreach.js";
 import { detectPersona } from "../agents/persona.js";
+import { loadActivePlaybook, loadProfile } from "../agents/profile.js";
 
 function bodyOf(req: FastifyRequest): Record<string, unknown> {
   const body = (req.body ?? {}) as unknown;
@@ -99,6 +100,37 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       orderBy: [{ kind: "asc" }, { title: "asc" }],
       take: 40,
     });
+    const profile = await loadProfile(db, workspaceId);
+    const activePlaybook = await loadActivePlaybook(db, workspaceId);
+    const findings = Array.isArray(recon.findings)
+      ? recon.findings
+          .filter((f): f is Record<string, unknown> => typeof f === "object" && f !== null)
+          .map((f) => ({
+            code: typeof f.code === "string" ? f.code : undefined,
+            title: typeof f.title === "string" ? f.title : undefined,
+            category: typeof f.category === "string" ? f.category : undefined,
+            severity: typeof f.severity === "string" ? f.severity : undefined,
+            plainImpact: typeof f.plainImpact === "string" ? f.plainImpact : undefined,
+            claim: typeof f.claim === "string" ? f.claim : undefined,
+          }))
+      : [];
+    let offer = typeof recon.offer === "string" ? recon.offer : null;
+    let rationale = typeof recon.rationale === "string" ? recon.rationale : null;
+    if (!offer && activePlaybook?.config?.offerRules && findings.length) {
+      const codes = findings.map((f) => f.code).filter((c): c is string => Boolean(c));
+      const rule = activePlaybook.config.offerRules.find((r) => r.when?.some((code) => codes.includes(code)));
+      if (rule) {
+        offer = rule.offer;
+        rationale = rationale ?? rule.pitch;
+      }
+    }
+    const company = {
+      name: profile.companyName,
+      description: profile.description,
+      offers: profile.offers,
+      website: profile.website,
+      signature: profile.signature,
+    };
 
     const drafted = await draftOutreach({
       business: lead.business,
@@ -107,11 +139,13 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       area: lead.area ?? null,
       website: lead.website ?? null,
       evidence: evidenceClaims.slice(0, 8),
-      offer: typeof recon.offer === "string" ? recon.offer : null,
+      findings,
+      offer,
       channel: typeof recon.channel === "string" ? recon.channel : "email",
-      rationale: typeof recon.rationale === "string" ? recon.rationale : null,
+      rationale,
       summary: typeof recon.summary === "string" ? recon.summary : null,
       persona: effectivePersona,
+      company,
       facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
     });
 
@@ -204,6 +238,37 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       orderBy: [{ kind: "asc" }, { title: "asc" }],
       take: 40,
     });
+    const profile = await loadProfile(db, workspaceId);
+    const activePlaybook = await loadActivePlaybook(db, workspaceId);
+    const findings = Array.isArray(recon.findings)
+      ? recon.findings
+          .filter((f): f is Record<string, unknown> => typeof f === "object" && f !== null)
+          .map((f) => ({
+            code: typeof f.code === "string" ? f.code : undefined,
+            title: typeof f.title === "string" ? f.title : undefined,
+            category: typeof f.category === "string" ? f.category : undefined,
+            severity: typeof f.severity === "string" ? f.severity : undefined,
+            plainImpact: typeof f.plainImpact === "string" ? f.plainImpact : undefined,
+            claim: typeof f.claim === "string" ? f.claim : undefined,
+          }))
+      : [];
+    let offer = typeof recon.offer === "string" ? recon.offer : null;
+    let rationale = typeof recon.rationale === "string" ? recon.rationale : null;
+    if (!offer && activePlaybook?.config?.offerRules && findings.length) {
+      const codes = findings.map((f) => f.code).filter((c): c is string => Boolean(c));
+      const rule = activePlaybook.config.offerRules.find((r) => r.when?.some((code) => codes.includes(code)));
+      if (rule) {
+        offer = rule.offer;
+        rationale = rationale ?? rule.pitch;
+      }
+    }
+    const company = {
+      name: profile.companyName,
+      description: profile.description,
+      offers: profile.offers,
+      website: profile.website,
+      signature: profile.signature,
+    };
 
     const currentSubject = typeof body.subject === "string" ? body.subject.trim() : typeof draft.subject === "string" ? draft.subject : "";
     const currentBody = typeof body.body === "string" ? body.body : String(draft.body ?? "");
@@ -216,11 +281,13 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
         area: lead.area ?? null,
         website: lead.website ?? null,
         evidence: evidenceClaims.slice(0, 8),
-        offer: typeof recon.offer === "string" ? recon.offer : null,
+        findings,
+        offer,
         channel: draft.channel ?? "email",
-        rationale: typeof recon.rationale === "string" ? recon.rationale : null,
+        rationale,
         summary: typeof recon.summary === "string" ? recon.summary : null,
         persona,
+        company,
         facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
         currentSubject,
         currentBody,

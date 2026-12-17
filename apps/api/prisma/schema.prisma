@@ -606,3 +606,50 @@ model ReconCard {
   @@index([workspaceId, updatedAt])
   @@map("recon_cards")
 }
+
+/// Per-workspace business profile. This is the source of truth for every
+/// outbound message, offer, signature and score weight — never hard-coded in
+/// the platform prompts.
+model WorkspaceProfile {
+  workspaceId String   @id @map("workspace_id")
+  companyName String   @map("company_name")
+  website     String?
+  description String?
+  profileJson Json     @default("{}") @map("profile_json")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("workspace_profiles")
+}
+
+/// A workspace's go-to-market playbook: segments, discovery sources, screening
+/// probes, findings→offer mapping, qualification fields and scoring weights.
+model WorkspacePlaybook {
+  id          String   @id @default(uuid())
+  workspaceId String   @map("workspace_id")
+  name        String
+  template    String?
+  description String?
+  active      Boolean  @default(false)
+  configJson  Json     @default("{}") @map("config_json")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId, active])
+  @@map("workspace_playbooks")
+}
+
+/// Progress of the daily screening queue shown in the Desk.
+model ReconQueueState {
+  workspaceId    String    @id @map("workspace_id")
+  inventoryTotal Int       @default(0) @map("inventory_total")
+  processed      Int       @default(0)
+  remaining      Int       @default(0)
+  lastBatchSize  Int       @default(0) @map("last_batch_size")
+  lastRunAt      DateTime? @map("last_run_at") @db.Timestamptz
+  lastError      String?   @map("last_error")
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("recon_queue_state")
+}

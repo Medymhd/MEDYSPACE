@@ -16,8 +16,9 @@ import type { PrismaClient } from "@prisma/client";
 import { logger } from "@app/observability";
 import { env } from "../env.js";
 import { verifySvixSignature } from "../integrations/svix.js";
-import { missingFields, receptionReplyDraft, scoreLead, type Qualification } from "../agents/pipeline.js";
+import { missingFields, receptionReplyDraft, scoreLead, type Qualification, type SenderIdentity } from "../agents/pipeline.js";
 import { detectPersona } from "../agents/persona.js";
+import { loadProfile } from "../agents/profile.js";
 
 const log = logger({ svc: "email-events" });
 
@@ -248,7 +249,13 @@ async function handleReceivedEvent(
   });
   if (!lead.optOut && !pending) {
     const field = missingFields(lead)[0] ?? null;
-    const reply = receptionReplyDraft({ business: lead.business, subject, field });
+    const profile = await loadProfile(db, workspaceId);
+    const reply = receptionReplyDraft({
+      business: lead.business,
+      subject,
+      field,
+      identity: { companyName: profile.companyName, signature: profile.signature, offers: profile.offers },
+    });
     draft = await db.deskDraft.create({
       data: {
         workspaceId,
