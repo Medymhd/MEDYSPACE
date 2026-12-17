@@ -155,6 +155,34 @@ function roleLabel(agentId?: string | null): string {
   return "Desk";
 }
 
+function channelLabel(channel?: string | null): string {
+  const c = String(channel ?? "email").toLowerCase();
+  if (c === "email") return "Email";
+  if (c === "whatsapp") return "WhatsApp";
+  if (c === "instagram") return "Instagram";
+  if (c === "linkedin") return "LinkedIn";
+  if (c === "phone") return "Phone";
+  return c;
+}
+
+function channelIsConnected(channel?: string | null): boolean {
+  return String(channel ?? "email").toLowerCase() === "email";
+}
+
+function recipientFieldLabel(channel?: string | null): string {
+  const c = String(channel ?? "email").toLowerCase();
+  if (c === "email") return "email address";
+  if (c === "whatsapp" || c === "phone") return "phone number";
+  return `${channelLabel(c)} handle`;
+}
+
+function draftRecipient(draft: Draft, lead: Lead | undefined): string | null {
+  const channel = String(draft.channel ?? "email").toLowerCase();
+  if (channel === "email") return lead?.email ?? null;
+  if (channel === "whatsapp" || channel === "phone") return lead?.phone ?? null;
+  return null;
+}
+
 type Tone = "neutral" | "good" | "warn" | "info";
 
 function draftState(draft: Draft): { label: string; tone: Tone; detail: string } {
@@ -228,7 +256,7 @@ export default function App() {
   const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
   const [sendingDraftId, setSendingDraftId] = useState<string | null>(null);
   const [confirmSendDraftId, setConfirmSendDraftId] = useState<string | null>(null);
-  const [draftFilter, setDraftFilter] = useState<"action" | "pending" | "approved" | "sent" | "all">("action");
+  const [draftFilter, setDraftFilter] = useState<"action" | "pending" | "approved" | "sent" | "hold" | "all">("action");
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -722,15 +750,29 @@ export default function App() {
   const shownThreads = threads ?? PREVIEW_THREADS;
   const shownDrafts = drafts ?? PREVIEW_DRAFTS;
   const orderedLeads = [...shownLeads].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0));
-  const needsApprovalCount = shownDrafts.filter((d) => d.status === "pending").length;
-  const approvedNotSentCount = shownDrafts.filter((d) => d.status === "approved").length;
+  const leadLookup = new Map(shownLeads.map((l) => [l.id, l]));
+  const draftContext = (draft: Draft) => {
+    const lead = draft.leadId ? leadLookup.get(draft.leadId) : undefined;
+    const channel = String(draft.channel ?? "email").toLowerCase();
+    const connected = channelIsConnected(channel);
+    const recipient = draftRecipient(draft, lead);
+    const actionable = connected && Boolean(recipient);
+    return { lead, channel, connected, recipient, actionable };
+  };
+  const actionablePending = shownDrafts.filter((d) => d.status === "pending" && draftContext(d).actionable);
+  const actionableApproved = shownDrafts.filter((d) => d.status === "approved" && draftContext(d).actionable);
+  const needsApprovalCount = actionablePending.length;
+  const approvedNotSentCount = actionableApproved.length;
   const sentCount = shownDrafts.filter((d) => d.status === "sent").length;
+  const onHoldCount = shownDrafts.filter((d) => d.status !== "sent" && d.status !== "rejected" && !draftContext(d).actionable).length;
   const filteredDrafts = shownDrafts
     .filter((d) => {
-      if (draftFilter === "action") return d.status === "pending" || d.status === "approved";
-      if (draftFilter === "pending") return d.status === "pending";
-      if (draftFilter === "approved") return d.status === "approved";
+      const ctx = draftContext(d);
+      if (draftFilter === "action") return (d.status === "pending" || d.status === "approved") && ctx.actionable;
+      if (draftFilter === "pending") return d.status === "pending" && ctx.actionable;
+      if (draftFilter === "approved") return d.status === "approved" && ctx.actionable;
       if (draftFilter === "sent") return d.status === "sent";
+      if (draftFilter === "hold") return d.status !== "sent" && d.status !== "rejected" && !ctx.actionable;
       return true;
     })
     .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
@@ -1620,6 +1662,13 @@ export default function App() {
                   <span>{approvedNotSentCount} approved draft{approvedNotSentCount === 1 ? "" : "s"} {approvedNotSentCount === 1 ? "has" : "have"} NOT been sent yet. Open {approvedNotSentCount === 1 ? "it" : "them"} and press Send now.</span>
                 </div>
               )}
+              {onHoldCount > 0 && (
+                <div className="notice notice--warn">
+                  <span>
+                    {onHoldCount} draft{onHoldCount === 1 ? " is" : "s are"} on hold because the channel is not connected or the lead has no email address. They cannot be sent.
+                  </span>
+                </div>
+              )}
 
               <div className="filter-tabs" role="tablist" aria-label="Draft filters">
                 {([
@@ -1627,7 +1676,6 @@ export default function App() {
                   ["pending", "Pending", needsApprovalCount],
                   ["approved", "Approved", approvedNotSentCount],
                   ["sent", "Sent", sentCount],
-                  ["all", "All", shownDrafts.length],
                 ] as Array<[typeof draftFilter, string, number]>).map(([value, label, count]) => (
                   <button
                     key={value}
@@ -1638,6 +1686,22 @@ export default function App() {
                     {label} <span className="filter-count">{count}</span>
                   </button>
                 ))}
+                {onHoldCount > 0 && (
+                  <button
+                    type="button"
+                    className={draftFilter === "hold" ? "filter-tab on" : "filter-tab"}
+                    onClick={() => setDraftFilter("hold")}
+                  >
+                    On hold <span className="filter-count">{onHoldCount}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={draftFilter === "all" ? "filter-tab on" : "filter-tab"}
+                  onClick={() => setDraftFilter("all")}
+                >
+                  All <span className="filter-count">{shownDrafts.length}</span>
+                </button>
               </div>
 
               <div className="fd-grid fd-grid--2">
@@ -1647,24 +1711,35 @@ export default function App() {
                       ? "Nothing has been sent yet."
                       : draftFilter === "approved"
                         ? "No drafts are waiting to send."
-                        : "Nothing waiting. New drafts land here before anything can send."}
+                        : draftFilter === "hold"
+                          ? "Nothing on hold."
+                          : "Nothing waiting. New drafts land here before anything can send."}
                   </div>
                 )}
                 {filteredDrafts.map((draft) => {
-                  const lead = shownLeads.find((l) => l.id === draft.leadId);
-                  const state = draftState(draft);
+                  const ctx = draftContext(draft);
+                  const lead = ctx.lead;
                   const editing = editingDraftId === draft.id;
                   const confirming = confirmSendDraftId === draft.id;
+                  const onHold = !ctx.actionable && draft.status !== "sent" && draft.status !== "rejected";
+                  const baseState = draftState(draft);
+                  const state: { label: string; tone: Tone; detail: string } = onHold
+                    ? {
+                        label: ctx.connected ? "Needs email address" : `On hold · ${channelLabel(draft.channel)} not connected`,
+                        tone: "warn",
+                        detail: ctx.connected ? "This lead has no email address on file." : `${channelLabel(draft.channel)} is not connected.`,
+                      }
+                    : baseState;
                   return (
                     <article className={`card col draft-card draft-card--${state.tone}`} key={draft.id}>
                       <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
                         <div className="col" style={{ gap: 2, minWidth: 0 }}>
-                          <span className="kicker">{roleLabel(draft.agentId)} · {draft.channel}</span>
+                          <span className="kicker">{roleLabel(draft.agentId)} · {channelLabel(draft.channel)}</span>
                           <b>{lead?.business ?? "Draft message"}</b>
-                          {lead?.email ? (
-                            <span className="small muted">To {lead.email}</span>
+                          {ctx.recipient ? (
+                            <span className="small muted">To {ctx.recipient}</span>
                           ) : (
-                            <span className="small" style={{ color: "#ffb340" }}>No recipient email on file</span>
+                            <span className="small" style={{ color: "#ffb340" }}>No {recipientFieldLabel(draft.channel)} on file</span>
                           )}
                         </div>
                         <Pill tone={state.tone}>{state.label}</Pill>
@@ -1697,15 +1772,22 @@ export default function App() {
                         </>
                       )}
 
-                      {!editing && draft.status === "pending" && !confirming && (
-                        <div className="draft-state draft-state--warn">Not sent yet. Choose <b>Approve &amp; send</b> to deliver it now, or <b>Approve only</b> to keep it on hold.</div>
-                      )}
-                      {!editing && draft.status === "pending" && confirming && (
-                        <div className="draft-state draft-state--info">
-                          Send this email to <b>{lead?.email ?? "the recipient"}</b> now? It goes out immediately and cannot be undone.
+                      {!editing && onHold && (
+                        <div className="draft-state draft-state--warn">
+                          {!ctx.connected
+                            ? `${channelLabel(draft.channel)} is not connected yet, so this draft cannot be sent. It is on hold.`
+                            : `This lead has no ${recipientFieldLabel(draft.channel)} on file yet, so this draft cannot be sent.`}
                         </div>
                       )}
-                      {!editing && draft.status === "approved" && (
+                      {!editing && !onHold && draft.status === "pending" && !confirming && (
+                        <div className="draft-state draft-state--warn">Not sent yet. Choose <b>Approve &amp; send</b> to deliver it now, or <b>Approve only</b> to keep it on hold.</div>
+                      )}
+                      {!editing && !onHold && draft.status === "pending" && confirming && (
+                        <div className="draft-state draft-state--info">
+                          Send this email to <b>{ctx.recipient ?? "the recipient"}</b> now? It goes out immediately and cannot be undone.
+                        </div>
+                      )}
+                      {!editing && !onHold && draft.status === "approved" && (
                         <div className="draft-state draft-state--info">Approved — <b>not sent yet</b>. Press Send now to deliver it.</div>
                       )}
                       {!editing && draft.status === "sent" && (
@@ -1714,7 +1796,11 @@ export default function App() {
                         </div>
                       )}
 
-                      {confirming && draft.status === "pending" && !editing ? (
+                      {onHold ? (
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                          <span className="small muted">No send action is available until this draft has a connected channel and a recipient.</span>
+                        </div>
+                      ) : confirming && draft.status === "pending" && !editing ? (
                         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                           <button
                             className="primary send-now"

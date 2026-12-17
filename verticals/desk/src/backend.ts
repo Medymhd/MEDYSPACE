@@ -332,6 +332,16 @@ export const vertical: VerticalRegistration = {
         if (!lead) return reply.status(404).send({ error: "lead not found" });
         if (lead.optOut === true) return reply.status(409).send({ error: "lead_opted_out" });
       }
+      if (channel === "email") {
+        const recipient = leadId ? await db.deskLead.findFirst({ where: { id: leadId, workspaceId } }) : null;
+        const recipientEmail = recipient && typeof recipient.email === "string" ? recipient.email.trim() : "";
+        if (!recipientEmail) {
+          return reply.status(409).send({
+            error: "missing_recipient",
+            hint: "add an email address to the lead before creating an email draft",
+          });
+        }
+      }
 
       const draft = await db.deskDraft.create({
         data: {
