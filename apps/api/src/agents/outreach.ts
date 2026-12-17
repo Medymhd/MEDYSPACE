@@ -50,6 +50,7 @@ const RISKY_CLAIM_PATTERNS: RegExp[] = [
   /\b\d+(\.\d+)?\s?%/,
   /\b(ksh|kes|usd|\$)\s?\d/i,
   /\b(revolutionary|game[- ]changing|unlock|supercharge|elevate your|10x)\b/i,
+  /\b(high[- ]performance|cutting[- ]edge|industry[- ]leading|world[- ]class|best[- ]in[- ]class)\b/i,
 ];
 
 const BANNED_PHRASES: RegExp[] = [

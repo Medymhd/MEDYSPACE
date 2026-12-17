@@ -4,7 +4,7 @@ import { constantTimeEqual } from "@app/security";
 import { env } from "../env.js";
 import { channelFor, missingFields, qualificationDraft, runPipeline, scoreLead, type Qualification } from "../agents/pipeline.js";
 import { draftOutreach } from "../agents/outreach.js";
-import { detectPersona, readPersona } from "../agents/persona.js";
+import { detectPersona } from "../agents/persona.js";
 
 function bodyOf(req: FastifyRequest): Record<string, unknown> {
   const body = (req.body ?? {}) as unknown;
@@ -82,18 +82,17 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
           orderBy: { sentAt: "desc" },
         })
       : null;
-    const priorPersona = readPersona(qualification.persona);
+    // Only human communication (inbound replies / last message) tells us how
+    // technical the reader is. Recon notes contain machine claims and must not
+    // make an owner look like a developer.
     const persona = detectPersona({
       text: [
         typeof qualification.lastMessage === "string" ? qualification.lastMessage : "",
         latestInbound?.body ?? "",
-        lead.notes ?? "",
       ].join("\n"),
       email: lead.email ?? null,
-      source: lead.source ?? null,
     });
-    // Keep prior technical classification if inbound text is unavailable.
-    const effectivePersona = !latestInbound && !qualification.lastMessage && priorPersona ? priorPersona : persona;
+    const effectivePersona = persona;
 
     const facts = await db.workspaceFact.findMany({
       where: { workspaceId, active: true },
