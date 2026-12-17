@@ -39,7 +39,7 @@ loadEnvFile(join(ROOT, ".env.recon"));
 loadEnvFile(join(ROOT, ".env"));
 
 function parseArgs(argv) {
-  const args = { limit: 30, outDir: join(HERE, "out"), status: false, api: process.env.MEDYSPACE_API_URL || "https://api.medyspace.co.ke", workerFlags: [] };
+  const args = { limit: 40, dailyCap: 160, outDir: join(HERE, "out"), status: false, api: process.env.MEDYSPACE_API_URL || "https://api.medyspace.co.ke", workerFlags: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     const next = () => {
@@ -48,13 +48,14 @@ function parseArgs(argv) {
       i += 1;
       return value;
     };
-    if (token === "--limit") args.limit = Math.max(1, Number(next()) || 30);
+    if (token === "--limit") args.limit = Math.max(1, Number(next()) || 40);
+    else if (token === "--daily-cap") args.dailyCap = Math.max(1, Number(next()) || 160);
     else if (token === "--out-dir") args.outDir = resolve(next());
     else if (token === "--api") args.api = next().replace(/\/+$/, "");
     else if (token === "--status") args.status = true;
     else if (["--no-search", "--no-wayback", "--no-psi"].includes(token)) args.workerFlags.push(token);
     else if (token === "--help" || token === "-h") {
-      console.log(`Usage: node tools/recon/daily.mjs [--limit 30] [--out-dir PATH] [--api URL] [--no-search] [--no-wayback] [--no-psi] [--status]`);
+      console.log(`Usage: node tools/recon/daily.mjs [--limit 40] [--daily-cap 160] [--out-dir PATH] [--api URL] [--no-search] [--no-wayback] [--no-psi] [--status]`);
       process.exit(0);
     } else throw new Error(`unknown argument: ${token}`);
   }
@@ -101,7 +102,7 @@ function main() {
     join(HERE, "recon-worker.mjs"),
     "--out-dir", args.outDir,
     "--limit", String(args.limit),
-    "--daily-cap", String(Math.max(args.limit, 30)),
+    "--daily-cap", String(Math.max(args.dailyCap, args.limit)),
     ...args.workerFlags,
   ], { stdio: "inherit", env: process.env, cwd: ROOT });
   if (worker.status !== 0 && worker.status != null) {

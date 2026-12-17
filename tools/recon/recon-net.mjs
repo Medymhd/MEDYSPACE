@@ -23,7 +23,7 @@ export const TTL = {
   iana: 30 * DAY_MS,
   psi: 14 * DAY_MS,
 };
-export const SOURCE_CAPS = { siteFetch: 900, tavily: 40, wayback: 70, rdap: 40, domain: 40, psi: 25 };
+export const SOURCE_CAPS = { siteFetch: 1200, tavily: 60, wayback: 200, rdap: 160, domain: 160, psi: 60 };
 
 export class ReconCache {
   constructor(root, { refresh = false } = {}) {
