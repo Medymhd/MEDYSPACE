@@ -264,7 +264,33 @@
         "gap": { "$ref": "#/$defs/score" },
         "fit": { "$ref": "#/$defs/score" },
         "value": { "$ref": "#/$defs/score" },
+        "website": { "$ref": "#/$defs/score" },
         "confidence": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "description": "Separate measured issues that can coexist: discovery, conversion, trust, mobile, performance, reachability. Every finding is reproducible from sourceUrl + observedAt and carries a plain-language business impact.",
+      "items": {
+        "type": "object",
+        "required": ["id", "code", "category", "title", "severity", "confidence", "claim", "plainImpact", "impact", "method", "observedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "code": { "type": "string" },
+          "category": { "enum": ["discovery", "conversion", "trust", "mobile", "performance", "reachability", "content", "other"] },
+          "title": { "type": "string" },
+          "severity": { "enum": ["blocker", "high", "medium", "low"] },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "claim": { "type": "string" },
+          "plainImpact": { "type": "string", "description": "Owner-friendly consequence for discovery, enquiries or sales." },
+          "impact": { "type": "number", "minimum": 0, "maximum": 100, "description": "Contribution to offer selection and website quality." },
+          "method": { "type": "string" },
+          "sourceUrl": { "type": ["string", "null"], "format": "uri" },
+          "observedAt": { "type": "string", "format": "date-time" },
+          "expiresAt": { "type": ["string", "null"], "format": "date-time" },
+          "value": {}
+        }
       }
     },
     "priority": {

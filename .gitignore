@@ -53,3 +53,6 @@ tools/prospect/candidates.json
 tools/prospect/outreach-*.md
 tools/prospect/desk-import-*.json
 tools/prospect/screen-*.json
+
+# Local automation credentials (never commit)
+.env.recon

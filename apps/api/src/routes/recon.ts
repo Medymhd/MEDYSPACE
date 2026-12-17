@@ -118,6 +118,7 @@ function presentRow(row: Record<string, unknown>): Json {
       fit: row.fit,
       value: row.value ?? 0,
       priority: row.priority ?? 0,
+      website: scoreValue(asObject(asObject(card).scores).website),
       confidence: row.confidence,
     },
     observedAt: row.observedAt instanceof Date ? row.observedAt.toISOString() : row.observedAt,
@@ -270,6 +271,26 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     const phone = str(asObject(identity.phone).e164) || pickContact(card, "phone") || null;
     const website = str(identity.website) || str(site.finalUrl) || str(site.url) || null;
     const claims = topEvidence(card);
+    const cardScores = asObject(card.scores);
+    const websiteScore = scoreValue(cardScores.website);
+    const findingsRaw = asArray(card.findings).map(asObject).filter((f) => str(f.plainImpact) || str(f.claim));
+    const severityOrder: Record<string, number> = { blocker: 0, high: 1, medium: 2, low: 3 };
+    const findings = findingsRaw
+      .slice()
+      .sort((a, b) => (severityOrder[str(a.severity)] ?? 9) - (severityOrder[str(b.severity)] ?? 9) || (Number(b.impact) || 0) - (Number(a.impact) || 0))
+      .slice(0, 8)
+      .map((f) => ({
+        code: str(f.code),
+        title: str(f.title),
+        category: str(f.category),
+        severity: str(f.severity),
+        confidence: typeof f.confidence === "number" ? f.confidence : null,
+        claim: str(f.claim),
+        plainImpact: str(f.plainImpact),
+        impact: typeof f.impact === "number" ? f.impact : null,
+        sourceUrl: str(f.sourceUrl) || null,
+        observedAt: str(f.observedAt) || null,
+      }));
     const reconMeta = {
       cardId: str(record.cardId),
       rowId: str(record.id),
@@ -279,12 +300,14 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       fit: record.fit,
       value: record.value,
       priority: record.priority,
+      websiteScore: websiteScore || null,
       confidence: record.confidence,
       offer: record.offer,
       channel: record.channel,
       summary: str(record.summary) || null,
       rationale: str(recommendation.rationale) || null,
       evidenceClaims: claims,
+      findings,
       promotedAt: new Date().toISOString(),
     };
     const noteLines = [
@@ -350,6 +373,69 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       draftCreated: false,
     });
   });
+
+  /** Worker reports daily screening queue progress (CRON_SECRET). */
+  app.post("/v1/recon/queue/report", async (req, reply) => {
+    if (!env.cronSecret) return reply.status(404).send({ error: "not_found" });
+    const provided = req.headers["x-cron-key"];
+    const key = Array.isArray(provided) ? provided[0] : provided;
+    if (!key || !constantTimeEqual(key, env.cronSecret)) return reply.status(401).send({ error: "unauthorized" });
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body) || env.intakeWorkspace;
+    if (!workspaceId) return reply.status(409).send({ error: "no_workspace_configured" });
+    const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0);
+    const lastRunRaw = typeof body.lastRunAt === "string" ? body.lastRunAt : "";
+    const lastRunAt = lastRunRaw && Number.isFinite(Date.parse(lastRunRaw)) ? new Date(lastRunRaw) : new Date();
+    const data = {
+      inventoryTotal: num(body.inventoryTotal),
+      processed: num(body.processed),
+      remaining: num(body.remaining),
+      lastBatchSize: num(body.lastBatchSize),
+      lastRunAt,
+      lastError: typeof body.lastError === "string" && body.lastError.trim() ? body.lastError.trim().slice(0, 300) : null,
+    };
+    const state = await db.reconQueueState.upsert({
+      where: { workspaceId },
+      update: data,
+      create: { workspaceId, ...data },
+    });
+    return reply.send({ ok: true, queue: serializeQueue(state) });
+  });
+
+  /** Queue progress for the Desk. */
+  app.get("/v1/recon/queue", async (req, reply) => {
+    const workspaceId = workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const [state, cardsCount] = await Promise.all([
+      db.reconQueueState.findUnique({ where: { workspaceId } }),
+      db.reconCard.count({ where: { workspaceId } }),
+    ]);
+    return reply.send({
+      queue: state
+        ? { ...serializeQueue(state), screenedCards: cardsCount }
+        : { inventoryTotal: 0, processed: 0, remaining: 0, lastBatchSize: 0, lastRunAt: null, lastError: null, screenedCards: cardsCount, updatedAt: null },
+    });
+  });
+}
+
+function serializeQueue(row: {
+  inventoryTotal: number;
+  processed: number;
+  remaining: number;
+  lastBatchSize: number;
+  lastRunAt: Date | null;
+  lastError: string | null;
+  updatedAt: Date;
+}): Json {
+  return {
+    inventoryTotal: row.inventoryTotal,
+    processed: row.processed,
+    remaining: row.remaining,
+    lastBatchSize: row.lastBatchSize,
+    lastRunAt: row.lastRunAt ? row.lastRunAt.toISOString() : null,
+    lastError: row.lastError,
+    updatedAt: row.updatedAt.toISOString(),
+  };
 }
 
 function mergeQualification(raw: unknown, reconMeta: Json): Json {

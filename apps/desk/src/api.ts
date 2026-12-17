@@ -414,7 +414,7 @@ export interface ReconCardSummary {
   summary?: string | null;
   offer?: string | null;
   channel?: string | null;
-  scores: { presence: number; reach: number; gap: number; fit: number; value: number; priority: number; confidence: number };
+  scores: { presence: number; reach: number; gap: number; fit: number; value: number; priority: number; website?: number; confidence: number };
   observedAt?: string | null;
   updatedAt?: string | null;
   card: {
@@ -428,6 +428,7 @@ export interface ReconCardSummary {
     };
     recommendation?: { offer?: string; channel?: string; rationale?: string } | null;
     evidence?: ReconEvidence[];
+    findings?: Array<{ id: string; code: string; category: string; title: string; severity: string; confidence: number; claim: string; plainImpact: string; impact: number; method?: string; sourceUrl?: string | null; observedAt?: string }>;
     contacts?: Array<{ type: string; value: string; label?: string | null; source: string; verified: string }>;
     recon?: { site?: { finalUrl?: string; url?: string; reachable?: boolean; https?: boolean; title?: string | null } | null } | null;
   };
@@ -505,4 +506,121 @@ export async function reviseDraftWithCopilot(
   } catch {
     return { error: "network_error" };
   }
+}
+
+export interface BusinessProfile {
+  companyName: string;
+  website: string;
+  description: string;
+  whatWeSell: string[];
+  valueProps: string[];
+  offers: string[];
+  proof: string[];
+  bannedClaims: string[];
+  tone: string[];
+  signature: string;
+  senderEmail: string;
+  bookingLink: string;
+  targetCustomers: string[];
+  persisted?: boolean;
+}
+
+export interface PlaybookSummary {
+  id?: string;
+  name: string;
+  template?: string | null;
+  description?: string | null;
+  active?: boolean;
+  config?: {
+    summary?: string;
+    segments?: Array<{ name: string; description: string; criteria: string[] }>;
+    sources?: Array<{ id: string; label: string; note?: string }>;
+    probes?: Array<{ id: string; label: string; note?: string }>;
+    offerRules?: Array<{ offer: string; when: string[]; pitch: string }>;
+  };
+}
+
+export interface PlaybookTemplate {
+  id: string;
+  name: string;
+  description: string;
+  summary: string;
+  segments: Array<{ name: string; description: string }>;
+  sources: Array<{ id: string; label: string }>;
+  probes: Array<{ id: string; label: string }>;
+  offers: Array<{ offer: string; pitch: string }>;
+}
+
+export interface ReconQueueInfo {
+  inventoryTotal: number;
+  processed: number;
+  remaining: number;
+  lastBatchSize: number;
+  lastRunAt?: string | null;
+  lastError?: string | null;
+  screenedCards?: number;
+  updatedAt?: string | null;
+}
+
+export async function getBusinessProfile(): Promise<BusinessProfile | null> {
+  const data = await request<{ profile: BusinessProfile }>(`/v1/agents/profile?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.profile ?? null;
+}
+
+export async function saveBusinessProfile(profile: Partial<BusinessProfile>): Promise<BusinessProfile | null> {
+  const data = await request<{ profile: BusinessProfile }>(`/v1/agents/profile`, {
+    method: "PUT",
+    body: JSON.stringify({ workspaceId: ws(), ...profile }),
+  });
+  return data?.profile ?? null;
+}
+
+export async function draftProfileFromWebsite(website: string): Promise<{ profile?: BusinessProfile; provider?: string; model?: string; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/agents/profile/from-website`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify({ workspaceId: ws(), website }),
+    });
+    const data = (await res.json().catch(() => null)) as { profile?: BusinessProfile; provider?: string; model?: string; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? { error: "draft_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function listPlaybooks(): Promise<PlaybookSummary[] | null> {
+  const data = await request<{ playbooks: PlaybookSummary[] }>(`/v1/agents/playbooks?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.playbooks ?? null;
+}
+
+export async function listPlaybookTemplates(): Promise<PlaybookTemplate[] | null> {
+  const data = await request<{ templates: PlaybookTemplate[] }>(`/v1/agents/playbook-templates?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.templates ?? null;
+}
+
+export async function usePlaybookTemplate(templateId: string): Promise<PlaybookSummary | null> {
+  const data = await request<{ playbook: PlaybookSummary }>(`/v1/agents/playbooks/from-template`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), templateId, activate: true }),
+  });
+  return data?.playbook ?? null;
+}
+
+export async function activatePlaybook(id: string): Promise<PlaybookSummary | null> {
+  const data = await request<{ playbook: PlaybookSummary }>(`/v1/agents/playbooks/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ workspaceId: ws(), active: true }),
+  });
+  return data?.playbook ?? null;
+}
+
+export async function getReconQueue(): Promise<ReconQueueInfo | null> {
+  const data = await request<{ queue: ReconQueueInfo }>(`/v1/recon/queue?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.queue ?? null;
 }

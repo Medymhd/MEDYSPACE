@@ -21,8 +21,9 @@ export const TTL = {
   wayback: 7 * DAY_MS,
   search: 14 * DAY_MS,
   iana: 30 * DAY_MS,
+  psi: 14 * DAY_MS,
 };
-export const SOURCE_CAPS = { siteFetch: 150, tavily: 40, wayback: 70, rdap: 40, domain: 40 };
+export const SOURCE_CAPS = { siteFetch: 900, tavily: 40, wayback: 70, rdap: 40, domain: 40, psi: 25 };
 
 export class ReconCache {
   constructor(root, { refresh = false } = {}) {
@@ -226,7 +227,7 @@ function addProfiles(target, urls, baseUrl, observedAt) {
  * contact/about page. Returns { site, homeHtml, discovered, ... } or
  * { site: null, quotaBlocked: true }.
  */
-export async function inspectWebsite(url, ctx, { maxPages = 2 } = {}) {
+export async function inspectWebsite(url, ctx, { maxPages = 5 } = {}) {
   let parsed;
   try {
     parsed = new URL(url);
@@ -273,41 +274,90 @@ export async function inspectWebsite(url, ctx, { maxPages = 2 } = {}) {
   }
 
   const analysis = analyzeHtml(page.html, page.finalUrl || url, page.headers);
+  const analyses = [analysis];
+  const pages = [page];
   const emails = [...analysis.emails];
   const phones = [...analysis.phones];
   const profiles = [];
   addProfiles(profiles, analysis.socialLinks, page.finalUrl || url, page.fetchedAt);
-  const pages = [page];
-
   let contactPage = null;
-  let contactAnalysis = null;
   let contactUrl = analysis.contactUrl;
-  if (maxPages > 1 && contactUrl && robots.crawlDelayMs <= 2000) {
+  const homeHostNorm = host.replace(/^www\./, "");
+  const sameHostUrl = (rawUrl) => {
     try {
-      const cu = new URL(contactUrl);
-      if (isPathAllowed(robots.policy, cu.pathname + cu.search) && cu.hostname.toLowerCase().replace(/^www\./, "") === host.replace(/^www\./, "")) {
+      const u = new URL(rawUrl);
+      if (u.hostname.toLowerCase().replace(/^www\./, "") !== homeHostNorm) return null;
+      u.hash = "";
+      return u.href;
+    } catch {
+      return null;
+    }
+  };
+  // Deep pass: up to maxPages-1 high-intent same-site pages (contact, book,
+  // about, services). Sequential and polite; skipped if Crawl-delay is huge.
+  if (maxPages > 1 && robots.crawlDelayMs <= 4000) {
+    const seen = new Set([sameHostUrl(page.finalUrl || url) || url, sameHostUrl(url) || url].filter(Boolean));
+    const queue = (analysis.internalLinks ?? []).slice(0, 12);
+    for (const candidate of queue) {
+      if (pages.length >= maxPages) break;
+      const href = sameHostUrl(candidate);
+      if (!href || seen.has(href)) continue;
+      seen.add(href);
+      try {
+        const cu = new URL(href);
+        if (!isPathAllowed(robots.policy, cu.pathname + cu.search)) continue;
         if (robots.crawlDelayMs > 0) await sleep(robots.crawlDelayMs);
-        const cp = await fetchPage(cu.href, ctx);
-        if (!cp.quotaBlocked) {
+        const cp = await fetchPage(href, ctx);
+        if (cp.quotaBlocked) break;
+        const isContact = Boolean(contactUrl && sameHostUrl(contactUrl) === href);
+        if (isContact) {
           contactPage = cp;
-          pages.push(cp);
-          contactUrl = cp.finalUrl || cu.href;
-          if (cp.ok && cp.isHtml && cp.html) {
-            contactAnalysis = analyzeHtml(cp.html, cp.finalUrl || cu.href, cp.headers);
-            for (const email of contactAnalysis.emails) if (!emails.includes(email)) emails.push(email);
-            for (const phone of contactAnalysis.phones) if (!phones.includes(phone)) phones.push(phone);
-            addProfiles(profiles, contactAnalysis.socialLinks, cp.finalUrl || cu.href, cp.fetchedAt);
-          }
+          contactUrl = cp.finalUrl || href;
         }
-      }
-    } catch {}
+        if (!cp.ok || !cp.isHtml || !cp.html) continue;
+        pages.push(cp);
+        const ca = analyzeHtml(cp.html, cp.finalUrl || href, cp.headers);
+        analyses.push(ca);
+        for (const email of ca.emails) if (!emails.includes(email)) emails.push(email);
+        for (const phone of ca.phones) if (!phones.includes(phone)) phones.push(phone);
+        addProfiles(profiles, ca.socialLinks, cp.finalUrl || href, cp.fetchedAt);
+        if (!contactUrl && ca.contactUrl) contactUrl = ca.contactUrl;
+      } catch {}
+    }
   }
 
+  const anyAnalysis = (fn) => analyses.some(fn);
+  const firstString = (fn) => {
+    for (const a of analyses) {
+      const v = fn(a);
+      if (typeof v === "string" && v) return v;
+    }
+    return null;
+  };
   const socialLinks = [];
   for (const profile of profiles) if (!socialLinks.includes(profile.url)) socialLinks.push(profile.url);
-  const booking = analysis.booking || Boolean(contactAnalysis?.booking);
-  const whatsapp = analysis.whatsapp || Boolean(contactAnalysis?.whatsapp);
-  const phoneLink = analysis.phoneLink || Boolean(contactAnalysis?.phoneLink);
+  const bookingForm = anyAnalysis((a) => a.bookingForm === true || (a.forms?.bookingForms ?? 0) > 0);
+  const contactForm = anyAnalysis((a) => a.contactForm === true || (a.forms?.contactForms ?? 0) > 0);
+  const contactFormValidated = anyAnalysis((a) => a.contactFormValidated === true);
+  const forms = {
+    pagesChecked: analyses.length,
+    contactForms: Math.max(0, ...analyses.map((a) => a.forms?.contactForms ?? 0)),
+    bookingForms: Math.max(0, ...analyses.map((a) => a.forms?.bookingForms ?? 0)),
+    newsletterForms: Math.max(0, ...analyses.map((a) => a.forms?.newsletterForms ?? 0)),
+    captcha: anyAnalysis((a) => a.forms?.captcha === true),
+    contactFormValidated,
+    contactFormRequiredCount: Math.max(0, ...analyses.map((a) => a.forms?.contactFormRequiredCount ?? 0)),
+  };
+  const structuredData = [...new Set(analyses.flatMap((a) => a.structuredData ?? []))].slice(0, 10);
+  const metaDescriptionPages = analyses.filter((a) => Boolean(a.metaDescription)).length;
+  const metaDescription = firstString((a) => a.metaDescription);
+  const booking = anyAnalysis((a) => a.booking) || bookingForm;
+  const whatsapp = anyAnalysis((a) => a.whatsapp);
+  const phoneLink = anyAnalysis((a) => a.phoneLink);
+  const mailtoLink = anyAnalysis((a) => a.mailtoLink);
+  const ctaText = anyAnalysis((a) => a.ctaText);
+  const imagesMissingAlt = analyses.reduce((total, a) => total + (Number(a.imagesMissingAlt) || 0), 0);
+  const hasClearNextStep = Boolean(booking || whatsapp || phoneLink || mailtoLink || contactForm || ctaText || emails.length > 0);
   const site = {
     ...base,
     finalUrl: page.finalUrl || url,
@@ -319,14 +369,27 @@ export async function inspectWebsite(url, ctx, { maxPages = 2 } = {}) {
     whatsapp,
     menu: analysis.menu,
     phoneLink,
+    mailtoLink,
+    ctaText,
     emailsFound: emails.length,
     socialLinks: socialLinks.slice(0, 20),
     technologies: analysis.technologies,
-    sitemap: Boolean(robots.sitemaps.length || analysis.htmlSitemap || contactAnalysis?.htmlSitemap),
+    sitemap: Boolean(robots.sitemaps.length || anyAnalysis((a) => a.htmlSitemap)),
     checkedAt: page.fetchedAt,
     contactUrl: contactPage ? (contactPage.finalUrl || contactPage.url) : (contactUrl || null),
     contactStatus: contactPage ? contactPage.status : null,
     pagesChecked: pages.length,
+    metaDescription,
+    metaDescriptionPages,
+    canonical: analysis.canonical || null,
+    lang: firstString((a) => a.lang),
+    structuredData,
+    imagesMissingAlt,
+    bookingForm,
+    contactForm,
+    contactFormValidated,
+    forms,
+    hasClearNextStep,
   };
   return {
     site,
@@ -550,6 +613,56 @@ export async function reconWayback(host, ctx) {
     cachePath = written.path;
   }
   return { ...data, cachePath, fromCache: false };
+}
+
+// ── PageSpeed Insights (optional, free; no key needed for low volume) ────────
+export async function fetchPageSpeed(url, ctx) {
+  if (ctx.args.psi === false) return { disabled: true };
+  const hit = await ctx.cache.read("psi", url, TTL.psi);
+  if (hit) return { ...hit.data, checkedAt: hit.fetchedAt, cachePath: hit.path, fromCache: true };
+  if (!ctx.quota.can("psi")) return { quotaBlocked: true, url };
+  const endpoint = new URL("https://www.googleapis.com/pagespeedonline/v5/runPagespeed");
+  endpoint.searchParams.set("url", url);
+  endpoint.searchParams.set("strategy", "mobile");
+  endpoint.searchParams.append("category", "performance");
+  if (process.env.PAGESPEED_API_KEY) endpoint.searchParams.set("key", process.env.PAGESPEED_API_KEY);
+  try {
+    const res = await fetch(endpoint, {
+      signal: AbortSignal.timeout(25000),
+      headers: { "user-agent": UA, accept: "application/json" },
+    });
+    await ctx.quota.record("psi");
+    if (!res.ok) {
+      const error = res.status === 429 ? "psi_quota_reached" : `psi_${res.status}`;
+      return { url, success: false, error, checkedAt: iso(), cachePath: null, fromCache: false };
+    }
+    const body = await res.json().catch(() => null);
+    const lhr = body?.lighthouseResult;
+    const scoreRaw = lhr?.categories?.performance?.score;
+    const metric = (id) => {
+      const value = lhr?.audits?.[id]?.numericValue;
+      return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : null;
+    };
+    const hasScore = typeof scoreRaw === "number" && Number.isFinite(scoreRaw);
+    const data = {
+      url,
+      success: hasScore,
+      score: hasScore ? Math.max(0, Math.min(100, Math.round(scoreRaw * 100))) : null,
+      lcpMs: metric("largest-contentful-paint"),
+      cls: (() => {
+        const value = lhr?.audits?.["cumulative-layout-shift"]?.numericValue;
+        return typeof value === "number" && Number.isFinite(value) ? Number(value.toFixed(3)) : null;
+      })(),
+      tbtMs: metric("total-blocking-time"),
+      checkedAt: iso(),
+      error: hasScore ? null : "psi_no_score",
+    };
+    const written = await ctx.cache.write("psi", url, data, data.checkedAt);
+    return { ...data, cachePath: written.path, fromCache: false };
+  } catch (e) {
+    await ctx.quota.record("psi");
+    return { url, success: false, error: errorText(e), checkedAt: iso(), cachePath: null, fromCache: false };
+  }
 }
 
 // ── Tavily search (keyless by default) ──────────────────────────────────────

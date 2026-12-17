@@ -31,7 +31,7 @@ Environment:
 function parseArgs(argv) {
   const args = {
     batch: null, api: process.env.MEDYSPACE_API_URL || "https://api.medyspace.co.ke",
-    workspace: process.env.INTAKE_WORKSPACE_ID || "", chunk: 25, limit: 0, dryRun: false, help: false,
+    workspace: process.env.INTAKE_WORKSPACE_ID || "", chunk: 25, limit: 0, dryRun: false, help: false, queueFile: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -47,6 +47,7 @@ function parseArgs(argv) {
     else if (token === "--workspace") args.workspace = next();
     else if (token === "--chunk") args.chunk = Math.max(1, Math.min(200, Number(next()) || 25));
     else if (token === "--limit") args.limit = Math.max(0, Number(next()) || 0);
+    else if (token === "--queue-file") args.queueFile = resolve(next());
     else if (token === "--dry-run") args.dryRun = true;
     else throw new Error(`unknown argument: ${token}`);
   }
@@ -133,6 +134,20 @@ async function main() {
     for (const err of body?.errors ?? []) console.error(`  card[${err.index}]: ${err.error}`);
   }
   console.log(`Done. Imported ${imported}/${cards.length}, skipped ${skipped}.`);
+  if (args.queueFile) {
+    try {
+      const queue = JSON.parse(await readFile(args.queueFile, "utf8"));
+      const qres = await fetch(`${args.api}/v1/recon/queue/report`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-cron-key": secret, accept: "application/json" },
+        body: JSON.stringify({ ...(args.workspace ? { workspaceId: args.workspace } : {}), ...queue }),
+      });
+      const qbody = await qres.json().catch(() => null);
+      console.log(qres.ok ? `Queue reported: ${qbody?.queue?.processed ?? "?"}/${qbody?.queue?.inventoryTotal ?? "?"} processed, ${qbody?.queue?.remaining ?? "?"} remaining.` : `Queue report failed: ${qbody?.error ?? qres.status}`);
+    } catch (e) {
+      console.error(`Queue report skipped: ${e?.message || e}`);
+    }
+  }
   if (skipped > 0 && imported === 0) process.exitCode = 1;
 }
 

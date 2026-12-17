@@ -7,6 +7,19 @@
  * for a human. Nothing in this file sends.
  */
 import type { PrismaClient } from "@prisma/client";
+import { loadProfile } from "./profile.js";
+
+export interface SenderIdentity {
+  companyName: string;
+  signature: string;
+  offers: string[];
+}
+
+function signOffLines(identity?: Partial<SenderIdentity>): string[] {
+  const signature = String(identity?.signature ?? "").trim();
+  if (signature) return signature.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 5);
+  return [identity?.companyName || "The team"];
+}
 
 export interface Qualification {
   need?: string;
@@ -89,21 +102,22 @@ export function qualificationDraft(input: {
   business: string;
   field: (typeof REQUIRED)[number];
   channel: string;
+  identity?: Partial<SenderIdentity>;
 }): { subject: string; body: string } {
   const name = input.business;
+  const companyName = String(input.identity?.companyName ?? "").trim();
+  const intro = companyName ? `I'm reaching out from ${companyName}.` : "I'm reaching out from our team.";
   if (input.field.key === "need") {
     return {
       subject: `A quick question about ${name}`,
       body: [
         `Hi ${name} team,`,
         "",
-        `I'm Medy from MEDYSPACE, a technology company in Nairobi. ${input.field.question}`,
+        `${intro} ${input.field.question}`,
         "",
         "A one-line answer is fine. I will reply with the sensible next step, and there is no obligation.",
         "",
-        "Medy",
-        "MEDYSPACE",
-        "medyspace.co.ke",
+        ...signOffLines(input.identity),
       ].join("\n"),
     };
   }
@@ -116,58 +130,50 @@ export function qualificationDraft(input: {
       "",
       "If this is not relevant, reply \"no\" and I will not follow up.",
       "",
-      "Medy",
-      "MEDYSPACE",
-      "medyspace.co.ke",
+      ...signOffLines(input.identity),
     ].join("\n"),
   };
 }
 
-const FOLLOWUPS: Array<{ day: number; subject: string; body: (business: string) => string }> = [
+const FOLLOWUPS: Array<{ day: number; subject: string; body: (business: string, identity?: Partial<SenderIdentity>) => string }> = [
   {
     day: 3,
     subject: "following up",
-    body: (b) =>
+    body: (b, identity) =>
       [
         `Hi ${b} team,`,
         "",
-        "Following up with one useful thing: we can put together a free homepage concept (desktop and phone) before any commitment, so you can judge the work first.",
+        "Following up with one useful thing: we can put together a small, no-obligation outline or example before any commitment, so you can judge the work first.",
         "",
         "Worth a look?",
         "",
-        "Medy",
-        "MEDYSPACE",
-        "medyspace.co.ke",
+        ...signOffLines(identity),
       ].join("\n"),
   },
   {
     day: 7,
     subject: "a different angle",
-    body: (b) =>
+    body: (b, identity) =>
       [
         `Hi ${b} team,`,
         "",
-        "A different angle: most businesses lose enquiries because the site does not make the next step obvious. We fix that first, then the design.",
+        "A different angle: the gap is rarely the product itself — it is how easy it is for a customer to see the value and take the next step. We start there.",
         "",
         "Want me to send a short example of what that looks like?",
         "",
-        "Medy",
-        "MEDYSPACE",
-        "medyspace.co.ke",
+        ...signOffLines(identity),
       ].join("\n"),
   },
   {
     day: 14,
     subject: "closing the loop",
-    body: (b) =>
+    body: (b, identity) =>
       [
         `Hi ${b} team,`,
         "",
-        "Closing the loop so I do not keep nudging: if a website, till or hosting is on your list this quarter, reply \"later\" and I will check back then. If not, no reply needed and I will leave it there.",
+        "Closing the loop so I do not keep nudging: if something like this is on your list this quarter, reply \"later\" and I will check back then. If not, no reply needed and I will leave it there.",
         "",
-        "Medy",
-        "MEDYSPACE",
-        "medyspace.co.ke",
+        ...signOffLines(identity),
       ].join("\n"),
   },
 ];
@@ -194,16 +200,18 @@ export function receptionReplyDraft(input: {
   business: string;
   subject: string;
   field: (typeof REQUIRED)[number] | null;
+  identity?: Partial<SenderIdentity>;
 }): { subject: string; body: string } {
   const base = input.subject.trim();
-  const subject = base ? (/^re:/i.test(base) ? base : `Re: ${base}`) : `${input.business} - hello from MEDYSPACE`;
+  const companyName = String(input.identity?.companyName ?? "").trim();
+  const subject = base ? (/^re:/i.test(base) ? base : `Re: ${base}`) : `${input.business} - hello${companyName ? ` from ${companyName}` : ""}`;
   const lines = [`Hi ${input.business} team,`, "", "Thanks for getting back to me."];
   if (input.field) {
     lines.push("", input.field.question);
   } else {
     lines.push("", "I have what I need to put together the sensible next step and will come back to you shortly.");
   }
-  lines.push("", "Medy", "MEDYSPACE", "medyspace.co.ke");
+  lines.push("", ...signOffLines(input.identity));
   return { subject, body: lines.join("\n") };
 }
 
@@ -222,6 +230,12 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     skippedNoEmailChannel: 0,
   };
 
+  const profile = await loadProfile(db, workspaceId);
+  const identity: SenderIdentity = {
+    companyName: profile.companyName,
+    signature: profile.signature,
+    offers: profile.offers,
+  };
   const leads = await db.deskLead.findMany({
     where: { workspaceId, stage: { notIn: ["Won", "Lost"] } },
     orderBy: { createdAt: "asc" },
@@ -277,7 +291,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
         Math.floor((now.getTime() - lead.createdAt.getTime()) / dayMs) < 1;
 
       if (field && (isNew || lead.stage === "Replied" || lead.stage === "Contacted")) {
-        const draft = qualificationDraft({ business: lead.business, field, channel });
+        const draft = qualificationDraft({ business: lead.business, field, channel, identity });
         await db.deskDraft.create({
           data: {
             workspaceId,
@@ -300,7 +314,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
               leadId: lead.id,
               channel,
               subject: due.subject,
-              body: due.body(lead.business),
+              body: due.body(lead.business, identity),
               agentId: "follow-up",
               status: "pending",
             },

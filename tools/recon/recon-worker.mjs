@@ -28,9 +28,9 @@ import {
   DAY_MS, OVERTURE_SOURCE_URL, FREE_EMAIL_DOMAINS, NON_OWNED_HOSTS, CATEGORY_FIT,
   iso, shortHash, hostOf, normalizeEmail, normalizePhone, nameTokens,
   socialPlatformForHost, socialProfileFromUrl, isDirectoryHost, decodeEntities,
-  computeScores, computeValue, computePriority, buildNarrative,
+  computeScores, computeValue, computePriority, computeWebsiteQuality, chooseOfferFromFindings, buildNarrative,
 } from "./recon-lib.mjs";
-import { ReconCache, Quota, inspectWebsite, reconDomain, reconWayback, tavilySearch } from "./recon-net.mjs";
+import { ReconCache, Quota, inspectWebsite, reconDomain, reconWayback, tavilySearch, fetchPageSpeed } from "./recon-net.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const SHARED_THRESHOLD = 3;
@@ -526,6 +526,13 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
     }
   }
 
+  // 5b) Optional mobile PageSpeed sensor for verified live sites.
+  let psi = null;
+  if (siteConfirmed && (site.finalUrl || site.url)) {
+    psi = await fetchPageSpeed(site.finalUrl || site.url, ctx);
+    if (psi && (psi.quotaBlocked || psi.disabled)) psi = null;
+  }
+
   // ── persist recon ─────────────────────────────────────────────────────────
   const recon = {
     domain: null,
@@ -548,6 +555,17 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
       pagesChecked: site.pagesChecked ?? 0, error: site.error ?? null,
       matchesBusiness: siteConfirmed,
       discoveredVia: siteFromCandidate ? "candidate_email_domain_or_search" : "overture_listing",
+      metaDescription: site.metaDescription ?? null,
+      canonical: site.canonical ?? null,
+      structuredData: site.structuredData ?? [],
+      imagesMissingAlt: site.imagesMissingAlt ?? 0,
+      bookingForm: Boolean(site.bookingForm),
+      contactForm: Boolean(site.contactForm),
+      contactFormValidated: Boolean(site.contactFormValidated),
+      forms: site.forms ?? null,
+      mailtoLink: Boolean(site.mailtoLink),
+      ctaText: Boolean(site.ctaText),
+      hasClearNextStep: site.hasClearNextStep ?? null,
     };
     if (siteFromCandidate && candidate) {
       recon.site.candidate = { host: candidate.host, url: candidate.url, from: candidate.from, matchedVia: candidate.matchedVia ?? [] };
@@ -581,6 +599,15 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
       }],
       resultUrls: searchResults.map((r) => r.url).filter((u) => /^https?:\/\//i.test(u)),
       directoryHits: directoryHits.map((r) => ({ site: hostOf(r.url), url: r.url, title: r.title || null })),
+    };
+  }
+  if (psi && psi.success) {
+    recon.performance = {
+      mobilePerformance: psi.score ?? null,
+      largestContentfulPaintMs: psi.lcpMs ?? null,
+      checkedAt: psi.checkedAt,
+      cls: psi.cls ?? null,
+      totalBlockingTimeMs: psi.tbtMs ?? null,
     };
   }
   card.recon = recon;
@@ -653,6 +680,183 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
   };
   const computed = computeScores(facts);
   const gapComponents = computed.gapComponents;
+
+  // ── findings: independent observations that can coexist ────────────────────
+  const findings = [];
+  const addFinding = (input) => {
+    const observedIso = iso(new Date(input.observedAt || now));
+    const expiresAt = input.ttlDays ? iso(new Date(Date.parse(observedIso) + input.ttlDays * DAY_MS)) : null;
+    findings.push({
+      id: "fd_" + shortHash(card.id, findings.length, input.code).slice(0, 10),
+      code: input.code,
+      category: input.category,
+      title: input.title,
+      severity: input.severity,
+      confidence: Math.max(0, Math.min(1, Number(input.confidence) || 0.7)),
+      claim: input.claim,
+      plainImpact: input.plainImpact,
+      impact: Math.max(0, Math.min(100, Math.round(Number(input.impact) || 0))),
+      method: input.method,
+      sourceUrl: input.sourceUrl || null,
+      observedAt: observedIso,
+      expiresAt,
+      ...(input.value !== undefined ? { value: input.value } : {}),
+    });
+  };
+  const liveSite = Boolean(siteConfirmed && site?.reachable && site?.matchesBusiness !== false);
+  const openSiteUrl = site ? (site.finalUrl || site.url) : (profile.emailDomains[0] ? `https://${profile.emailDomains[0]}` : OVERTURE_SOURCE_URL);
+  if (!profile.closed) {
+    if (!listedWebsite && !siteConfirmed) {
+      const checks = ["Overture records no website"];
+      if (candidateAttempted && !candidateBlockedRobots) checks.push("candidate did not confirm a live matching site");
+      if (searchChecked) checks.push("web search returned no matching official site");
+      addFinding({
+        code: "no_website", category: "conversion", title: "No website found yet", severity: "blocker", confidence: 0.85,
+        claim: `No live website was found for ${name}: ${checks.join("; ")}.`,
+        plainImpact: "Customers searching for the business cannot find a website that turns interest into enquiries or sales.",
+        impact: 50, method: "site_fetch", sourceUrl: openSiteUrl, observedAt: now, ttlDays: EVIDENCE_TTL_DAYS.site,
+        value: { checks, candidateBlockedRobots },
+      });
+    } else if (listedWebsite && !siteConfirmed && !computed.robotsDisallowed && site && !site.reachable && site.status != null && ![401, 403, 429, 451].includes(site.status)) {
+      addFinding({
+        code: "website_unreachable", category: "reachability", title: "Website did not load", severity: "blocker", confidence: 0.85,
+        claim: `The listed website ${site.url} returned HTTP ${site.status} during the check.`,
+        plainImpact: "Visitors looking for the business hit a dead end instead of seeing what it offers.",
+        impact: 45, method: "site_fetch", sourceUrl: site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        value: { status: site.status },
+      });
+    } else if (listedWebsite && site && site.reachable && site.matchesBusiness === false) {
+      addFinding({
+        code: "not_verified_business_site", category: "trust", title: "Listed website may not match the business", severity: "high", confidence: 0.7,
+        claim: `The website ${site.finalUrl || site.url} loads but does not mention the business name, phone or email.`,
+        plainImpact: "The website listed for the business may be sending customers somewhere unrelated.",
+        impact: 25, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+      });
+    }
+    if (liveSite) {
+      if (site.https === false) {
+        addFinding({
+          code: "site_not_secure", category: "trust", title: "Shows a “Not secure” warning", severity: "high", confidence: 0.95,
+          claim: `The website loads over plain HTTP without HTTPS at ${site.finalUrl || site.url}.`,
+          plainImpact: "Browsers warn visitors that the site is not secure, which can cost trust and enquiries.",
+          impact: 30, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      }
+      if (site.viewport === false) {
+        addFinding({
+          code: "not_mobile_friendly", category: "mobile", title: "Hard to use on a phone", severity: "high", confidence: 0.95,
+          claim: "The homepage has no mobile viewport meta tag.",
+          plainImpact: "The site is hard to read and use on phones, where most local customers browse.",
+          impact: 35, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      }
+      if (site.hasClearNextStep === false) {
+        addFinding({
+          code: "no_clear_next_step", category: "conversion", title: "No clear next step for visitors", severity: "high", confidence: 0.75,
+          claim: `No booking flow, contact form, phone/email link, WhatsApp link or clear call-to-action was detected across ${site.pagesChecked ?? 1} page(s).`,
+          plainImpact: "Visitors cannot see how to call, message, book or buy, so many leave without enquiring.",
+          impact: 35, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      }
+      if (!(site.booking || site.bookingForm || site.whatsapp) && ["salon", "dental", "restaurant"].includes(group)) {
+        addFinding({
+          code: "no_booking_path", category: "conversion", title: "No online booking path", severity: "medium", confidence: 0.7,
+          claim: "No booking platform link or booking form was detected on the checked pages.",
+          plainImpact: "Clients have to call or message instead of booking straight from the site.",
+          impact: 20, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      }
+      if (site.contactForm !== true) {
+        addFinding({
+          code: "no_contact_form", category: "conversion", title: "No enquiry form", severity: "medium", confidence: 0.65,
+          claim: `No contact or enquiry form was detected across ${site.pagesChecked ?? 1} page(s).`,
+          plainImpact: "Visitors who prefer not to call have no easy form to ask a question or request a quote.",
+          impact: 15, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      } else if (site.contactFormValidated !== true) {
+        addFinding({
+          code: "weak_form_validation", category: "conversion", title: "Enquiry form needs basic checks", severity: "medium", confidence: 0.6,
+          claim: "A contact form was detected, but required/validated fields (email or phone) were not found in the form markup.",
+          plainImpact: "Enquiries can arrive incomplete or fail to send because the form has no basic checks.",
+          impact: 15, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      }
+      if (!site.title) {
+        addFinding({
+          code: "missing_page_title", category: "discovery", title: "Homepage has no page title", severity: "medium", confidence: 0.9,
+          claim: "The homepage has no HTML title element.",
+          plainImpact: "Search results have nothing clear to show, so fewer people click through to the business.",
+          impact: 15, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      }
+      if (!site.metaDescription) {
+        addFinding({
+          code: "missing_seo_description", category: "discovery", title: "Search listing is likely thin", severity: "medium", confidence: 0.85,
+          claim: "The homepage has no meta description.",
+          plainImpact: "Google has to guess what the business offers under its name, which lowers clicks.",
+          impact: 12, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      }
+      if (site.h1 === 0) {
+        addFinding({
+          code: "missing_h1", category: "discovery", title: "No clear main heading", severity: "low", confidence: 0.8,
+          claim: "The homepage has no H1 heading.",
+          plainImpact: "Visitors and search engines get a weaker idea of what the business offers.",
+          impact: 5, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      }
+      if (!site.structuredData?.length) {
+        addFinding({
+          code: "no_structured_data", category: "discovery", title: "No rich business details for search", severity: "low", confidence: 0.8,
+          claim: "No JSON-LD structured data was detected on the homepage.",
+          plainImpact: "Search engines may not show rich details like location, hours or services.",
+          impact: 5, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
+        });
+      }
+      if (searchUsed && siteHost) {
+        const ownedInSearch = searchResults.some((r) => {
+          const h = hostOf(r.url);
+          return h === siteHost || h.endsWith("." + siteHost) || siteHost.endsWith("." + h);
+        });
+        if (!ownedInSearch) {
+          addFinding({
+            code: "search_visibility_weak", category: "discovery", title: "Own site missing from top search results", severity: "medium", confidence: 0.55,
+            claim: `In a top-5 web search for "${search.query}", the business's own site (${siteHost}) did not appear.`,
+            plainImpact: "People searching for the business may find directories or competitors before the official site.",
+            impact: 18, method: "tavily_search", sourceUrl: searchResults[0]?.url || "https://api.tavily.com/search", observedAt: search.retrievedAt, ttlDays: EVIDENCE_TTL_DAYS.search,
+            value: { query: search.query, resultUrls: searchResults.map((r) => r.url).slice(0, 5) },
+          });
+        }
+      }
+    }
+    if (psi && psi.success && typeof psi.score === "number" && psi.score < 70) {
+      const slow = psi.score < 50;
+      addFinding({
+        code: "slow_site", category: "performance", title: slow ? "Slow on mobile" : "Could be faster on mobile", severity: slow ? "high" : "medium", confidence: 0.8,
+        claim: `PageSpeed mobile performance score ${psi.score}/100${typeof psi.lcpMs === "number" ? `, largest content paint ${psi.lcpMs}ms` : ""}.`,
+        plainImpact: "The site is slow on mobile, and visitors often leave before it finishes loading.",
+        impact: slow ? 30 : 18, method: "pagespeed", sourceUrl: site?.finalUrl || site?.url || openSiteUrl, observedAt: psi.checkedAt, ttlDays: 14,
+        value: { score: psi.score, lcpMs: psi.lcpMs ?? null, cls: psi.cls ?? null, tbtMs: psi.tbtMs ?? null },
+      });
+    }
+    const rdapExpiry = primaryDomain?.rdap?.expiresAt;
+    if (rdapExpiry && Number.isFinite(Date.parse(rdapExpiry))) {
+      const daysLeft = Math.floor((Date.parse(rdapExpiry) - Date.now()) / DAY_MS);
+      if (daysLeft < 30) {
+        addFinding({
+          code: "domain_expiry_risk", category: "trust", title: "Website address may lapse", severity: "high", confidence: 0.95,
+          claim: daysLeft < 0 ? `RDAP shows the domain expired on ${rdapExpiry.slice(0, 10)}.` : `RDAP shows the domain expires on ${rdapExpiry.slice(0, 10)} (${daysLeft} day(s) away).`,
+          plainImpact: "If the domain lapses, the website and business email could go offline.",
+          impact: 30, method: "rdap", sourceUrl: primaryDomain.rdap.url, observedAt: primaryDomain.checkedAt, ttlDays: EVIDENCE_TTL_DAYS.rdap,
+          value: { expiresAt: rdapExpiry, daysLeft },
+        });
+      }
+    }
+  }
+  const severityRank = { blocker: 0, high: 1, medium: 2, low: 3 };
+  findings.sort((a, b) => (severityRank[a.severity] ?? 9) - (severityRank[b.severity] ?? 9) || b.impact - a.impact);
+  card.findings = findings;
+  const websiteQuality = liveSite ? computeWebsiteQuality(findings, { psi: psi && psi.success ? psi : null }) : null;
 
   const addEv = (kind, claim, value, method, sourceUrl, observedAt, ttlDays, weight = null) => {
     card.evidence.push(evidenceEntry(card, card.evidence.length, kind, claim, value, method, sourceUrl, observedAt, ttlDays, weight));
@@ -889,6 +1093,7 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
     archiveFirstSnapshotAt: archiveFirst,
   });
   computed.scores.value = valueBlock;
+  if (websiteQuality) computed.scores.website = websiteQuality;
   const priority = computePriority({
     valueScore: valueBlock.score,
     fitScore: computed.scores.fit.score,
@@ -897,10 +1102,25 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
     closed: profile.closed,
   });
 
+  let recommendation = narrative.recommendation;
+  if (findings.length) {
+    const plainTop = findings.slice(0, 3).map((f) => f.plainImpact).filter(Boolean).join(" ");
+    const findingsOffer = chooseOfferFromFindings(findings, {
+      hasSiteRecord: Boolean(listedWebsite || siteConfirmed),
+      liveWebsite: computed.liveWebsite,
+    });
+    const offer = findingsOffer && findingsOffer !== "other" ? findingsOffer : recommendation.offer;
+    recommendation = {
+      offer,
+      channel: recommendation.channel,
+      rationale: [plainTop, recommendation.rationale].filter(Boolean).join(" "),
+    };
+  }
+
   card.scores = computed.scores;
   card.priority = priority;
-  card.recommendation = narrative.recommendation;
-  card.summary = narrative.summary;
+  card.recommendation = recommendation;
+  card.summary = narrative.summary + (websiteQuality ? ` Website quality ${websiteQuality.score}/100.` : "");
   card.status = "screened";
   card.updatedAt = now;
   card.generatedAt = previous.generatedAt || now;
@@ -914,8 +1134,10 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
       scores: {
         presence: card.scores.presence.score, reach: card.scores.reach.score, gap: card.scores.gap.score,
         fit: card.scores.fit.score, value: card.scores.value.score, priority: card.priority.score,
+        website: websiteQuality?.score ?? null,
         confidence: card.scores.confidence,
       },
+      findings: findings.length,
       offer: card.recommendation?.offer ?? null, channel: card.recommendation?.channel ?? null,
       summary: card.summary,
     },
@@ -926,7 +1148,7 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
 export function parseArgs(argv) {
   const args = {
     outDir: join(HERE, "out"), input: null, only: [], categories: [], limit: 5, dailyCap: 30,
-    search: true, wayback: true, refresh: false, pauseMs: 400, help: false,
+    search: true, wayback: true, psi: true, refresh: false, pauseMs: 400, help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -945,6 +1167,7 @@ export function parseArgs(argv) {
     else if (token === "--daily-cap") args.dailyCap = Math.max(0, Number(next()) || 0);
     else if (token === "--no-search") args.search = false;
     else if (token === "--no-wayback") args.wayback = false;
+    else if (token === "--no-psi") args.psi = false;
     else if (token === "--refresh") args.refresh = true;
     else if (token === "--pause-ms") args.pauseMs = Math.max(0, Number(next()) || 0);
     else throw new Error(`unknown argument: ${token}`);
@@ -1030,6 +1253,7 @@ Options:
   --out-dir PATH     output directory (default tools/recon/out)
   --no-search        skip Tavily search this run
   --no-wayback       skip Wayback CDX this run
+  --no-psi           skip PageSpeed Insights this run
   --refresh          re-process cards already in recon-state.json
   --pause-ms N       delay between cards in ms (default 400)
   -h, --help         show this help
@@ -1121,6 +1345,19 @@ export async function runWorker(argv = process.argv.slice(2), { log = console.lo
   }
   const used = quota.data.cards;
   log(`Daily cards used: ${used}/${args.dailyCap}. Source counters: ${JSON.stringify(quota.data.bySource)}. Failures: ${failures}.`);
+  const processedTotal = Object.keys(state.cards ?? {}).length;
+  const queuePath = join(args.outDir, "recon-queue.json");
+  await writeJson(queuePath, {
+    inventoryTotal: cards.length,
+    processed: processedTotal,
+    remaining: Math.max(0, cards.length - processedTotal),
+    lastBatchSize: enriched.length,
+    lastRunAt: iso(),
+    dailyCap: args.dailyCap,
+    cardsToday: used,
+    eligibleRemaining: Math.max(0, candidates.length - plan.length),
+  });
+  log(`Queue: ${processedTotal}/${cards.length} cards processed, ${Math.max(0, cards.length - processedTotal)} remaining -> ${queuePath}`);
   return failures && !enriched.length ? 1 : 0;
 }
 
