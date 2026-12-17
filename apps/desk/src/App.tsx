@@ -142,7 +142,76 @@ function ScoreBar({ label, value, hint }: { label: string; value: number; hint?:
 
 function shortDate(value: unknown): string {
   if (typeof value !== "string" || !value) return "—";
-  return value.slice(0, 10);
+  const d = new Date(value);
+  if (!Number.isFinite(d.getTime())) return value.slice(0, 10);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function roleLabel(agentId?: string | null): string {
+  if (agentId === "reach") return "Outreach";
+  if (agentId === "reception") return "Reception";
+  if (agentId === "follow-up") return "Follow-up";
+  if (agentId === "supervisor") return "Supervisor";
+  return "Desk";
+}
+
+type Tone = "neutral" | "good" | "warn" | "info";
+
+function draftState(draft: Draft): { label: string; tone: Tone; detail: string } {
+  if (draft.status === "pending") {
+    return { label: "Needs approval", tone: "warn", detail: "Waiting for your approval. Nothing sends until you approve and press Send." };
+  }
+  if (draft.status === "approved") {
+    return { label: "Approved · not sent", tone: "info", detail: "Approved, but not sent yet. Press Send now to deliver it." };
+  }
+  if (draft.status === "sent") {
+    const delivery = String(draft.deliveryStatus ?? "sent").toLowerCase();
+    if (delivery === "delivered") return { label: "Delivered", tone: "good", detail: "Delivered to the recipient." };
+    if (["bounced", "complained", "failed", "suppressed"].includes(delivery)) {
+      return { label: `Email ${delivery}`, tone: "warn", detail: `The email provider reported: ${delivery}.` };
+    }
+    if (delivery === "delayed") return { label: "Sent · delayed", tone: "info", detail: "Sent, but delivery is delayed." };
+    return { label: "Sent", tone: "good", detail: "Sent to the recipient. Waiting for the delivery update." };
+  }
+  if (draft.status === "rejected") return { label: "Rejected", tone: "neutral", detail: "This draft was rejected." };
+  return { label: draft.status, tone: "neutral", detail: "" };
+}
+
+function scoreTone(score: number): Tone {
+  if (score >= 70) return "good";
+  if (score >= 40) return "info";
+  if (score > 0) return "warn";
+  return "neutral";
+}
+
+function leadPersona(lead: Lead): { type: string; label: string } {
+  const q = (lead.qualificationJson ?? {}) as Record<string, unknown>;
+  const persona = q.persona as Record<string, unknown> | undefined;
+  if (persona && typeof persona.type === "string") {
+    return {
+      type: persona.type,
+      label: typeof persona.label === "string" && persona.label
+        ? persona.label
+        : persona.type === "technical"
+          ? "Technical contact — specifics welcome"
+          : "Owner / operator — plain language",
+    };
+  }
+  return { type: "non_technical", label: "Owner / operator — plain language" };
+}
+
+function leadEmailState(lead: Lead, drafts: Draft[]): { label: string; tone: Tone } {
+  const list = drafts.filter((d) => d.leadId === lead.id);
+  if (list.length === 0) return { label: lead.email ? "Not emailed" : "No email", tone: "neutral" };
+  const sent = list.filter((d) => d.status === "sent");
+  if (sent.some((d) => d.deliveryStatus === "bounced" || d.deliveryStatus === "complained" || d.deliveryStatus === "failed")) {
+    return { label: "Email problem", tone: "warn" };
+  }
+  if (sent.some((d) => d.deliveryStatus === "delivered")) return { label: "Delivered", tone: "good" };
+  if (sent.length > 0) return { label: "Sent", tone: "good" };
+  if (list.some((d) => d.status === "approved")) return { label: "Approved · not sent", tone: "info" };
+  if (list.some((d) => d.status === "pending")) return { label: "Draft ready", tone: "warn" };
+  return { label: lead.email ? "Not emailed" : "No email", tone: "neutral" };
 }
 
 export default function App() {
@@ -157,6 +226,8 @@ export default function App() {
   const [editSubject, setEditSubject] = useState("");
   const [editBody, setEditBody] = useState("");
   const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
+  const [sendingDraftId, setSendingDraftId] = useState<string | null>(null);
+  const [draftFilter, setDraftFilter] = useState<"action" | "pending" | "approved" | "sent" | "all">("action");
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -259,6 +330,7 @@ export default function App() {
     }
     const how = result.provider === "template" ? "a grounded template" : `${result.provider} (${result.model})`;
     setNotice(`Custom email drafted for ${card.name} using ${how}. Review, edit, approve and send it in Approvals.`);
+    setDraftFilter("action");
     setScreen("approvals");
   }
 
@@ -283,6 +355,7 @@ export default function App() {
     }
     const how = result.provider === "template" ? "a grounded template" : `${result.provider} (${result.model})`;
     setNotice(`Custom draft ready for ${lead.business} using ${how}. Review, approve and send it in Approvals.`);
+    setDraftFilter("action");
     setScreen("approvals");
   }
 
@@ -371,7 +444,9 @@ export default function App() {
     const replied = leads.filter((l) => l.stage === "Replied" || l.stage === "Call booked" || l.stage === "Won").length;
     const meetings = leads.filter((l) => l.stage === "Call booked" || l.stage === "Won").length;
     const needsYou = drafts?.filter((d) => d.status === "pending").length ?? 0;
-    return { leads: leads.length, replied, meetings, needsYou };
+    const approvedNotSent = drafts?.filter((d) => d.status === "approved").length ?? 0;
+    const sentCount = drafts?.filter((d) => d.status === "sent").length ?? 0;
+    return { leads: leads.length, replied, meetings, needsYou, approvedNotSent, sentCount };
   }, [leads, drafts]);
 
   async function onSignIn(event: FormEvent) {
@@ -420,20 +495,29 @@ export default function App() {
       return;
     }
     setDrafts((rows) => rows?.map((d) => (d.id === draft.id ? updated : d)) ?? rows);
-    setNotice("Draft approved. Press Send to deliver it.");
+    setNotice("Approved — not sent yet. Press Send now in Approvals to deliver it.");
   }
 
   async function onSend(draft: Draft) {
+    setSendingDraftId(draft.id);
     const result = await sendDraft(draft.id);
+    const [freshDrafts, freshLeads] = await Promise.all([listDrafts(), listLeads()]);
+    setSendingDraftId(null);
+    if (freshDrafts) setDrafts(freshDrafts);
+    if (freshLeads) setLeads(freshLeads);
     if (result.ok) {
-      setDrafts((rows) => rows?.map((d) => (d.id === draft.id ? { ...d, status: "sent" } : d)) ?? rows);
-      setNotice("Sent.");
+      const lead = (leads ?? []).find((l) => l.id === draft.leadId);
+      setNotice(`Sent to ${lead?.email ?? "the recipient"}. Delivery updates will appear on the draft.`);
       return;
     }
     setNotice(
       result.error === "channel_not_connected"
         ? `Nothing sent: ${draft.channel} is not connected yet.`
-        : `Nothing sent (${result.error}). The draft is still here.`,
+        : result.error === "missing_recipient"
+          ? "Nothing sent: this lead has no email address."
+          : result.error === "not_approved"
+            ? "Nothing sent: approve the draft first."
+            : `Nothing sent (${result.error}). The draft is still here.`,
     );
   }
 
@@ -606,6 +690,19 @@ export default function App() {
   const shownLeads = leads ?? PREVIEW_LEADS;
   const shownThreads = threads ?? PREVIEW_THREADS;
   const shownDrafts = drafts ?? PREVIEW_DRAFTS;
+  const orderedLeads = [...shownLeads].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0));
+  const needsApprovalCount = shownDrafts.filter((d) => d.status === "pending").length;
+  const approvedNotSentCount = shownDrafts.filter((d) => d.status === "approved").length;
+  const sentCount = shownDrafts.filter((d) => d.status === "sent").length;
+  const filteredDrafts = shownDrafts
+    .filter((d) => {
+      if (draftFilter === "action") return d.status === "pending" || d.status === "approved";
+      if (draftFilter === "pending") return d.status === "pending";
+      if (draftFilter === "approved") return d.status === "approved";
+      if (draftFilter === "sent") return d.status === "sent";
+      return true;
+    })
+    .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
 
   return (
     <div className="shell">
@@ -665,49 +762,63 @@ export default function App() {
 
               <div className="fd-grid">
                 <div className="card stat"><span className="label">Leads</span><span className="value">{stats?.leads ?? shownLeads.length}</span></div>
-                <div className="card stat"><span className="label">Replies</span><span className="value">{stats?.replied ?? 12}</span></div>
-                <div className="card stat"><span className="label">Meetings</span><span className="value">{stats?.meetings ?? 3}</span></div>
-                <div className="card stat"><span className="label">Needs you</span><span className="value">{stats?.needsYou ?? 5}</span></div>
+                <div className="card stat"><span className="label">Replied</span><span className="value">{stats?.replied ?? 12}</span></div>
+                <div className="card stat"><span className="label">Emails sent</span><span className="value">{stats?.sentCount ?? sentCount}</span></div>
+                <div className="card stat"><span className="label">Approved · not sent</span><span className="value">{stats?.approvedNotSent ?? approvedNotSentCount}</span></div>
+                <div className="card stat"><span className="label">Needs approval</span><span className="value">{stats?.needsYou ?? needsApprovalCount}</span></div>
               </div>
 
               <div className="card col">
-                <div className="row" style={{ justifyContent: "space-between" }}>
-                  <span className="kicker">Priority leads</span>
-                  <span className="small muted">{live ? "Tap a lead to see contact routes and drafts" : "Preview sample · sign in for live clients"}</span>
+                <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                  <span className="kicker">Priority leads · scored</span>
+                  <span className="small muted">{live ? "Tap a lead to see contact routes, persona and email status" : "Preview sample · sign in for live clients"}</span>
                 </div>
                 <div className="fd-table-wrap">
                   <table className="fd-table">
                     <thead>
-                      <tr><th>Business</th><th>Category</th><th>Area</th><th>Source</th><th>Stage</th></tr>
+                      <tr><th>Business</th><th>Score</th><th>Category</th><th>Area</th><th>Email</th><th>Stage</th></tr>
                     </thead>
                     <tbody>
                       {leads && leads.length === 0 && (
                         <tr>
-                          <td colSpan={5}>
+                          <td colSpan={6}>
                             <div className="empty">
-                              No leads yet. Import a screened batch, or add one through the API.
+                              No leads yet. Screen candidates or add one through the API.
                             </div>
                           </td>
                         </tr>
                       )}
-                      {shownLeads.map((lead) => (
-                        <tr
-                          key={lead.id}
-                          onClick={() => setSelectedLeadId(lead.id)}
-                          style={{ cursor: "pointer", background: selectedLeadId === lead.id ? "rgba(127,127,127,0.10)" : undefined }}
-                        >
-                          <td><b>{lead.business}</b></td>
-                          <td className="muted">{lead.category ?? "—"}</td>
-                          <td className="muted">{lead.area ?? "—"}</td>
-                          <td className="muted">{lead.source ?? "—"}</td>
-                          <td>
-                            <span className="row" style={{ gap: 6 }}>
+                      {orderedLeads.map((lead) => {
+                        const score = Number(lead.score) || 0;
+                        const emailState = leadEmailState(lead, shownDrafts);
+                        return (
+                          <tr
+                            key={lead.id}
+                            onClick={() => setSelectedLeadId(lead.id)}
+                            className={selectedLeadId === lead.id ? "row-on" : undefined}
+                            style={{ cursor: "pointer" }}
+                          >
+                            <td>
+                              <b>{lead.business}</b>
+                              <div className="small muted">{lead.source ?? "—"}</div>
+                            </td>
+                            <td>
+                              <span className={`score-chip score-chip--${scoreTone(score)}`}>{score}</span>
+                            </td>
+                            <td className="muted">{lead.category ?? "—"}</td>
+                            <td className="muted">{lead.area ?? "—"}</td>
+                            <td>
+                              <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                                <Pill tone={emailState.tone}>{emailState.label}</Pill>
+                                {lead.emailStatus && <Pill tone="warn">{lead.emailStatus}</Pill>}
+                              </span>
+                            </td>
+                            <td>
                               <Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill>
-                              {lead.emailStatus && <Pill tone="warn">email {lead.emailStatus}</Pill>}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -720,18 +831,33 @@ export default function App() {
                 const claims = Array.isArray(recon?.evidenceClaims)
                   ? recon!.evidenceClaims.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
                   : [];
+                const persona = leadPersona(lead);
+                const score = Number(lead.score) || 0;
+                const emailState = leadEmailState(lead, shownDrafts);
                 const leadDrafts = shownDrafts
                   .filter((d) => d.leadId === lead.id)
                   .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
-                const pendingDraft = leadDrafts.find((d) => d.status === "pending");
+                const latestDraft = leadDrafts[0];
                 return (
                   <div className="card col" style={{ gap: 12 }}>
-                    <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
-                      <div className="col" style={{ gap: 4 }}>
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10 }}>
+                      <div className="col" style={{ gap: 5 }}>
                         <span className="kicker">Lead detail</span>
-                        <h3 style={{ margin: 0 }}>{lead.business}</h3>
+                        <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                          <h3 style={{ margin: 0 }}>{lead.business}</h3>
+                          <span className={`score-chip score-chip--${scoreTone(score)}`} title="Lead score (0–100): opportunity + readiness">
+                            Score {score}
+                          </span>
+                        </div>
                       </div>
-                      <Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill>
+                      <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill>
+                        <Pill tone={emailState.tone}>{emailState.label}</Pill>
+                      </div>
+                    </div>
+
+                    <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                      <span className="persona-badge">{persona.label}</span>
                     </div>
 
                     <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
@@ -743,7 +869,7 @@ export default function App() {
                     </div>
                     <span className="small muted">
                       {[lead.category, lead.area, lead.source].filter(Boolean).join(" · ") || "No category or area recorded"}
-                      {typeof lead.score === "number" ? ` · score ${lead.score}` : ""}
+                      {lead.lastContactAt ? ` · last contact ${shortDate(lead.lastContactAt)}` : ""}
                     </span>
 
                     {claims.length > 0 && (
@@ -762,15 +888,16 @@ export default function App() {
                       </details>
                     )}
 
-                    {pendingDraft && (
-                      <div className="col" style={{ gap: 4 }}>
-                        <span className="kicker">Pending custom draft</span>
-                        <b className="small">{pendingDraft.subject}</b>
-                        <span className="small" style={{ whiteSpace: "pre-wrap" }}>{pendingDraft.body}</span>
+                    {latestDraft && (
+                      <div className="draft-preview">
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                          <span className="kicker">Latest email draft</span>
+                          <Pill tone={draftState(latestDraft).tone}>{draftState(latestDraft).label}</Pill>
+                        </div>
+                        <b className="small">{latestDraft.subject ?? "(no subject)"}</b>
+                        <p className="small" style={{ whiteSpace: "pre-wrap", margin: 0 }}>{latestDraft.body}</p>
+                        <span className="small muted">{draftState(latestDraft).detail}</span>
                       </div>
-                    )}
-                    {!pendingDraft && leadDrafts.length > 0 && (
-                      <span className="small muted">Latest draft status: {leadDrafts[0]?.status}{leadDrafts[0]?.deliveryStatus ? ` · ${leadDrafts[0].deliveryStatus}` : ""}</span>
                     )}
 
                     <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -780,12 +907,22 @@ export default function App() {
                         disabled={!live || draftingLeadId === lead.id || !lead.email}
                         onClick={() => void onDraftLead(lead)}
                       >
-                        {draftingLeadId === lead.id ? "Drafting…" : pendingDraft ? "Regenerate custom email" : "Draft custom email"}
+                        {draftingLeadId === lead.id ? "Drafting…" : latestDraft && ["pending", "approved"].includes(latestDraft.status) ? "Regenerate custom email" : "Draft custom email"}
                       </button>
-                      <button className="ghost" type="button" onClick={() => setScreen("approvals")}>
-                        Open Approvals{drafts ? ` (${drafts.filter((d) => d.status === "pending").length})` : ""}
+                      <button
+                        className="ghost"
+                        type="button"
+                        onClick={() => {
+                          setDraftFilter("action");
+                          setScreen("approvals");
+                        }}
+                      >
+                        Open Approvals{needsApprovalCount + approvedNotSentCount > 0 ? ` (${needsApprovalCount + approvedNotSentCount})` : ""}
                       </button>
                     </div>
+                    {latestDraft && latestDraft.status === "approved" && (
+                      <span className="small muted">This draft is approved but not sent yet. Open Approvals and press Send now.</span>
+                    )}
                     {!lead.email && (
                       <span className="small muted">No email address is on file for this lead yet, so an email draft cannot be sent.</span>
                     )}
@@ -1425,82 +1562,160 @@ export default function App() {
               <div className="page-header">
                 <div className="titles">
                   <span className="kicker">Approvals</span>
-                  <h2>Nothing sends without a person.</h2>
+                  <h2>Every message, one clear step at a time.</h2>
                 </div>
               </div>
 
-              <div className="fd-grid fd-grid--2">
-                {drafts && drafts.length === 0 && (
-                  <div className="empty">
-                    Nothing waiting. New drafts land here before anything can send.
-                  </div>
-                )}
-                {shownDrafts.map((draft) => (
-                  <div className="card col" key={draft.id}>
-                    <div className="row" style={{ justifyContent: "space-between" }}>
-                      <b>{draft.agentId ?? "Desk"}</b>
-                      <Pill tone={draft.deliveryStatus ? toneForDelivery(draft.deliveryStatus) : toneForStatus(draft.status)}>
-                        {draft.deliveryStatus ?? draft.status}
-                      </Pill>
-                    </div>
-                    {editingDraftId === draft.id ? (
-                      <div className="col" style={{ gap: 8 }}>
-                        <input
-                          value={editSubject}
-                          onChange={(e) => setEditSubject(e.target.value)}
-                          placeholder="Subject"
-                          style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(127,127,127,0.3)", font: "inherit" }}
-                        />
-                        <textarea
-                          value={editBody}
-                          onChange={(e) => setEditBody(e.target.value)}
-                          rows={8}
-                          style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(127,127,127,0.3)", font: "inherit", resize: "vertical" }}
-                        />
-                        <div className="row" style={{ gap: 8 }}>
-                          <button className="primary" type="button" disabled={savingDraftId === draft.id} onClick={() => void onSaveDraft(draft)}>
-                            {savingDraftId === draft.id ? "Saving…" : "Save changes"}
-                          </button>
-                          <button className="ghost" type="button" onClick={() => setEditingDraftId(null)}>Cancel</button>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <span className="small muted">Subject: {draft.subject ?? "—"} · {draft.channel}</span>
-                        <p className="small" style={{ whiteSpace: "pre-wrap" }}>{draft.body}</p>
-                      </>
-                    )}
-                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                      <button
-                        className="primary"
-                        type="button"
-                        disabled={!live || draft.status !== "pending" || editingDraftId === draft.id}
-                        onClick={() => void onApprove(draft)}
-                      >
-                        Approve
-                      </button>
-                      <button
-                        className="ghost"
-                        type="button"
-                        disabled={!live || draft.status !== "approved" || editingDraftId === draft.id}
-                        onClick={() => void onSend(draft)}
-                      >
-                        Send
-                      </button>
-                      <button
-                        className="ghost"
-                        type="button"
-                        disabled={!live || draft.status === "sent" || editingDraftId === draft.id}
-                        onClick={() => void onStartEditDraft(draft)}
-                      >
-                        Edit
-                      </button>
-                    </div>
-                  </div>
+              <div className="approval-summary">
+                <button type="button" className={`summary-tile${draftFilter === "pending" ? " on" : ""}`} onClick={() => setDraftFilter("pending")}>
+                  <span className="summary-label">Needs approval</span>
+                  <span className="summary-value">{needsApprovalCount}</span>
+                  <span className="summary-hint">Not sent yet</span>
+                </button>
+                <button type="button" className={`summary-tile${draftFilter === "approved" ? " on" : ""}`} onClick={() => setDraftFilter("approved")}>
+                  <span className="summary-label">Approved · not sent</span>
+                  <span className="summary-value">{approvedNotSentCount}</span>
+                  <span className="summary-hint">Press Send now</span>
+                </button>
+                <button type="button" className={`summary-tile${draftFilter === "sent" ? " on" : ""}`} onClick={() => setDraftFilter("sent")}>
+                  <span className="summary-label">Sent</span>
+                  <span className="summary-value">{sentCount}</span>
+                  <span className="summary-hint">Delivered updates below</span>
+                </button>
+              </div>
+
+              {live && approvedNotSentCount > 0 && (
+                <div className="notice notice--warn">
+                  <span>{approvedNotSentCount} approved draft{approvedNotSentCount === 1 ? "" : "s"} {approvedNotSentCount === 1 ? "has" : "have"} NOT been sent yet. Open {approvedNotSentCount === 1 ? "it" : "them"} and press Send now.</span>
+                </div>
+              )}
+
+              <div className="filter-tabs" role="tablist" aria-label="Draft filters">
+                {([
+                  ["action", "Needs action", needsApprovalCount + approvedNotSentCount],
+                  ["pending", "Pending", needsApprovalCount],
+                  ["approved", "Approved", approvedNotSentCount],
+                  ["sent", "Sent", sentCount],
+                  ["all", "All", shownDrafts.length],
+                ] as Array<[typeof draftFilter, string, number]>).map(([value, label, count]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={draftFilter === value ? "filter-tab on" : "filter-tab"}
+                    onClick={() => setDraftFilter(value)}
+                  >
+                    {label} <span className="filter-count">{count}</span>
+                  </button>
                 ))}
               </div>
+
+              <div className="fd-grid fd-grid--2">
+                {filteredDrafts.length === 0 && (
+                  <div className="empty">
+                    {draftFilter === "sent"
+                      ? "Nothing has been sent yet."
+                      : draftFilter === "approved"
+                        ? "No drafts are waiting to send."
+                        : "Nothing waiting. New drafts land here before anything can send."}
+                  </div>
+                )}
+                {filteredDrafts.map((draft) => {
+                  const lead = shownLeads.find((l) => l.id === draft.leadId);
+                  const state = draftState(draft);
+                  const editing = editingDraftId === draft.id;
+                  return (
+                    <article className={`card col draft-card draft-card--${state.tone}`} key={draft.id}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                        <div className="col" style={{ gap: 2, minWidth: 0 }}>
+                          <span className="kicker">{roleLabel(draft.agentId)} · {draft.channel}</span>
+                          <b>{lead?.business ?? "Draft message"}</b>
+                          {lead?.email ? (
+                            <span className="small muted">To {lead.email}</span>
+                          ) : (
+                            <span className="small" style={{ color: "#ffb340" }}>No recipient email on file</span>
+                          )}
+                        </div>
+                        <Pill tone={state.tone}>{state.label}</Pill>
+                      </div>
+
+                      {editing ? (
+                        <div className="col" style={{ gap: 8 }}>
+                          <input
+                            value={editSubject}
+                            onChange={(e) => setEditSubject(e.target.value)}
+                            placeholder="Subject"
+                          />
+                          <textarea
+                            value={editBody}
+                            onChange={(e) => setEditBody(e.target.value)}
+                            rows={8}
+                            style={{ resize: "vertical" }}
+                          />
+                          <div className="row" style={{ gap: 8 }}>
+                            <button className="primary" type="button" disabled={savingDraftId === draft.id} onClick={() => void onSaveDraft(draft)}>
+                              {savingDraftId === draft.id ? "Saving…" : "Save changes"}
+                            </button>
+                            <button className="ghost" type="button" onClick={() => setEditingDraftId(null)}>Cancel</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <span className="draft-subject">{draft.subject ?? "(no subject)"}</span>
+                          <p className="draft-body">{draft.body}</p>
+                        </>
+                      )}
+
+                      {!editing && draft.status === "pending" && (
+                        <div className="draft-state draft-state--warn">Waiting for your approval. Nothing sends until you approve and press Send now.</div>
+                      )}
+                      {!editing && draft.status === "approved" && (
+                        <div className="draft-state draft-state--info">Approved — <b>not sent yet</b>. Press Send now to deliver it.</div>
+                      )}
+                      {!editing && draft.status === "sent" && (
+                        <div className="draft-state draft-state--good">
+                          {state.detail} {draft.reviewedAt ? `· ${shortDate(draft.reviewedAt)}` : ""}
+                        </div>
+                      )}
+
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                        {draft.status === "pending" && (
+                          <button
+                            className="primary"
+                            type="button"
+                            disabled={!live || editing || sendingDraftId === draft.id}
+                            onClick={() => void onApprove(draft)}
+                          >
+                            Approve
+                          </button>
+                        )}
+                        {draft.status === "approved" && (
+                          <button
+                            className="primary send-now"
+                            type="button"
+                            disabled={!live || editing || sendingDraftId === draft.id}
+                            onClick={() => void onSend(draft)}
+                          >
+                            {sendingDraftId === draft.id ? "Sending…" : "Send now"}
+                          </button>
+                        )}
+                        {draft.status !== "sent" && !editing && (
+                          <button
+                            className="ghost"
+                            type="button"
+                            disabled={!live || sendingDraftId === draft.id}
+                            onClick={() => void onStartEditDraft(draft)}
+                          >
+                            Edit message
+                          </button>
+                        )}
+                        {draft.status === "sent" && <span className="small muted">No further action needed.</span>}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
               <span className="fd-note">
-                {live ? "Approved drafts send only through a connected channel." : "Preview only — sign in to use the approval queue."}
+                {live ? "Emails send from hello@medyspace.co.ke via Resend only after you press Send now." : "Preview only — sign in to use the approval queue."}
               </span>
             </section>
           )}

@@ -32,7 +32,7 @@ interface DeskDb {
   deskThread: {
     create(args: { data: Json }): Promise<DbRow>;
     findMany(args?: { where?: Json; orderBy?: Json; take?: number; include?: Json }): Promise<DbRow[]>;
-    findFirst(args: { where: Json }): Promise<DbRow | null>;
+    findFirst(args: { where: Json; orderBy?: Json; select?: Json }): Promise<DbRow | null>;
     update(args: { where: { id: string }; data: Json }): Promise<DbRow>;
     delete(args: { where: { id: string } }): Promise<DbRow>;
     deleteMany(args: { where: Json }): Promise<{ count: number }>;
@@ -434,30 +434,69 @@ export const vertical: VerticalRegistration = {
             subject: typeof draft.subject === "string" ? draft.subject : "",
             text: String(draft.body ?? ""),
           });
-          const updated = await db.deskDraft.update({
-            where: { id: draft.id },
-            data: { status: "sent", reviewedAt: new Date(), providerMessageId: sent.id, deliveryStatus: "sent" },
-          });
-          // Keep the conversation whole: record the sent reply in its thread.
-          if (draft.threadId) {
-            const thread = await db.deskThread.findFirst({
-              where: { id: draft.threadId, workspaceId },
+          const now = new Date();
+          // Keep the conversation whole: reuse the thread, or create one for a
+          // first-touch email so the sent message is visible in the Inbox.
+          let thread = draft.threadId
+            ? await db.deskThread.findFirst({ where: { id: draft.threadId, workspaceId } })
+            : null;
+          let createdNewThread = false;
+          if (!thread && lead) {
+            const existingThread = await db.deskThread.findFirst({
+              where: { workspaceId, leadId: lead.id, channel: "email" },
+              orderBy: { lastActivityAt: "desc" },
             });
-            if (thread) {
-              await db.deskMessage.create({
+            if (existingThread) {
+              thread = existingThread;
+            } else {
+              thread = await db.deskThread.create({
                 data: {
-                  threadId: thread.id,
-                  direction: "outbound",
-                  channel,
-                  body: String(draft.body ?? ""),
-                  agentId: draft.agentId ?? "desk",
+                  workspaceId,
+                  leadId: lead.id,
+                  channel: "email",
+                  subject: typeof draft.subject === "string" ? draft.subject : null,
+                  status: "open",
                 },
               });
-              await db.deskThread.update({
-                where: { id: thread.id },
-                data: { lastActivityAt: new Date(), status: "replied" },
-              });
+              createdNewThread = true;
             }
+          }
+          const updated = await db.deskDraft.update({
+            where: { id: draft.id },
+            data: {
+              status: "sent",
+              reviewedAt: now,
+              providerMessageId: sent.id,
+              deliveryStatus: "sent",
+              ...(thread ? { threadId: thread.id } : {}),
+            },
+          });
+          if (thread) {
+            await db.deskMessage.create({
+              data: {
+                threadId: thread.id,
+                direction: "outbound",
+                channel,
+                body: String(draft.body ?? ""),
+                agentId: draft.agentId ?? "desk",
+                sentAt: now,
+              },
+            });
+            await db.deskThread.update({
+              where: { id: thread.id },
+              data: {
+                lastActivityAt: now,
+                status: createdNewThread ? "open" : "replied",
+                ...(thread.subject ? {} : { subject: typeof draft.subject === "string" ? draft.subject : null }),
+              },
+            });
+          }
+          if (lead) {
+            const stage = ["New", ""].includes(String(lead.stage ?? "")) ? "Contacted" : lead.stage;
+            await db.deskLead.update({
+              where: { id: lead.id },
+              data: { stage, lastContactAt: now },
+            });
           }
           reply.send({ ok: true, channel, providerId: sent.id, draft: serialize(updated) });
           return;

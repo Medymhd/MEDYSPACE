@@ -53,7 +53,9 @@ export interface Draft {
   status: string;
   deliveryStatus?: string | null;
   providerMessageId?: string | null;
+  reviewedAt?: string | null;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Campaign {

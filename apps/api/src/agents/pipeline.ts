@@ -43,6 +43,30 @@ export function scoreLead(lead: {
   stage?: string;
 }): number {
   const q = (lead.qualificationJson ?? {}) as Qualification;
+  const recon = (q.recon ?? {}) as Record<string, unknown>;
+  const reconPriority = Number(recon.priority);
+  const reconFit = Number(recon.fit);
+  const hasRecon =
+    (Number.isFinite(reconPriority) && reconPriority > 0) || (Number.isFinite(reconFit) && reconFit > 0);
+  if (hasRecon) {
+    // Promoted Recon leads keep their opportunity score and gain credit for
+    // qualification progress, contact routes and engagement.
+    const base = Math.round(0.65 * (reconPriority > 0 ? reconPriority : reconFit));
+    let bonus = 0;
+    if (String(q.need ?? "").trim()) bonus += 8;
+    if (String(q.timeline ?? "").trim()) bonus += 4;
+    if (String(q.budgetBand ?? "").trim()) bonus += 4;
+    if (String(q.decisionMaker ?? "").trim()) bonus += 3;
+    if (String(q.location ?? "").trim()) bonus += 2;
+    if (lead.email) bonus += 5;
+    if (lead.phone) bonus += 5;
+    if (lead.website) bonus += 4;
+    if (lead.stage === "Contacted") bonus += 4;
+    if (lead.stage === "Replied") bonus += 10;
+    if (lead.stage === "Call booked") bonus += 18;
+    if (lead.stage === "Won") bonus += 25;
+    return Math.min(100, base + Math.min(32, bonus));
+  }
   let score = 0;
   if (String(q.need ?? "").trim()) score += 30;
   if (String(q.timeline ?? "").trim()) score += 20;
@@ -69,15 +93,16 @@ export function qualificationDraft(input: {
   const name = input.business;
   if (input.field.key === "need") {
     return {
-      subject: `${name} - a quick question`,
+      subject: `A quick question about ${name}`,
       body: [
         `Hi ${name} team,`,
         "",
-        `I'm Medy from MEDYSPACE. ${input.field.question}`,
+        `I'm Medy from MEDYSPACE, a technology company in Nairobi. ${input.field.question}`,
         "",
         "A one-line answer is fine. I will reply with the sensible next step, and there is no obligation.",
         "",
         "Medy",
+        "MEDYSPACE",
         "medyspace.co.ke",
       ].join("\n"),
     };
@@ -92,6 +117,7 @@ export function qualificationDraft(input: {
       "If this is not relevant, reply \"no\" and I will not follow up.",
       "",
       "Medy",
+      "MEDYSPACE",
       "medyspace.co.ke",
     ].join("\n"),
   };
@@ -110,6 +136,7 @@ const FOLLOWUPS: Array<{ day: number; subject: string; body: (business: string) 
         "Worth a look?",
         "",
         "Medy",
+        "MEDYSPACE",
         "medyspace.co.ke",
       ].join("\n"),
   },
@@ -125,6 +152,7 @@ const FOLLOWUPS: Array<{ day: number; subject: string; body: (business: string) 
         "Want me to send a short example of what that looks like?",
         "",
         "Medy",
+        "MEDYSPACE",
         "medyspace.co.ke",
       ].join("\n"),
   },
@@ -138,6 +166,7 @@ const FOLLOWUPS: Array<{ day: number; subject: string; body: (business: string) 
         "Closing the loop so I do not keep nudging: if a website, till or hosting is on your list this quarter, reply \"later\" and I will check back then. If not, no reply needed and I will leave it there.",
         "",
         "Medy",
+        "MEDYSPACE",
         "medyspace.co.ke",
       ].join("\n"),
   },
@@ -168,13 +197,13 @@ export function receptionReplyDraft(input: {
 }): { subject: string; body: string } {
   const base = input.subject.trim();
   const subject = base ? (/^re:/i.test(base) ? base : `Re: ${base}`) : `${input.business} - hello from MEDYSPACE`;
-  const lines = [`Hi ${input.business} team,`, "", "Thanks for your message."];
+  const lines = [`Hi ${input.business} team,`, "", "Thanks for getting back to me."];
   if (input.field) {
     lines.push("", input.field.question);
   } else {
     lines.push("", "I have what I need to put together the sensible next step and will come back to you shortly.");
   }
-  lines.push("", "Medy", "medyspace.co.ke");
+  lines.push("", "Medy", "MEDYSPACE", "medyspace.co.ke");
   return { subject, body: lines.join("\n") };
 }
 
@@ -225,7 +254,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     }
 
     const openDraft = await db.deskDraft.findFirst({
-      where: { workspaceId, leadId: lead.id, status: "pending" },
+      where: { workspaceId, leadId: lead.id, status: { in: ["pending", "approved"] } },
       select: { id: true },
     });
 

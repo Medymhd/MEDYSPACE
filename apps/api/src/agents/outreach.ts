@@ -2,12 +2,14 @@
  * Grounded outreach drafting.
  *
  * Composes a first-touch email for a Desk lead using only (a) workspace memory
- * facts and (b) verified Recon Card evidence claims. The model output is
- * parsed and checked by a small claim validator; if no model is configured,
- * fails, or invents risky claims, a deterministic evidence-grounded template
- * is returned instead. Nothing here sends; drafts always wait for approval.
+ * facts and (b) verified Recon Card evidence claims. The message adapts to the
+ * reader: owners get plain-language consequences, technical contacts can get
+ * specifics. A small validator rejects invented/risky claims and jargon sent to
+ * non-technical readers; when the model fails we fall back to a deterministic
+ * grounded template. Nothing here sends; drafts always wait for approval.
  */
 import { completeWithChain } from "./composer.js";
+import type { Persona, PersonaType } from "./persona.js";
 
 export interface OutreachFact {
   kind: string;
@@ -17,6 +19,7 @@ export interface OutreachFact {
 
 export interface OutreachInput {
   business: string;
+  contactName?: string | null;
   category?: string | null;
   area?: string | null;
   website?: string | null;
@@ -25,6 +28,7 @@ export interface OutreachInput {
   channel?: string | null;
   rationale?: string | null;
   summary?: string | null;
+  persona?: Persona | null;
   facts: OutreachFact[];
 }
 
@@ -45,6 +49,7 @@ const RISKY_CLAIM_PATTERNS: RegExp[] = [
   /\b(thousands|hundreds) of (clients|customers|businesses)\b/i,
   /\b\d+(\.\d+)?\s?%/,
   /\b(ksh|kes|usd|\$)\s?\d/i,
+  /\b(revolutionary|game[- ]changing|unlock|supercharge|elevate your|10x)\b/i,
 ];
 
 const BANNED_PHRASES: RegExp[] = [
@@ -52,24 +57,106 @@ const BANNED_PHRASES: RegExp[] = [
   /\bas an ai\b/i,
   /\[[^\]]+\]/,
   /as a digital clone/i,
+  /\bdigital clone\b/i,
+  /\bMEDYSPACE,? a studio\b/i,
+  /\bfrom (the )?(medyspace )?studio\b/i,
 ];
 
-function pickServiceLine(input: OutreachInput): string {
-  const offer = String(input.offer ?? "").toLowerCase();
+const PLAIN_JARGON = /\b(http|https|ssl|tls|h1|html|css|viewport|meta tag|robots\.txt|rdap|dns|spf|dmarc|dkim|status code|redirect)\b/i;
+
+function greetingName(input: OutreachInput): string {
+  const contact = String(input.contactName ?? "").trim();
+  if (contact) {
+    const first = contact.split(/\s+/)[0] ?? "";
+    if (first.length >= 2) return first;
+  }
+  return `${input.business.trim() || "there"} team`;
+}
+
+function offerWord(offer: string | null | undefined): string {
+  return String(offer ?? "").toLowerCase();
+}
+
+function pickServiceLine(input: OutreachInput, technical: boolean): string {
+  const offer = offerWord(input.offer);
   const hay = `${input.facts.map((f) => `${f.title} ${f.body}`).join(" ")} ${input.summary ?? ""}`.toLowerCase();
-  if (offer === "website" && /free homepage concept/.test(hay)) {
-    return "MEDYSPACE is a technology company in Nairobi, and we offer a free homepage concept (desktop and phone) before any commitment so you can judge the work first.";
+  const hasFreeConcept = /free homepage concept/.test(hay);
+  if (technical) {
+    if (offer === "website" && hasFreeConcept) {
+      return "MEDYSPACE is a technology company in Nairobi. We can put together a free homepage concept (desktop and phone) before any commitment so you can judge the work first.";
+    }
+    if (offer === "booking") return "At MEDYSPACE we build websites and booking flows for Nairobi businesses.";
+    if (offer === "care") return "At MEDYSPACE we handle websites, hosting and ongoing care for Nairobi businesses.";
+    if (offer === "seo") return "At MEDYSPACE we help Nairobi businesses with websites and search visibility.";
+    return "MEDYSPACE is a technology company in Nairobi; we build websites, business systems and online presence for Kenyan businesses.";
+  }
+  if (offer === "website" && hasFreeConcept) {
+    return "I'm Medy from MEDYSPACE, a technology company in Nairobi. We can put together a free homepage idea (desktop and phone) before any commitment, so you can see it first and decide.";
   }
   if (offer === "booking") {
-    return "At MEDYSPACE we build websites and booking flows for businesses in Nairobi.";
+    return "I'm Medy from MEDYSPACE, a technology company in Nairobi. We help businesses make it easy for customers to book or message them online.";
   }
   if (offer === "care") {
-    return "At MEDYSPACE we look after websites, hosting and ongoing care for businesses in Nairobi.";
+    return "I'm Medy from MEDYSPACE, a technology company in Nairobi. We look after websites and hosting so businesses stay online and stress-free.";
   }
   if (offer === "seo") {
-    return "At MEDYSPACE we help Nairobi businesses with websites and being easier to find in search.";
+    return "I'm Medy from MEDYSPACE, a technology company in Nairobi. We help businesses show up more clearly when customers search for them.";
   }
-  return "MEDYSPACE is a technology company in Nairobi; we build websites, business systems and online presence for Kenyan businesses.";
+  return "I'm Medy from MEDYSPACE, a technology company in Nairobi. We help businesses with websites, booking and their online presence.";
+}
+
+/** Translate technical evidence into a plain-language observation about the business. */
+export function plainObservation(claim: string, business: string): string {
+  const c = String(claim ?? "").toLowerCase();
+  const name = business.trim() || "the business";
+  if (/no live website found|no website found|no website/.test(c)) {
+    return `When I looked for ${name} online, I couldn't find a website that belongs to the business. Customers searching for you may land on directories or competitors instead.`;
+  }
+  if (/plain http|no https|not secure/.test(c)) {
+    return `Your website currently shows as "Not secure" in many browsers. That warning can make people hesitate right when they are about to get in touch.`;
+  }
+  if (/no mobile viewport|viewport meta tag|not mobile/.test(c)) {
+    return `Your website is harder to read and use on a phone, where most of your customers are probably browsing. A few small layout fixes can make a big difference.`;
+  }
+  if (/no booking or whatsapp|booking or whatsapp action|no detected booking/.test(c)) {
+    return `There's no easy way for a customer to book or message you straight from your website, so interested visitors may leave without reaching you.`;
+  }
+  if (/did not verify|no response|unreachable|http 404|http 410|non-html|\berror\b.*site|did not load/.test(c)) {
+    return `I checked your website and it didn't load properly for visitors. If someone searches for you today, they may hit a dead end.`;
+  }
+  if (/expired on|expires on|registration.*expired|expired/.test(c)) {
+    return `Your website address looks like it may have lapsed or is close to expiring, which can put your site and email at risk.`;
+  }
+  if (/no html <title>|no page title|page title/.test(c)) {
+    return `Your website doesn't clearly tell people what you offer when it appears in search results.`;
+  }
+  if (/no h1|h1 heading/.test(c)) {
+    return `The top of your homepage doesn't immediately show visitors what you do, so some may leave before reading on.`;
+  }
+  if (/robots\.txt|disallowed|bot protection|http 401|http 403|http 429/.test(c)) {
+    return "";
+  }
+  if (/live website|responded with http 200/.test(c)) {
+    return `${name} has a website that's live and running, which is a good foundation.`;
+  }
+  return "";
+}
+
+function plainSafeFallbackObservation(input: OutreachInput): string {
+  const evidence = input.evidence.map((e) => String(e)).filter(Boolean);
+  const priority = [/no live website found/i, /did not verify|unreachable|no response/i, /plain http|no https/i, /expired/i, /no mobile viewport|viewport/i, /no booking or whatsapp/i, /no html <title>|no page title/i, /no h1/i];
+  for (const pattern of priority) {
+    const match = evidence.find((claim) => pattern.test(claim));
+    if (match) {
+      const obs = plainObservation(match, input.business);
+      if (obs) return obs;
+    }
+  }
+  for (const claim of evidence) {
+    const obs = plainObservation(claim, input.business);
+    if (obs) return obs;
+  }
+  return "";
 }
 
 function evidenceObservation(claim: string): string {
@@ -79,37 +166,52 @@ function evidenceObservation(claim: string): string {
   return sentence.endsWith(".") || sentence.endsWith("?") || sentence.endsWith("!") ? sentence : sentence + ".";
 }
 
+function subjectFor(input: OutreachInput, technical: boolean): string {
+  const name = input.business.trim() || "your business";
+  const offer = offerWord(input.offer);
+  if (technical) {
+    if (offer === "website") return `${name} - website idea`;
+    if (offer === "booking") return `${name} - booking flow idea`;
+    if (offer === "care") return `${name} - website care note`;
+    if (offer === "seo") return `${name} - search visibility note`;
+    return `A quick note for ${name}`;
+  }
+  if (offer === "website") return `A quick idea for ${name}'s website`;
+  if (offer === "booking") return `Making it easier for customers to book with ${name}`;
+  if (offer === "care") return `A quick note about ${name}'s website`;
+  if (offer === "seo") return `Helping more customers find ${name}`;
+  return `A quick idea for ${name}`;
+}
+
 function fallbackDraft(input: OutreachInput): { subject: string; body: string } {
   const name = input.business.trim() || "there";
-  const offer = String(input.offer ?? "").toLowerCase();
+  const persona = input.persona?.type ?? "non_technical";
+  const technical = persona === "technical";
   const evidence = input.evidence.map((e) => String(e)).filter(Boolean);
-  const earlierListing = evidence.find((claim) => /no live website found|did not verify|plain http|no mobile viewport|no booking|no h1|no html <title>|expired|robots\.txt/i.test(claim));
-  const observationClaim = earlierListing ?? evidence[0] ?? "";
-  const observation = observationClaim
-    ? `I had a quick look at ${name}'s public web presence. ${evidenceObservation(observationClaim)}`
-    : `I came across ${name}${input.area ? ` in ${input.area}` : ""} and wanted to introduce MEDYSPACE.`;
-
-  let subject: string;
-  if (offer === "website") subject = `${name} - a quick note on your website`;
-  else if (offer === "booking") subject = `${name} - making booking easier`;
-  else if (offer === "seo") subject = `${name} - being easier to find online`;
-  else if (offer === "care") subject = `${name} - a small website improvement`;
-  else subject = `${name} - quick note from MEDYSPACE`;
+  const observation = technical
+    ? (() => {
+        const first = evidence.find((claim) => !/robots\.txt|http 401|http 403|http 429/i.test(claim)) ?? evidence[0] ?? "";
+        return first ? `I had a quick look at ${name}'s public web presence. ${evidenceObservation(first)}` : "";
+      })()
+    : plainSafeFallbackObservation(input);
+  const intro = observation || `${name} caught my eye${input.area ? ` in ${input.area}` : ""}, and I wanted to reach out properly.`;
 
   const body = [
-    `Hi ${name} team,`,
+    `Hi ${greetingName(input)},`,
     "",
-    observation,
+    intro,
     "",
-    pickServiceLine(input),
+    pickServiceLine(input, technical),
     "",
-    "If it would help, I can send a short, no-obligation outline of what I would look at first. Worth a look?",
+    "Would it be useful if I sent a short, no-obligation outline of what I would change first?",
+    "",
+    "If this isn't relevant, just reply \"no\" and I won't follow up.",
     "",
     "Medy",
     "MEDYSPACE",
     "medyspace.co.ke",
   ].join("\n");
-  return { subject: subject.slice(0, 140), body };
+  return { subject: subjectFor(input, technical).slice(0, 140), body };
 }
 
 function parseJsonDraft(raw: string): { subject: string; body: string } | null {
@@ -138,6 +240,8 @@ export function validateOutreach(subject: string, body: string, input: OutreachI
   const all = `${subject}\n${body}`;
   for (const pattern of BANNED_PHRASES) if (pattern.test(all)) return `banned_phrase:${pattern.source}`;
   for (const pattern of RISKY_CLAIM_PATTERNS) if (pattern.test(all)) return `risky_claim:${pattern.source}`;
+  const persona = input.persona?.type ?? "non_technical";
+  if (persona !== "technical" && PLAIN_JARGON.test(all)) return "jargon_for_non_technical_reader";
   const lower = all.toLowerCase();
   const nameToken = input.business.toLowerCase().split(/[^a-z0-9]+/).find((t) => t.length >= 4) ?? "";
   const evidenceWords = input.evidence
@@ -150,26 +254,45 @@ export function validateOutreach(subject: string, body: string, input: OutreachI
   return null;
 }
 
+function personaInstruction(type: PersonaType): string {
+  if (type === "technical") {
+    return "READER: a technical contact. Be direct and specific; you may name concrete technical issues from the evidence, but still explain impact briefly and avoid jargon soup.";
+  }
+  if (type === "mixed") {
+    return "READER: understands some technology. Lead with the business outcome in plain words; you may mention at most one concrete detail if it helps, but never jargon like HTTP, SSL, viewport, H1, DNS or robots.txt.";
+  }
+  return "READER: a business owner or manager, not a technical person. Use plain everyday language. Describe what a customer would experience and why it matters for enquiries or trust. NEVER use technical terms such as HTTP, HTTPS, SSL, TLS, viewport, meta tags, H1, HTML, DNS, robots.txt, status codes, redirect, or words like evidence/priority/recon.";
+}
+
 export async function draftOutreach(input: OutreachInput): Promise<OutreachDraft> {
-  const fallback = () => {
+  const persona = input.persona?.type ?? "non_technical";
+  const fallback = (reason?: string) => {
     const template = fallbackDraft(input);
-    return { ...template, provider: "template", model: "grounded-template" };
+    return {
+      ...template,
+      provider: "template",
+      model: "grounded-template",
+      ...(reason ? { fallbackReason: reason } : {}),
+    };
   };
-  if (input.facts.length === 0 && input.evidence.length === 0) return fallback();
+  if (input.facts.length === 0 && input.evidence.length === 0) return fallback("no_grounding");
 
   const system = [
-    "You write first-touch outreach emails for MEDYSPACE, a technology company in Nairobi.",
+    "You write first-touch outreach emails for MEDYSPACE, a technology company in Nairobi. Never call it a studio.",
     "Use only the verified evidence and company facts supplied. Never invent clients, metrics, prices, guarantees, awards, rankings, deadlines or capabilities.",
-    "Voice: direct, warm, specific, like a competent person. Company voice, not a clone of Medy.",
-    "Short: 70-120 words in the body. One specific observation from the evidence, one relevant service from the company facts, one simple ask.",
-    "No emoji, no markdown headings, no 'I hope this finds you well', no placeholders like [Name].",
+    "Voice: warm, direct, human, specific, like a sharp account manager — not an engineer and not a brochure.",
+    "Goal: make the owner curious enough to reply. One specific observation about their business, one plain benefit from the company facts, one easy ask.",
+    "Write 70-115 words in the body, short paragraphs, no emoji, no markdown headings, no 'I hope this finds you well', no placeholders like [Name].",
+    personaInstruction(persona),
+    "Translate technical findings into what a customer would experience (e.g. 'shows as Not secure in browsers', 'hard to use on a phone', 'no easy way to book'). Only the technical reader gets specific technical wording.",
+    "Subject: short, specific, benefit-led, 4-8 words, no clickbait and no ALL CAPS.",
     "Sign off exactly as: Medy / MEDYSPACE / medyspace.co.ke",
     "Return strict JSON only: {\"subject\":\"...\",\"body\":\"...\"} with body using \\n for line breaks.",
   ].join("\n");
 
   const factLines = input.facts.length
     ? input.facts.map((fact) => `[${fact.kind}] ${fact.title}: ${fact.body}`).join("\n")
-    : "(no company facts available — use only the evidence and keep the service description generic)";
+    : "(no company facts available — keep the service description generic and truthful)";
   const evidenceLines = input.evidence.length
     ? input.evidence.map((claim, index) => `${index + 1}. ${claim}`).join("\n")
     : "(no measured recon evidence — keep the email a brief introduction and make no factual claims about their website)";
@@ -180,30 +303,28 @@ export async function draftOutreach(input: OutreachInput): Promise<OutreachDraft
     "",
     "BUSINESS",
     `Name: ${input.business}`,
+    input.contactName ? `Contact name: ${input.contactName}` : "",
     input.category ? `Category: ${input.category}` : "",
     input.area ? `Area: ${input.area}` : "",
     input.website ? `Listed website: ${input.website}` : "",
+    `Greeting to use: Hi ${greetingName(input)},`,
     "",
     "VERIFIED EVIDENCE (the only observations you may make about the business)",
     evidenceLines,
     "",
     input.offer ? `RECOMMENDED ANGLE: ${input.offer}${input.rationale ? ` — ${input.rationale}` : ""}` : "",
     "",
-    "Task: write the email. Mention at most one or two evidence observations, propose the relevant MEDYSPACE service from the company facts, and ask one simple question. Do not mention scores, Recon Cards, priority, or that you are an AI.",
+    "Task: write the email. Pick the single strongest evidence point for this reader, translate it into plain language for them, connect it to one relevant MEDYSPACE service from the company facts, and ask one simple question. Do not mention scores, Recon Cards, priority, data, or that you are an AI.",
   ]
-    .filter((line) => line !== null && line !== undefined)
+    .filter((line) => line !== null && line !== undefined && line !== "")
     .join("\n");
 
   try {
-    const completion = await completeWithChain({ system, user, temperature: 0.5, maxTokens: 500 });
+    const completion = await completeWithChain({ system, user, temperature: 0.6, maxTokens: 520 });
     const parsed = parseJsonDraft(completion.text);
-    if (!parsed) {
-      return { ...fallback(), fallbackReason: "unparseable_model_output" };
-    }
+    if (!parsed) return fallback("unparseable_model_output");
     const problem = validateOutreach(parsed.subject, parsed.body, input);
-    if (problem) {
-      return { ...fallback(), fallbackReason: problem };
-    }
+    if (problem) return fallback(problem);
     return {
       subject: parsed.subject.slice(0, 140),
       body: parsed.body,
@@ -211,6 +332,6 @@ export async function draftOutreach(input: OutreachInput): Promise<OutreachDraft
       model: completion.model,
     };
   } catch (error) {
-    return { ...fallback(), fallbackReason: String((error as Error)?.message ?? error).slice(0, 120) };
+    return fallback(String((error as Error)?.message ?? error).slice(0, 120));
   }
 }

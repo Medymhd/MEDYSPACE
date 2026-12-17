@@ -4,6 +4,7 @@ import { constantTimeEqual } from "@app/security";
 import { env } from "../env.js";
 import { channelFor, missingFields, qualificationDraft, runPipeline, scoreLead, type Qualification } from "../agents/pipeline.js";
 import { draftOutreach } from "../agents/outreach.js";
+import { detectPersona, readPersona } from "../agents/persona.js";
 
 function bodyOf(req: FastifyRequest): Record<string, unknown> {
   const body = (req.body ?? {}) as unknown;
@@ -68,6 +69,32 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
           .filter((line) => line.length > 24)
           .slice(0, 5);
 
+    // Read the latest inbound reply (if any) to adapt tone to who is reading.
+    const leadThreads = await db.deskThread.findMany({
+      where: { workspaceId, leadId: lead.id },
+      select: { id: true },
+      take: 20,
+    });
+    const threadIds = leadThreads.map((t) => t.id);
+    const latestInbound = threadIds.length
+      ? await db.deskMessage.findFirst({
+          where: { threadId: { in: threadIds }, direction: "inbound" },
+          orderBy: { sentAt: "desc" },
+        })
+      : null;
+    const priorPersona = readPersona(qualification.persona);
+    const persona = detectPersona({
+      text: [
+        typeof qualification.lastMessage === "string" ? qualification.lastMessage : "",
+        latestInbound?.body ?? "",
+        lead.notes ?? "",
+      ].join("\n"),
+      email: lead.email ?? null,
+      source: lead.source ?? null,
+    });
+    // Keep prior technical classification if inbound text is unavailable.
+    const effectivePersona = !latestInbound && !qualification.lastMessage && priorPersona ? priorPersona : persona;
+
     const facts = await db.workspaceFact.findMany({
       where: { workspaceId, active: true },
       orderBy: [{ kind: "asc" }, { title: "asc" }],
@@ -76,6 +103,7 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
 
     const drafted = await draftOutreach({
       business: lead.business,
+      contactName: lead.contactName ?? null,
       category: lead.category ?? null,
       area: lead.area ?? null,
       website: lead.website ?? null,
@@ -84,17 +112,23 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       channel: typeof recon.channel === "string" ? recon.channel : "email",
       rationale: typeof recon.rationale === "string" ? recon.rationale : null,
       summary: typeof recon.summary === "string" ? recon.summary : null,
+      persona: effectivePersona,
       facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
     });
 
-    const existingPending = await db.deskDraft.findFirst({
-      where: { workspaceId, leadId: lead.id, channel: "email", status: "pending" },
+    await db.deskLead.update({
+      where: { id: lead.id },
+      data: { qualificationJson: { ...qualification, persona: effectivePersona } as never, ownerAgent: "reach" },
+    });
+
+    const existingUnsent = await db.deskDraft.findFirst({
+      where: { workspaceId, leadId: lead.id, channel: "email", status: { in: ["pending", "approved"] } },
       orderBy: { createdAt: "desc" },
     });
-    const draft = existingPending
+    const draft = existingUnsent
       ? await db.deskDraft.update({
-          where: { id: existingPending.id },
-          data: { subject: drafted.subject, body: drafted.body, agentId: "reach" },
+          where: { id: existingUnsent.id },
+          data: { subject: drafted.subject, body: drafted.body, agentId: "reach", status: "pending", reviewedAt: null },
         })
       : await db.deskDraft.create({
           data: {
@@ -113,7 +147,8 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       provider: drafted.provider,
       model: drafted.model,
       fallbackReason: drafted.fallbackReason ?? null,
-      updatedExisting: Boolean(existingPending),
+      persona: effectivePersona,
+      updatedExisting: Boolean(existingUnsent),
     });
   });
 
