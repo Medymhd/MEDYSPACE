@@ -159,7 +159,7 @@ type Tone = "neutral" | "good" | "warn" | "info";
 
 function draftState(draft: Draft): { label: string; tone: Tone; detail: string } {
   if (draft.status === "pending") {
-    return { label: "Needs approval", tone: "warn", detail: "Waiting for your approval. Nothing sends until you approve and press Send." };
+    return { label: "Needs approval", tone: "warn", detail: "Not sent yet. Choose Approve & send or Approve only." };
   }
   if (draft.status === "approved") {
     return { label: "Approved · not sent", tone: "info", detail: "Approved, but not sent yet. Press Send now to deliver it." };
@@ -227,6 +227,7 @@ export default function App() {
   const [editBody, setEditBody] = useState("");
   const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
   const [sendingDraftId, setSendingDraftId] = useState<string | null>(null);
+  const [confirmSendDraftId, setConfirmSendDraftId] = useState<string | null>(null);
   const [draftFilter, setDraftFilter] = useState<"action" | "pending" | "approved" | "sent" | "all">("action");
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
@@ -495,7 +496,37 @@ export default function App() {
       return;
     }
     setDrafts((rows) => rows?.map((d) => (d.id === draft.id ? updated : d)) ?? rows);
+    setConfirmSendDraftId(null);
     setNotice("Approved — not sent yet. Press Send now in Approvals to deliver it.");
+  }
+
+  async function onApproveAndSend(draft: Draft) {
+    setSendingDraftId(draft.id);
+    const approved = await updateDraft(draft.id, { status: "approved" });
+    if (!approved) {
+      setSendingDraftId(null);
+      setNotice("Could not approve the draft. Nothing was sent.");
+      return;
+    }
+    setDrafts((rows) => rows?.map((d) => (d.id === draft.id ? approved : d)) ?? rows);
+    const result = await sendDraft(draft.id);
+    const [freshDrafts, freshLeads] = await Promise.all([listDrafts(), listLeads()]);
+    setSendingDraftId(null);
+    setConfirmSendDraftId(null);
+    if (freshDrafts) setDrafts(freshDrafts);
+    if (freshLeads) setLeads(freshLeads);
+    if (result.ok) {
+      const lead = (leads ?? []).find((l) => l.id === draft.leadId);
+      setNotice(`Sent to ${lead?.email ?? "the recipient"}. Delivery updates will appear on the draft.`);
+      return;
+    }
+    setNotice(
+      result.error === "channel_not_connected"
+        ? `Nothing sent: ${draft.channel} is not connected yet.`
+        : result.error === "missing_recipient"
+          ? "Nothing sent: this lead has no email address."
+          : `Nothing sent (${result.error}). The draft is approved but still waiting.`,
+    );
   }
 
   async function onSend(draft: Draft) {
@@ -1623,6 +1654,7 @@ export default function App() {
                   const lead = shownLeads.find((l) => l.id === draft.leadId);
                   const state = draftState(draft);
                   const editing = editingDraftId === draft.id;
+                  const confirming = confirmSendDraftId === draft.id;
                   return (
                     <article className={`card col draft-card draft-card--${state.tone}`} key={draft.id}>
                       <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
@@ -1665,8 +1697,13 @@ export default function App() {
                         </>
                       )}
 
-                      {!editing && draft.status === "pending" && (
-                        <div className="draft-state draft-state--warn">Waiting for your approval. Nothing sends until you approve and press Send now.</div>
+                      {!editing && draft.status === "pending" && !confirming && (
+                        <div className="draft-state draft-state--warn">Not sent yet. Choose <b>Approve &amp; send</b> to deliver it now, or <b>Approve only</b> to keep it on hold.</div>
+                      )}
+                      {!editing && draft.status === "pending" && confirming && (
+                        <div className="draft-state draft-state--info">
+                          Send this email to <b>{lead?.email ?? "the recipient"}</b> now? It goes out immediately and cannot be undone.
+                        </div>
                       )}
                       {!editing && draft.status === "approved" && (
                         <div className="draft-state draft-state--info">Approved — <b>not sent yet</b>. Press Send now to deliver it.</div>
@@ -1677,45 +1714,76 @@ export default function App() {
                         </div>
                       )}
 
-                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                        {draft.status === "pending" && (
-                          <button
-                            className="primary"
-                            type="button"
-                            disabled={!live || editing || sendingDraftId === draft.id}
-                            onClick={() => void onApprove(draft)}
-                          >
-                            Approve
-                          </button>
-                        )}
-                        {draft.status === "approved" && (
+                      {confirming && draft.status === "pending" && !editing ? (
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                           <button
                             className="primary send-now"
                             type="button"
-                            disabled={!live || editing || sendingDraftId === draft.id}
-                            onClick={() => void onSend(draft)}
+                            disabled={!live || sendingDraftId === draft.id}
+                            onClick={() => void onApproveAndSend(draft)}
                           >
-                            {sendingDraftId === draft.id ? "Sending…" : "Send now"}
+                            {sendingDraftId === draft.id ? "Sending…" : "Confirm & send"}
                           </button>
-                        )}
-                        {draft.status !== "sent" && !editing && (
                           <button
                             className="ghost"
                             type="button"
-                            disabled={!live || sendingDraftId === draft.id}
-                            onClick={() => void onStartEditDraft(draft)}
+                            disabled={sendingDraftId === draft.id}
+                            onClick={() => setConfirmSendDraftId(null)}
                           >
-                            Edit message
+                            Cancel
                           </button>
-                        )}
-                        {draft.status === "sent" && <span className="small muted">No further action needed.</span>}
-                      </div>
+                        </div>
+                      ) : (
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                          {draft.status === "pending" && (
+                            <>
+                              <button
+                                className="primary send-now"
+                                type="button"
+                                disabled={!live || editing || sendingDraftId === draft.id}
+                                onClick={() => setConfirmSendDraftId(draft.id)}
+                              >
+                                Approve &amp; send
+                              </button>
+                              <button
+                                className="ghost"
+                                type="button"
+                                disabled={!live || editing || sendingDraftId === draft.id}
+                                onClick={() => void onApprove(draft)}
+                              >
+                                Approve only
+                              </button>
+                            </>
+                          )}
+                          {draft.status === "approved" && (
+                            <button
+                              className="primary send-now"
+                              type="button"
+                              disabled={!live || editing || sendingDraftId === draft.id}
+                              onClick={() => void onSend(draft)}
+                            >
+                              {sendingDraftId === draft.id ? "Sending…" : "Send now"}
+                            </button>
+                          )}
+                          {draft.status !== "sent" && !editing && (
+                            <button
+                              className="ghost"
+                              type="button"
+                              disabled={!live || sendingDraftId === draft.id}
+                              onClick={() => void onStartEditDraft(draft)}
+                            >
+                              Edit message
+                            </button>
+                          )}
+                          {draft.status === "sent" && <span className="small muted">No further action needed.</span>}
+                        </div>
+                      )}
                     </article>
                   );
                 })}
               </div>
               <span className="fd-note">
-                {live ? "Emails send from hello@medyspace.co.ke via Resend only after you press Send now." : "Preview only — sign in to use the approval queue."}
+                {live ? "Emails send from hello@medyspace.co.ke via Resend only after you approve and confirm; nothing sends automatically." : "Preview only — sign in to use the approval queue."}
               </span>
             </section>
           )}
