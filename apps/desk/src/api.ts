@@ -381,3 +381,56 @@ export async function listThreadMessages(threadId: string): Promise<Array<{ id: 
   );
   return data?.messages ?? null;
 }
+
+export interface ReconEvidence {
+  id: string;
+  kind: string;
+  claim: string;
+  method: string;
+  sourceUrl?: string | null;
+  observedAt: string;
+  expiresAt?: string | null;
+  weight?: number | null;
+}
+
+export interface ReconCardSummary {
+  id: string;
+  cardId: string;
+  name: string;
+  categoryGroup?: string | null;
+  area?: string | null;
+  status: string;
+  summary?: string | null;
+  offer?: string | null;
+  channel?: string | null;
+  scores: { presence: number; reach: number; gap: number; fit: number; confidence: number };
+  observedAt?: string | null;
+  updatedAt?: string | null;
+  card: {
+    identity?: {
+      categoryGroup?: string | null;
+      area?: string | null;
+      website?: string | null;
+      emails?: string[];
+      phone?: { e164?: string } | null;
+      socials?: Array<{ platform: string; url: string }>;
+    };
+    recommendation?: { offer?: string; channel?: string; rationale?: string } | null;
+    evidence?: ReconEvidence[];
+    contacts?: Array<{ type: string; value: string; label?: string | null; source: string; verified: string }>;
+    recon?: { site?: { finalUrl?: string; url?: string; reachable?: boolean; https?: boolean; title?: string | null } | null } | null;
+  };
+}
+
+export async function listReconCards(): Promise<ReconCardSummary[] | null> {
+  const data = await request<{ cards: ReconCardSummary[] }>(`/v1/recon/cards?workspaceId=${encodeURIComponent(ws())}&limit=100`);
+  return data?.cards ?? null;
+}
+
+export async function promoteReconCard(cardId: string): Promise<{ lead: Lead; card: ReconCardSummary } | null> {
+  const data = await request<{ lead: Lead; card: ReconCardSummary }>(`/v1/recon/cards/${encodeURIComponent(cardId)}/promote`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws() }),
+  });
+  return data?.lead ? { lead: data.lead, card: data.card } : null;
+}

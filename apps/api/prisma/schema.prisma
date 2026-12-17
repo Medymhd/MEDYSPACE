@@ -572,3 +572,34 @@ model WorkspaceNote {
   @@unique([workspaceId, day])
   @@map("workspace_notes")
 }
+
+/// Recon Cards imported from the passive recon worker. One row per card per
+/// workspace, with the score components lifted out for fast sorting and the
+/// full evidence-bearing card kept in cardJson for grounded outreach.
+model ReconCard {
+  id            String    @id @default(uuid())
+  workspaceId   String    @map("workspace_id")
+  cardId        String    @map("card_id")
+  name          String
+  categoryGroup String?   @map("category_group")
+  area          String?
+  status        String    @default("screened")
+  summary       String?
+  offer         String?
+  channel       String?
+  presence      Int       @default(0)
+  reach         Int       @default(0)
+  gap           Int       @default(0)
+  fit           Int       @default(0)
+  confidence    Int       @default(0)
+  cardJson      Json      @map("card_json")
+  observedAt    DateTime? @map("observed_at") @db.Timestamptz
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([workspaceId, cardId])
+  @@index([workspaceId, fit])
+  @@index([workspaceId, categoryGroup])
+  @@index([workspaceId, updatedAt])
+  @@map("recon_cards")
+}
