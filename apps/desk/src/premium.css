@@ -504,6 +504,37 @@ textarea::placeholder {
   border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
+.copilot-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(90, 140, 255, 0.12), rgba(90, 140, 255, 0.04));
+  border: 1px solid rgba(110, 160, 255, 0.24);
+}
+
+.copilot-chip {
+  border: 1px solid rgba(110, 160, 255, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(224, 235, 255, 0.85);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.copilot-chip:hover {
+  background: rgba(90, 140, 255, 0.18);
+  border-color: rgba(110, 160, 255, 0.42);
+}
+
+.copilot-ask {
+  margin-left: auto;
+}
+
 .send-now {
   background: linear-gradient(180deg, #35c759 0%, #1a9f3a 100%) !important;
   border-color: rgba(255, 255, 255, 0.18) !important;

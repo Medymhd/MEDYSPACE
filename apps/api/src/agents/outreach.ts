@@ -255,6 +255,111 @@ export function validateOutreach(subject: string, body: string, input: OutreachI
   return null;
 }
 
+export interface RevisionInput extends OutreachInput {
+  currentSubject: string;
+  currentBody: string;
+  instruction: string;
+}
+
+export interface RevisionResult {
+  subject: string;
+  body: string;
+  provider: string;
+  model: string;
+}
+
+/**
+ * Copilot revision: rewrite an existing draft following the owner's natural
+ * language instruction, staying within the same facts/evidence and persona.
+ * The result is returned to the editor; it is not saved or sent automatically.
+ */
+export async function reviseOutreach(input: RevisionInput): Promise<RevisionResult> {
+  const persona = input.persona?.type ?? "non_technical";
+  const factLines = input.facts.length
+    ? input.facts.map((fact) => `[${fact.kind}] ${fact.title}: ${fact.body}`).join("\n")
+    : "(no company facts available — keep the service description generic and truthful)";
+  const evidenceLines = input.evidence.length
+    ? input.evidence.map((claim, index) => `${index + 1}. ${claim}`).join("\n")
+    : "(no measured recon evidence — do not claim any finding about their website or search presence)";
+
+  const baseSystem = [
+    "You are the MEDYSPACE outreach copilot, editing an existing first-touch email for a business in Nairobi.",
+    "Follow the owner's edit instruction while keeping the message truthful, specific and human. MEDYSPACE is a technology company in Nairobi — never a studio.",
+    "Use only the company facts and verified evidence supplied. Never invent findings, clients, metrics, prices, guarantees, awards or urgency.",
+    "If the instruction asks to mention an audit/check or service that is NOT supported by the evidence, do not pretend it was found. Instead offer it as an optional next step (e.g. 'I can also check how customers find you on Google') or mention the relevant service from the company facts.",
+    "Keep it short (70-130 words in the body), warm and enticing, one clear ask, no emoji, no markdown headings, no placeholders like [Name].",
+    personaInstruction(persona),
+    "Subject: short, specific, benefit-led, 4-8 words.",
+    "Sign off exactly as: Medy / MEDYSPACE / medyspace.co.ke (on separate lines).",
+    "Return strict JSON only: {\"subject\":\"...\",\"body\":\"...\"} with body using \\n for line breaks.",
+  ].join("\n");
+
+  const user = [
+    "COMPANY FACTS",
+    factLines,
+    "",
+    "BUSINESS",
+    `Name: ${input.business}`,
+    input.contactName ? `Contact name: ${input.contactName}` : "",
+    input.category ? `Category: ${input.category}` : "",
+    input.area ? `Area: ${input.area}` : "",
+    input.website ? `Listed website: ${input.website}` : "",
+    `Greeting to use: Hi ${greetingName(input)},`,
+    "",
+    "VERIFIED EVIDENCE (the only findings you may state about the business)",
+    evidenceLines,
+    "",
+    input.offer ? `RECOMMENDED ANGLE: ${input.offer}${input.rationale ? ` — ${input.rationale}` : ""}` : "",
+    "",
+    "CURRENT SUBJECT",
+    input.currentSubject || "(none)",
+    "",
+    "CURRENT BODY",
+    input.currentBody || "(empty)",
+    "",
+    "EDIT INSTRUCTION FROM THE OWNER",
+    input.instruction,
+    "",
+    "Return the complete revised email as strict JSON only. Do not mention scores, Recon Cards, priority, data, or that you are an AI.",
+  ]
+    .filter((line) => line !== null && line !== undefined && line !== "")
+    .join("\n");
+
+  let lastProblem = "revision_failed";
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const system = attempt === 0
+      ? baseSystem
+      : `${baseSystem}\nPrevious attempt was rejected (${lastProblem}). Fix that: stay in plain language for non-technical readers and avoid unsupported or hype claims.`;
+    try {
+      const completion = await completeWithChain({ system, user, temperature: attempt === 0 ? 0.55 : 0.25, maxTokens: 620 });
+      const parsed = parseJsonDraft(completion.text);
+      if (!parsed) {
+        lastProblem = "unparseable_model_output";
+        continue;
+      }
+      const problem = validateOutreach(parsed.subject, parsed.body, input);
+      if (problem) {
+        lastProblem = problem;
+        continue;
+      }
+      return {
+        subject: parsed.subject.slice(0, 140),
+        body: parsed.body,
+        provider: completion.provider,
+        model: completion.model,
+      };
+    } catch (error) {
+      lastError = error as Error;
+      if (String(lastError.message ?? "").includes("no_llm_configured")) break;
+    }
+  }
+  if (lastError && String(lastError.message ?? "").includes("no_llm_configured")) {
+    throw lastError;
+  }
+  throw new Error(`revision_rejected:${lastProblem}`);
+}
+
 function personaInstruction(type: PersonaType): string {
   if (type === "technical") {
     return "READER: a technical contact. Be direct and specific; you may name concrete technical issues from the evidence, but still explain impact briefly and avoid jargon soup.";

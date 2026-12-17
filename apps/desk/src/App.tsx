@@ -11,6 +11,7 @@ import {
   draftLeadEmail,
   draftSocialPost,
   getToken,
+  reviseDraftWithCopilot,
   listDrafts,
   listLeads,
   listMemoryFacts,
@@ -255,6 +256,8 @@ export default function App() {
   const [editBody, setEditBody] = useState("");
   const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
   const [sendingDraftId, setSendingDraftId] = useState<string | null>(null);
+  const [copilotInstruction, setCopilotInstruction] = useState("");
+  const [copilotBusyId, setCopilotBusyId] = useState<string | null>(null);
   const [confirmSendDraftId, setConfirmSendDraftId] = useState<string | null>(null);
   const [draftFilter, setDraftFilter] = useState<"action" | "pending" | "approved" | "sent" | "hold" | "all">("action");
   const [threads, setThreads] = useState<Thread[] | null>(null);
@@ -498,6 +501,37 @@ export default function App() {
     setEditingDraftId(draft.id);
     setEditSubject(draft.subject ?? "");
     setEditBody(draft.body ?? "");
+    setCopilotInstruction("");
+  }
+
+  async function onCopilotRevise(draft: Draft) {
+    const instruction = copilotInstruction.trim();
+    if (!instruction) {
+      setNotice("Tell the copilot what to change, then press Ask copilot.");
+      return;
+    }
+    setCopilotBusyId(draft.id);
+    const result = await reviseDraftWithCopilot(draft.id, {
+      instruction,
+      subject: editSubject,
+      body: editBody,
+    });
+    setCopilotBusyId(null);
+    if (!result.subject || !result.body) {
+      setNotice(
+        result.error === "no_llm_configured"
+          ? "No drafting model is configured on the API."
+          : result.error === "revision_rejected"
+            ? "The copilot's revision did not pass the truth/plain-language check. Try rephrasing your instruction."
+            : `Copilot could not revise the draft (${result.error ?? "unknown_error"}). Your current edit is unchanged.`,
+      );
+      return;
+    }
+    setEditSubject(result.subject);
+    setEditBody(result.body);
+    setCopilotInstruction("");
+    const how = result.provider === "template" ? "a grounded template" : `${result.provider} (${result.model})`;
+    setNotice(`Copilot revised the draft using ${how}. Review it, then press Save changes.`);
   }
 
   async function onSaveDraft(draft: Draft) {
@@ -1781,6 +1815,45 @@ export default function App() {
 
                       {editing ? (
                         <div className="col" style={{ gap: 8 }}>
+                          <div className="copilot-box">
+                            <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <span className="kicker">Copilot · rewrite this email</span>
+                              <span className="small muted">Applies to the fields below — nothing sends until you save, approve and confirm.</span>
+                            </div>
+                            <textarea
+                              value={copilotInstruction}
+                              onChange={(e) => setCopilotInstruction(e.target.value)}
+                              rows={2}
+                              placeholder="Tell the copilot what to change. e.g. 'Make it warmer and shorter. Offer a free check of how they show up on Google — but do not claim an SEO problem.'"
+                              style={{ resize: "vertical" }}
+                            />
+                            <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                              {[
+                                "Make it warmer and more human",
+                                "Shorten it and sharpen the ask",
+                                "Add a free homepage concept offer",
+                                "Add a search visibility check offer",
+                                "Make it less salesy",
+                              ].map((prompt) => (
+                                <button
+                                  key={prompt}
+                                  type="button"
+                                  className="copilot-chip"
+                                  onClick={() => setCopilotInstruction(prompt)}
+                                >
+                                  {prompt}
+                                </button>
+                              ))}
+                              <button
+                                className="primary copilot-ask"
+                                type="button"
+                                disabled={!live || copilotBusyId === draft.id || !copilotInstruction.trim()}
+                                onClick={() => void onCopilotRevise(draft)}
+                              >
+                                {copilotBusyId === draft.id ? "Thinking…" : "Ask copilot"}
+                              </button>
+                            </div>
+                          </div>
                           <input
                             value={editSubject}
                             onChange={(e) => setEditSubject(e.target.value)}
@@ -1789,7 +1862,7 @@ export default function App() {
                           <textarea
                             value={editBody}
                             onChange={(e) => setEditBody(e.target.value)}
-                            rows={8}
+                            rows={9}
                             style={{ resize: "vertical" }}
                           />
                           <div className="row" style={{ gap: 8 }}>
