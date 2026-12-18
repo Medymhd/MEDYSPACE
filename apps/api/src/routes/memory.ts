@@ -70,6 +70,12 @@ const DEFAULTS: Array<{ kind: string; title: string; body: string; source?: stri
   },
   {
     kind: "rule",
+    title: "Target accounts & tiers",
+    body: "Prioritise established SMEs, mid-market businesses and high-ticket local businesses that can invest in a proper website. Account fit is a public-proxy score: enterprise (85+), core mid-market (70–84), high-ticket local (55–69), small (35–54), micro (below 35). Target tiers are enterprise, core and high-ticket local. Small and micro leads stay low priority and only get a free check or starter guide. Enterprise/corporate leads get a paid audit/discovery or short call instead of free custom design. Account fit is never a verified revenue, headcount or budget measure; human review and the written quote confirm the scope.",
+    source: "https://medyspace.co.ke/pricing/",
+  },
+  {
+    kind: "rule",
     title: "What we do not promise",
     body: "No guaranteed search rankings, no guaranteed social reach, and no promises about platform review timelines. Third-party costs are separate and shown as such.",
     source: "https://medyspace.co.ke/services/",

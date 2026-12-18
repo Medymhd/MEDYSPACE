@@ -10,6 +10,7 @@ import { emailEventsRoutes } from "./routes/emailEvents.js";
 import { agentRoutes } from "./routes/agents.js";
 import { reconRoutes } from "./routes/recon.js";
 import { workspaceProfileRoutes } from "./routes/workspaceProfile.js";
+import { documentRoutes } from "./routes/documents.js";
 import { logger } from "@app/observability";
 
 const log = logger({ svc: "desk-api" });
@@ -73,6 +74,7 @@ export async function buildDeskApp() {
   agentRoutes(app, prisma);
   reconRoutes(app, prisma);
   workspaceProfileRoutes(app, prisma);
+  documentRoutes(app, prisma);
   workspaceRoutes(app, prisma);
 
   app.addHook("onResponse", async (req, reply) => {

@@ -30,6 +30,16 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function reconOfferFlags(recon: Record<string, unknown>) {
+  const opportunity = Number(recon.opportunity);
+  const website = Number(recon.websiteScore);
+  return {
+    opportunityScore: recon.opportunity != null && Number.isFinite(opportunity) ? opportunity : null,
+    websiteScore: recon.websiteScore != null && Number.isFinite(website) ? website : null,
+    accountTier: typeof recon.accountTier === "string" && recon.accountTier.trim() ? recon.accountTier : null,
+  };
+}
+
 export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
   /**
    * Hourly pipeline run from the Cloudflare Worker cron. Authenticated by the
@@ -185,6 +195,7 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       persona: effectivePersona,
       company,
       facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
+      ...reconOfferFlags(recon),
     };
 
     let drafted: { subject: string; body: string; provider: string; model: string; fallbackReason?: string };
@@ -372,6 +383,7 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
         persona,
         company,
         facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
+        ...reconOfferFlags(recon),
         currentSubject,
         currentBody,
         instruction,

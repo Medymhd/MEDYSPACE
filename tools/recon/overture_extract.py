@@ -37,8 +37,12 @@ STAC_URL = "https://stac.overturemaps.org/catalog.json"
 FALLBACK_RELEASE = "2026-11-18.0"
 DEFAULT_BBOX = "36.65,-1.45,37.05,-1.15"  # lon_min, lat_min, lon_max, lat_max (Nairobi metro)
 DEFAULT_CATEGORY_REGEX = (
-    r"beauty|salon|spa|hair|nail|barber|dentist|dental|pharmac|chemist|"
-    r"hardware|restaurant|cafe|coffee|food_and_beverage"
+    r"beauty|salon|spa|hair|nail|barber|dentist|dental|orthodont|pharmac|chemist|drug_store|"
+    r"hardware|home_and_garden|home_improvement|do_it_yourself|building_material|restaurant|cafe|coffee|food_and_beverage|bakery|fast_food|"
+    r"professional|financial|corporate_or_business|attorney|law|legal|b2b_|real_estate|building_or_construction|architecture|"
+    r"manufactur|hospital|health_care|medical|clinic|diagnostic|behavioral|vision|place_of_learning|college|university|school|education|"
+    r"hotel|lodging|resort|travel_service|event_or_party|automotive|auto_dealer|vehicle_parts|design_service|media_service|printing_service|"
+    r"technical_service|supplier|distributor|transportation_and_storage|industrial"
 )
 ATTRIBUTION = (
     "Overture Maps Foundation, overturemaps.org. Places data is free to use under "
@@ -53,11 +57,19 @@ CACHE_COLUMNS = {
 }
 
 GROUP_RULES: list[tuple[str, tuple[str, ...]]] = [
-    ("salon", ("beauty", "salon", "spa", "hair", "nail", "barber", "personal_care", "wellness")),
     ("dental", ("dentist", "dental", "orthodont")),
     ("pharmacy", ("pharmac", "chemist", "drug_store")),
-    ("hardware", ("hardware", "home_and_garden", "home_improvement", "do_it_yourself", "building_material")),
+    ("salon", ("beauty", "salon", "spa", "hair", "nail", "barber", "personal_care", "wellness")),
     ("restaurant", ("restaurant", "cafe", "coffee", "fast_food", "food_and_beverage", "bakery", "food_court")),
+    ("hardware", ("hardware", "home_and_garden", "home_improvement", "do_it_yourself", "building_material")),
+    ("healthcare", ("hospital", "health_care", "medical", "clinic", "diagnostic", "behavioral_health", "vision_or_eye", "specialized_health", "specialized_medical")),
+    ("education", ("place_of_learning", "college", "university", "school", "education", "preschool")),
+    ("property", ("real_estate", "building_or_construction", "architecture", "construction", "civil_engineering")),
+    ("industrial", ("manufactur", "b2b_transportation", "b2b_industrial", "b2b_energy", "supplier_or_distributor", "storage", "logistics", "warehouse")),
+    ("hospitality", ("hotel", "lodging", "resort", "travel_service", "event_or_party", "guest_house")),
+    ("automotive", ("automotive_service", "auto_dealer", "vehicle_parts", "car_dealer", "car_repair")),
+    ("creative", ("design_service", "media_service", "printing_service", "technical_service")),
+    ("professional", ("professional_service", "financial_service", "corporate_or_business", "attorney", "law_firm", "legal_service", "b2b_service", "b2b_office", "accounting", "consulting")),
 ]
 
 

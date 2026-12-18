@@ -415,7 +415,9 @@ export interface ReconCardSummary {
   summary?: string | null;
   offer?: string | null;
   channel?: string | null;
-  scores: { presence: number; reach: number; gap: number; fit: number; value: number; priority: number; opportunity: number; website?: number; confidence: number };
+  accountFit?: number;
+  accountTier?: string | null;
+  scores: { presence: number; reach: number; gap: number; fit: number; value: number; priority: number; opportunity: number; accountFit?: number; website?: number; confidence: number };
   observedAt?: string | null;
   updatedAt?: string | null;
   card: {
@@ -442,9 +444,11 @@ export interface ReconCardStats {
   highPriority: number;
   highOpportunity: number;
   highGap: number;
+  targetAccounts?: number;
+  byTier?: Record<string, number>;
 }
 
-export type ReconCardSort = "opportunity" | "gap" | "value" | "recent" | "priority";
+export type ReconCardSort = "opportunity" | "gap" | "value" | "recent" | "priority" | "account";
 
 export interface ReconCardQuery {
   limit?: number;
@@ -452,6 +456,7 @@ export interface ReconCardQuery {
   q?: string;
   status?: string;
   sort?: ReconCardSort;
+  tier?: string;
 }
 
 export interface ReconCardPage {
@@ -469,6 +474,7 @@ export async function listReconCards(query: ReconCardQuery = {}): Promise<ReconC
   if (query.q?.trim()) params.set("q", query.q.trim());
   if (query.status) params.set("status", query.status);
   if (query.sort) params.set("sort", query.sort);
+  if (query.tier && query.tier !== "all") params.set("tier", query.tier);
   const data = await request<{ cards: ReconCardSummary[]; total: number; stats?: ReconCardStats }>(`/v1/recon/cards?${params.toString()}`);
   if (!data) return null;
   return { cards: data.cards ?? [], total: data.total ?? 0, stats: data.stats };
@@ -508,6 +514,40 @@ export async function draftLeadEmail(leadId: string): Promise<DraftEmailResult> 
   } catch {
     return { error: "network_error" };
   }
+}
+
+export interface GeneratedDocument {
+  html: string;
+  filename: string;
+  kind?: string;
+  quoteNumber?: string;
+  agreementNumber?: string;
+  packageKey?: string;
+}
+
+export async function generateQuotation(input: {
+  leadId: string;
+  packageKey?: "landing" | "starter" | "growth";
+  carePlan?: "essential" | "landing_lite" | "none";
+  notes?: string;
+  validDays?: number;
+}): Promise<GeneratedDocument | null> {
+  return request<GeneratedDocument>("/v1/documents/quotation", {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), ...input }),
+  });
+}
+
+export async function generateContract(input: {
+  leadId: string;
+  packageKey?: "landing" | "starter" | "growth";
+  fee?: number;
+  timelineWeeks?: string;
+}): Promise<GeneratedDocument | null> {
+  return request<GeneratedDocument>("/v1/documents/contract", {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), ...input }),
+  });
 }
 
 export interface CopilotResult {

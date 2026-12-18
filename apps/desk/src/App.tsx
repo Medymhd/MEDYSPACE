@@ -11,6 +11,8 @@ import {
   draftLeadEmail,
   draftProfileFromWebsite,
   draftSocialPost,
+  generateContract,
+  generateQuotation,
   getBusinessProfile,
   getReconQueue,
   getToken,
@@ -242,6 +244,39 @@ function scoreTone(score: number): Tone {
   return "neutral";
 }
 
+function accountTierLabel(tier?: string | null): string {
+  const t = String(tier ?? "").toLowerCase();
+  if (t === "enterprise") return "Enterprise";
+  if (t === "core") return "Core mid-market";
+  if (t === "high_ticket_local") return "High-ticket local";
+  if (t === "small") return "Small";
+  if (t === "micro") return "Micro";
+  if (t === "closed") return "Closed";
+  return "Unrated";
+}
+
+function accountTierTone(tier?: string | null): "neutral" | "good" | "warn" | "info" {
+  const t = String(tier ?? "").toLowerCase();
+  if (t === "enterprise" || t === "core") return "good";
+  if (t === "high_ticket_local") return "info";
+  if (t === "small") return "warn";
+  return "neutral";
+}
+
+function freeConceptGuidance(card: ReconCardSummary): string {
+  const tier = String(card.accountTier ?? "").toLowerCase();
+  const opportunity = Number(card.scores?.opportunity) || 0;
+  const websiteScore = Number(card.scores?.website) || 0;
+  const findings = card.card?.findings ?? [];
+  const noSite = findings.some((f) => ["no_website", "website_unreachable", "not_verified_business_site"].includes(String(f.code)));
+  if (tier === "enterprise") return "Enterprise/corporate lead: offer a paid discovery/audit or a short call — no free homepage concept.";
+  if (tier === "small" || tier === "micro") return "Lower account-fit tier: offer a free check or starter guide — no free custom concept.";
+  if (["core", "high_ticket_local"].includes(tier) && opportunity >= 85 && (noSite || (websiteScore > 0 && websiteScore < 75))) {
+    return "Eligible for a free homepage concept after the lead replies or opts in.";
+  }
+  return "Outside the free-concept gate: offer a free conversion/visibility check or a short call instead.";
+}
+
 function leadPersona(lead: Lead): { type: string; label: string } {
   const q = (lead.qualificationJson ?? {}) as Record<string, unknown>;
   const persona = q.persona as Record<string, unknown> | undefined;
@@ -374,6 +409,9 @@ export default function App() {
   const [confirmSendDraftId, setConfirmSendDraftId] = useState<string | null>(null);
   const [draftFilter, setDraftFilter] = useState<"action" | "pending" | "approved" | "sent" | "hold" | "all">("action");
   const [draftKindFilter, setDraftKindFilter] = useState<"all" | DraftKind>("all");
+  const [docPackage, setDocPackage] = useState<"landing" | "starter" | "growth">("growth");
+  const [docCare, setDocCare] = useState<"auto" | "essential" | "landing_lite" | "none">("auto");
+  const [docBusy, setDocBusy] = useState<string | null>(null);
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -403,8 +441,9 @@ export default function App() {
   const [runs, setRuns] = useState<AgentRun[] | null>(null);
   const [reconCards, setReconCards] = useState<ReconCardSummary[] | null>(null);
   const [reconTotal, setReconTotal] = useState(0);
-  const [reconStats, setReconStats] = useState<{ total: number; screened: number; promoted: number; highPriority: number; highOpportunity: number; highGap: number } | null>(null);
-  const [cardSort, setCardSort] = useState<ReconCardSort>("opportunity");
+  const [reconStats, setReconStats] = useState<{ total: number; screened: number; promoted: number; highPriority: number; highOpportunity: number; highGap: number; targetAccounts?: number; byTier?: Record<string, number> } | null>(null);
+  const [cardSort, setCardSort] = useState<ReconCardSort>("account");
+  const [cardTier, setCardTier] = useState<"all" | "target" | "enterprise" | "core" | "high_ticket_local" | "small" | "micro">("target");
   const [cardSearch, setCardSearch] = useState("");
   const [cardSearchApplied, setCardSearchApplied] = useState("");
   const [cardsBusy, setCardsBusy] = useState(false);
@@ -444,7 +483,7 @@ export default function App() {
       listMemoryFacts(),
       listMemoryNotes(),
       listAgentRuns(),
-      listReconCards({ limit: 100, sort: "opportunity" }),
+      listReconCards({ limit: 100, sort: "account", tier: "target" }),
       getReconQueue(),
       getBusinessProfile(),
       listPlaybooks(),
@@ -583,12 +622,13 @@ export default function App() {
     });
   }
 
-  async function fetchCardPage(opts: { append?: boolean; q?: string; keepPane?: boolean; sort?: ReconCardSort } = {}) {
+  async function fetchCardPage(opts: { append?: boolean; q?: string; keepPane?: boolean; sort?: ReconCardSort; tier?: string } = {}) {
     if (!apiEnabled() || !getToken()) return;
     const q = opts.q ?? cardSearchApplied;
     const sort = opts.sort ?? cardSort;
+    const tier = opts.tier ?? cardTier;
     const offset = opts.append ? (reconCards?.length ?? 0) : 0;
-    const page = await listReconCards({ limit: 100, offset, q, sort });
+    const page = await listReconCards({ limit: 100, offset, q, sort, tier });
     if (!page) {
       setNotice("Could not load candidates. Check the API connection and try again.");
       return;
@@ -644,6 +684,13 @@ export default function App() {
     setCardSort(next);
     setCardsBusy(true);
     await fetchCardPage({ q: cardSearchApplied, keepPane: true, sort: next });
+    setCardsBusy(false);
+  }
+
+  async function onChangeTier(next: typeof cardTier) {
+    setCardTier(next);
+    setCardsBusy(true);
+    await fetchCardPage({ q: cardSearchApplied, keepPane: true, tier: next });
     setCardsBusy(false);
   }
 
@@ -713,6 +760,7 @@ export default function App() {
     const pool: ReconCardSummary[] = [];
     for (const c of cards) {
       if (c.status === "imported" || c.status === "dismissed") continue;
+      if (c.accountTier && !["enterprise", "core", "high_ticket_local"].includes(String(c.accountTier))) continue;
       const email = reconCardEmail(c)?.trim().toLowerCase();
       const name = c.name.trim().toLowerCase();
       if (!email || seenEmails.has(email) || (name && seenNames.has(name))) continue;
@@ -722,7 +770,7 @@ export default function App() {
       if (pool.length >= count) break;
     }
     if (!pool.length) {
-      setNotice("No new candidates with an email are loaded. Refresh or load more first.");
+      setNotice("No new target-tier candidates with an email are loaded. Change the tier filter, refresh or load more first.");
       return;
     }
     batchCancelRef.current = false;
@@ -790,6 +838,44 @@ export default function App() {
     setNotice(`Custom draft ready for ${lead.business} using ${how}. Review, approve and send it in Approvals.`);
     setDraftFilter("action");
     setScreen("approvals");
+  }
+
+  async function onGenerateDocument(kind: "quotation" | "contract", lead: Lead) {
+    const popup = window.open("", "_blank", "width=980,height=1200");
+    setDocBusy(`${kind}:${lead.id}`);
+    const result = kind === "quotation"
+      ? await generateQuotation({
+          leadId: lead.id,
+          packageKey: docPackage,
+          ...(docCare === "auto" ? {} : { carePlan: docCare }),
+        })
+      : await generateContract({ leadId: lead.id, packageKey: docPackage });
+    setDocBusy(null);
+    if (!result?.html) {
+      popup?.close();
+      setNotice("Could not generate the document. Check the API connection and try again.");
+      return;
+    }
+    if (!popup) {
+      setNotice("Allow pop-ups in the browser to open the printable quotation or contract.");
+      return;
+    }
+    popup.document.open();
+    popup.document.write(result.html);
+    popup.document.close();
+    popup.focus();
+    setTimeout(() => {
+      try {
+        popup.print();
+      } catch {
+        /* user can still press the Save / print PDF button */
+      }
+    }, 650);
+    setNotice(
+      kind === "quotation"
+        ? `Quotation ready for ${lead.business}. Use Save / print PDF in the new tab.`
+        : `Contract ready for ${lead.business}. Use Save / print PDF in the new tab.`,
+    );
   }
 
   async function refreshSocial() {
@@ -1450,6 +1536,49 @@ export default function App() {
                         Open Approvals{needsApprovalCount + approvedNotSentCount > 0 ? ` (${needsApprovalCount + approvedNotSentCount})` : ""}
                       </button>
                     </div>
+                    <div className="card col" style={{ gap: 8 }}>
+                      <span className="kicker">Quotation &amp; contract</span>
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                        <select
+                          aria-label="Quotation package"
+                          value={docPackage}
+                          onChange={(event) => setDocPackage(event.target.value as typeof docPackage)}
+                          disabled={!live || Boolean(docBusy)}
+                        >
+                          <option value="landing">Landing Page — KES 30,000</option>
+                          <option value="starter">Presence Starter — KES 45,000</option>
+                          <option value="growth">Business Growth — KES 75,000</option>
+                        </select>
+                        <select
+                          aria-label="Care plan"
+                          value={docCare}
+                          onChange={(event) => setDocCare(event.target.value as typeof docCare)}
+                          disabled={!live || Boolean(docBusy)}
+                        >
+                          <option value="auto">Care: recommended</option>
+                          <option value="essential">Essential Care — KES 10,000/mo</option>
+                          <option value="landing_lite">Landing Care Lite — KES 5,000/mo</option>
+                          <option value="none">No monthly care</option>
+                        </select>
+                        <button
+                          className="ghost"
+                          type="button"
+                          disabled={!live || Boolean(docBusy)}
+                          onClick={() => void onGenerateDocument("quotation", lead)}
+                        >
+                          {docBusy === `quotation:${lead.id}` ? "Preparing…" : "Quotation (PDF)"}
+                        </button>
+                        <button
+                          className="ghost"
+                          type="button"
+                          disabled={!live || Boolean(docBusy)}
+                          onClick={() => void onGenerateDocument("contract", lead)}
+                        >
+                          {docBusy === `contract:${lead.id}` ? "Preparing…" : "Contract (PDF)"}
+                        </button>
+                      </div>
+                      <span className="small muted">Guide rates are indicative and subjective to scope and the client&rsquo;s needs. The new tab opens print-ready so you can save or print a PDF.</span>
+                    </div>
                     {latestDraft && latestDraft.status === "approved" && (
                       <span className="small muted">This draft is approved but not sent yet. Open Approvals and press Send now.</span>
                     )}
@@ -1518,6 +1647,23 @@ export default function App() {
                   </form>
                   <div className="candidate-toolbar">
                     <label className="sort-field">
+                      <span className="small muted">Tier</span>
+                      <select
+                        aria-label="Filter candidates by account tier"
+                        value={cardTier}
+                        onChange={(event) => void onChangeTier(event.target.value as typeof cardTier)}
+                        disabled={cardsBusy || Boolean(batchBusy)}
+                      >
+                        <option value="target">Target accounts</option>
+                        <option value="all">All accounts</option>
+                        <option value="enterprise">Enterprise</option>
+                        <option value="core">Core mid-market</option>
+                        <option value="high_ticket_local">High-ticket local</option>
+                        <option value="small">Small</option>
+                        <option value="micro">Micro</option>
+                      </select>
+                    </label>
+                    <label className="sort-field">
                       <span className="small muted">Sort</span>
                       <select
                         aria-label="Sort candidates"
@@ -1525,6 +1671,7 @@ export default function App() {
                         onChange={(event) => void onChangeSort(event.target.value as ReconCardSort)}
                         disabled={cardsBusy || Boolean(batchBusy)}
                       >
+                        <option value="account">Target fit (account fit)</option>
                         <option value="opportunity">Best next (opportunity)</option>
                         <option value="gap">Highest need (gap)</option>
                         <option value="value">Biggest potential (value)</option>
@@ -1610,6 +1757,7 @@ export default function App() {
                 const cardEmail = reconCardEmail(chosen);
                 const idx = measured.slice(0, 8);
                 const statScreened = reconStats?.screened ?? reconCards.filter((c) => c.status === "screened").length;
+                const statTarget = reconStats?.targetAccounts ?? reconCards.filter((c) => ["enterprise", "core", "high_ticket_local"].includes(String(c.accountTier ?? ""))).length;
                 const statHigh = reconStats?.highOpportunity ?? reconCards.filter((c) => c.scores.opportunity >= 90).length;
                 const statGap = reconStats?.highGap ?? reconCards.filter((c) => c.scores.gap >= 30).length;
                 const statPromoted = reconStats?.promoted ?? reconCards.filter((c) => c.status === "imported").length;
@@ -1617,6 +1765,7 @@ export default function App() {
                   <>
                     <div className="fd-grid">
                       <div className="card stat"><span className="label">Screened</span><span className="value">{statScreened}</span></div>
+                      <div className="card stat"><span className="label">Target accounts</span><span className="value">{statTarget}</span></div>
                       <div className="card stat"><span className="label">High opportunity 90+</span><span className="value">{statHigh}</span></div>
                       <div className="card stat"><span className="label">Need (gap 30+)</span><span className="value">{statGap}</span></div>
                       <div className="card stat"><span className="label">Promoted</span><span className="value">{statPromoted}</span></div>
@@ -1641,7 +1790,7 @@ export default function App() {
                                 <Pill tone={c.status === "imported" ? "good" : c.scores.opportunity >= 90 ? "warn" : "info"}>{c.status}</Pill>
                               </span>
                               <span className="small muted">
-                                {[c.categoryGroup, c.area].filter(Boolean).join(" · ") || "—"} · opportunity {c.scores.opportunity} · gap {c.scores.gap} · quality {(c.scores.website ?? 0) > 0 ? c.scores.website : "—"} · value {c.scores.value}
+                                {[c.categoryGroup, c.area].filter(Boolean).join(" ? ") || "?"} ? {accountTierLabel(c.accountTier)} (fit {c.accountFit ?? c.scores.accountFit ?? 0}) ? opportunity {c.scores.opportunity} ? gap {c.scores.gap} ? value {c.scores.value}
                               </span>
                             </button>
                           ))}
@@ -1664,6 +1813,7 @@ export default function App() {
                           </div>
                           <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                             <Pill tone={chosen.status === "imported" ? "good" : "neutral"}>{chosen.status === "imported" ? "In Pipeline" : "Screened"}</Pill>
+                            <Pill tone={accountTierTone(chosen.accountTier)}>{accountTierLabel(chosen.accountTier)} ? fit {chosen.accountFit ?? chosen.scores.accountFit ?? 0}</Pill>
                             {chosen.offer && <Pill tone="info">{chosen.offer}</Pill>}
                             {chosen.channel && <Pill tone="neutral">{chosen.channel}</Pill>}
                           </div>
@@ -1681,6 +1831,7 @@ export default function App() {
                           {(chosen.scores.website ?? 0) > 0 && (
                             <ScoreBar label="Website quality (higher is better)" value={chosen.scores.website ?? 0} hint="Derived from conversion, discovery, trust, mobile and performance findings." />
                           )}
+                          <ScoreBar label="Account fit (target tier)" value={chosen.accountFit ?? chosen.scores.accountFit ?? 0} hint="Public-proxy tier for established SME / mid-market fit: category tier 45 + digital investment 25 + establishment maturity 18 + location access 12. Not verified revenue or budget." />
                           <ScoreBar label="Opportunity (who to work on next)" value={chosen.scores.opportunity} hint="55% need + 20% reachability + 15% fit + 10% confidence, with deal value only as a ±5 tie-breaker. Need = max(gap, 100 − website quality). Ordering aid only." />
                           <ScoreBar label="Deal value" value={chosen.scores.value} hint="Public proxies only: category, digital investment, maturity, access, location. Not a verified budget." />
                           <ScoreBar label="Presence" value={chosen.scores.presence} />
@@ -1755,6 +1906,7 @@ export default function App() {
 
                         <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                           <span className="small muted" style={{ flex: "1 1 180px" }}>
+                          <span className="small muted" style={{ flex: "1 1 180px" }}>{freeConceptGuidance(chosen)}</span>
                             {cardEmail
                               ? `Draft & review adds this candidate to Pipeline, then creates a pending draft in Approvals for ${cardEmail}. Nothing sends until you approve it.`
                               : "No email address is on file for this card. Promote it to Pipeline to add one."}

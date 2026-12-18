@@ -28,7 +28,7 @@ import {
   DAY_MS, OVERTURE_SOURCE_URL, FREE_EMAIL_DOMAINS, NON_OWNED_HOSTS, CATEGORY_FIT,
   iso, shortHash, hostOf, normalizeEmail, normalizePhone, nameTokens,
   socialPlatformForHost, socialProfileFromUrl, isDirectoryHost, decodeEntities,
-  computeScores, computeValue, computePriority, computeOpportunity, computeWebsiteQuality, chooseOfferFromFindings, buildNarrative,
+  computeScores, computeValue, computePriority, computeOpportunity, computeWebsiteQuality, computeAccountFit, chooseOfferFromFindings, buildNarrative,
 } from "./recon-lib.mjs";
 import { ReconCache, Quota, inspectWebsite, reconDomain, reconWayback, tavilySearch, fetchPageSpeed } from "./recon-net.mjs";
 
@@ -197,16 +197,21 @@ export function rankEligible(cards, index = EMPTY_INDEX, { categories = [] } = {
     if (profile.chainDomains.length) continue;
     if (!profile.contactable) continue;
     if (wanted.size && !wanted.has(profile.group.toLowerCase())) continue;
-    // Provisional opportunity from listing fields only: a missing owned site
-    // is the clearest need, with a reachable route close behind. Deal value is
-    // a small tie-breaker so polished, established sites do not crowd the queue.
-    let rank = CATEGORY_FIT[profile.group] ?? 35;
-    if (!profile.ownedWebsites.length) rank += 30;
-    if (profile.usableEmails.length) rank += 18;
-    if (profile.usablePhones.length) rank += 8;
-    if (profile.hasWhatsApp) rank += 4;
-    if (!profile.ownedWebsites.length && profile.emailDomains.length) rank += 5;
-    if (profile.platforms.length) rank += 3;
+    // Queue order: target established SMEs / mid-market first by public-proxy
+    // account fit, then within that tier prefer reachable businesses with a
+    // genuine missing-site / conversion need. This is an ordering aid only.
+    const accountFit = computeAccountFit({
+      group: profile.group, closed: profile.closed, area: card.identity?.area ?? null,
+      hasWebsite: profile.ownedWebsites.length > 0,
+      liveWebsite: false,
+      bookingOrWhatsApp: profile.hasWhatsApp,
+      customDomainEmail: profile.emailDomains.length > 0,
+      emails: profile.usableEmails,
+      hasPhone: profile.usablePhones.length > 0,
+      phoneCount: profile.usablePhones.length,
+      emailCount: profile.usableEmails.length,
+      socialPlatformCount: profile.platforms.length,
+    });
     const provisional = computeValue({
       group: profile.group, closed: profile.closed, area: card.identity?.area ?? null,
       liveWebsite: false, bookingOrWhatsApp: profile.hasWhatsApp,
@@ -214,8 +219,17 @@ export function rankEligible(cards, index = EMPTY_INDEX, { categories = [] } = {
       observedEmailOnSite: false, hasPhone: profile.usablePhones.length > 0,
       socialPlatformCount: profile.platforms.length,
     });
-    rank += provisional.score * 0.1;
-    ranked.push({ card, profile, rank, provisionalValue: provisional.score });
+    const needProxy = (profile.ownedWebsites.length ? 0 : 24)
+      + (profile.usableEmails.length ? 12 : 0)
+      + (profile.usablePhones.length ? 6 : 0)
+      + (profile.platforms.length ? 2 : 0);
+    const tierBoost =
+      accountFit.tier === "enterprise" ? 500
+        : accountFit.tier === "core" ? 350
+          : accountFit.tier === "high_ticket_local" ? 180
+            : accountFit.tier === "small" ? 40 : 0;
+    const rank = accountFit.score * 8 + tierBoost + needProxy + provisional.score * 0.05;
+    ranked.push({ card, profile, rank, provisionalValue: provisional.score, accountFit, provisionalOpportunity: needProxy });
   }
   ranked.sort((a, b) => b.rank - a.rank || String(a.card.id).localeCompare(String(b.card.id)));
   return ranked;
@@ -758,7 +772,7 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
           impact: 35, method: "site_fetch", sourceUrl: site.finalUrl || site.url, observedAt: siteObservedAt, ttlDays: EVIDENCE_TTL_DAYS.site,
         });
       }
-      if (!(site.booking || site.bookingForm || site.whatsapp) && ["salon", "dental", "restaurant"].includes(group)) {
+      if (!(site.booking || site.bookingForm || site.whatsapp) && ["salon", "dental", "restaurant", "healthcare"].includes(group)) {
         addFinding({
           code: "no_booking_path", category: "conversion", title: "No online booking path", severity: "medium", confidence: 0.7,
           claim: "No booking platform link or booking form was detected on the checked pages.",
@@ -1114,6 +1128,21 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
     hasSocial: socialPlatforms.length > 0,
     closed: profile.closed,
   });
+  const allFinalPhones = uniqueStrings([...profile.phones, ...(siteConfirmed ? discoveredPhones : [])]);
+  const accountFit = computeAccountFit({
+    group, closed: profile.closed, area,
+    hasWebsite: Boolean(listedWebsite || siteConfirmed),
+    liveWebsite: computed.liveWebsite,
+    bookingOrWhatsApp: Boolean(siteConfirmed && (site?.booking || site?.whatsapp)),
+    customDomainEmail: valueEmailDomains.length > 0,
+    emails: allFinalEmails,
+    hasPhone,
+    phoneCount: allFinalPhones.length,
+    emailCount: allFinalEmails.length,
+    socialPlatformCount: socialPlatforms.length,
+    rdapRegisteredAt: primaryDomain?.rdap?.registeredAt ?? null,
+    archiveFirstSnapshotAt: archiveFirst,
+  });
 
   let recommendation = narrative.recommendation;
   if (findings.length) {
@@ -1133,6 +1162,7 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
   card.scores = computed.scores;
   card.priority = priority;
   card.opportunity = opportunity;
+  card.accountFit = accountFit;
   card.recommendation = recommendation;
   card.summary = narrative.summary + (websiteQuality ? ` Website quality ${websiteQuality.score}/100.` : "");
   card.status = "screened";
@@ -1149,6 +1179,7 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
         presence: card.scores.presence.score, reach: card.scores.reach.score, gap: card.scores.gap.score,
         fit: card.scores.fit.score, value: card.scores.value.score, priority: card.priority.score,
         opportunity: card.opportunity.score,
+        accountFit: card.accountFit.score, accountTier: card.accountFit.tier,
         website: websiteQuality?.score ?? null,
         confidence: card.scores.confidence,
       },
@@ -1251,6 +1282,7 @@ export function stateEntry(meta, batchName, at = iso()) {
     batch: batchName,
     group: meta.group,
     hasSite: meta.siteConfirmed,
+    accountTier: meta.scores?.accountTier ?? null,
     scores: meta.scores,
     offer: meta.offer,
     channel: meta.channel,
@@ -1263,7 +1295,7 @@ Options:
   --limit N          max cards this run (default 5)
   --daily-cap N      max cards per UTC day across runs (default 30)
   --only id[,id]     process specific card id(s), bypassing eligibility ranking
-  --category a,b     restrict to category groups (salon,dental,hardware,pharmacy,restaurant)
+  --category a,b     restrict to category groups (dental,healthcare,professional,property,education,industrial,hospitality,automotive,creative,salon,hardware,pharmacy,restaurant,other)
   --input PATH       base cards JSONL.GZ (default: newest recon-cards-*.jsonl.gz in --out-dir)
   --out-dir PATH     output directory (default tools/recon/out)
   --no-search        skip Tavily search this run
