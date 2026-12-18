@@ -46,8 +46,9 @@ interface DeskDb {
   deskDraft: {
     create(args: { data: Json }): Promise<DbRow>;
     findMany(args?: { where?: Json; orderBy?: Json; take?: number }): Promise<DbRow[]>;
-    findFirst(args: { where: Json }): Promise<DbRow | null>;
+    findFirst(args: { where: Json; orderBy?: Json; take?: number }): Promise<DbRow | null>;
     update(args: { where: { id: string }; data: Json }): Promise<DbRow>;
+    updateMany(args: { where: Json; data: Json }): Promise<{ count: number }>;
     delete(args: { where: { id: string } }): Promise<DbRow>;
     deleteMany(args: { where: Json }): Promise<{ count: number }>;
     count(args?: { where?: Json }): Promise<number>;
@@ -112,6 +113,97 @@ function connectedChannels(req: unknown): Set<string> {
   const raw = ws?.connectedChannels;
   if (!Array.isArray(raw)) return new Set();
   return new Set(raw.filter((c): c is string => typeof c === "string"));
+}
+
+function timeOf(value: unknown): number {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+async function rejectOpenEmailDrafts(
+  db: DeskDb,
+  workspaceId: string,
+  leadId: string,
+  exceptId?: string,
+): Promise<void> {
+  const where: Json = {
+    workspaceId,
+    leadId,
+    channel: "email",
+    status: { in: ["pending", "approved"] },
+  };
+  if (exceptId) where.id = { not: exceptId };
+  await db.deskDraft.updateMany({ where, data: { status: "rejected" } });
+}
+
+/** Server-side lifecycle guard before a human-approved email leaves. */
+async function draftSendGuard(
+  db: DeskDb,
+  workspaceId: string,
+  leadId: string,
+  draft: DbRow,
+): Promise<{ error: string; hint: string } | null> {
+  const threads = await db.deskThread.findMany({
+    where: { workspaceId, leadId, channel: "email" },
+    take: 50,
+  });
+  const threadIds = threads.map((t) => String(t.id));
+  const [outboundRows, inboundRows, sentDrafts] = await Promise.all([
+    threadIds.length
+      ? db.deskMessage.findMany({
+          where: { threadId: { in: threadIds }, direction: "outbound" },
+          orderBy: { sentAt: "desc" },
+          take: 1,
+        })
+      : Promise.resolve([]),
+    threadIds.length
+      ? db.deskMessage.findMany({
+          where: { threadId: { in: threadIds }, direction: "inbound" },
+          orderBy: { sentAt: "desc" },
+          take: 1,
+        })
+      : Promise.resolve([]),
+    db.deskDraft.findMany({
+      where: { workspaceId, leadId, channel: "email", status: "sent" },
+      orderBy: { updatedAt: "desc" },
+      take: 5,
+    }),
+  ]);
+
+  const inbound = inboundRows[0];
+  const outbound = outboundRows[0];
+  const fallbackSent = !outbound
+    ? sentDrafts.find((d) => String(d.id) !== String(draft.id))
+    : null;
+  const lastOutboundAt = outbound ? timeOf(outbound.sentAt) : fallbackSent ? timeOf(fallbackSent.updatedAt) : 0;
+  const lastInboundAt = inbound ? timeOf(inbound.sentAt) : 0;
+  const draftCreatedAt = timeOf(draft.createdAt);
+
+  if (lastInboundAt > 0 && draftCreatedAt > 0 && lastInboundAt > draftCreatedAt) {
+    return {
+      error: "lead_replied",
+      hint: "The lead replied after this draft was written. Reject it and reply in the Inbox instead.",
+    };
+  }
+  if (lastOutboundAt > 0 && draftCreatedAt > 0 && lastOutboundAt > draftCreatedAt) {
+    return {
+      error: "newer_outreach_sent",
+      hint: "A newer message was already sent after this draft was written. Nothing was sent.",
+    };
+  }
+  const awaitingReply = lastOutboundAt > 0 && (lastInboundAt === 0 || lastOutboundAt > lastInboundAt);
+  const kind = str(draft.kind) || "new";
+  if (awaitingReply && kind !== "follow_up") {
+    return {
+      error: "awaiting_reply",
+      hint: "This lead is already contacted and waiting for a reply. Only a due follow-up can be sent.",
+    };
+  }
+  return null;
 }
 
 export const vertical: VerticalRegistration = {
@@ -195,6 +287,10 @@ export const vertical: VerticalRegistration = {
       if (Object.keys(data).length === 0) return reply.status(400).send({ error: "nothing to update" });
 
       const updated = await db.deskLead.update({ where: { id }, data });
+      // Won, Lost or opted-out leads must not keep open email drafts.
+      if (updated.optOut === true || ["Won", "Lost"].includes(String(updated.stage ?? ""))) {
+        await rejectOpenEmailDrafts(db, workspaceId, id);
+      }
       reply.send({ lead: serialize(updated) });
     });
 
@@ -343,6 +439,28 @@ export const vertical: VerticalRegistration = {
         }
       }
 
+      // One open draft per lead and channel: edit or reject the open one first.
+      if (leadId) {
+        const existingOpen = await db.deskDraft.findFirst({
+          where: {
+            workspaceId,
+            leadId,
+            channel,
+            status: { in: ["pending", "approved"] },
+          },
+          orderBy: { createdAt: "desc" },
+        });
+        if (existingOpen) {
+          return reply.status(409).send({
+            error: "open_draft_exists",
+            hint: "This lead already has an open draft. Edit or reject it before creating another.",
+            draftId: existingOpen.id,
+          });
+        }
+      }
+
+      const rawKind = str(body.kind);
+      const kind = ["new", "follow_up", "reply"].includes(rawKind) ? rawKind : "new";
       const draft = await db.deskDraft.create({
         data: {
           workspaceId,
@@ -352,6 +470,7 @@ export const vertical: VerticalRegistration = {
           subject: optional(body.subject),
           body: text,
           agentId: AGENT_IDS.has(str(body.agentId)) ? str(body.agentId) : null,
+          kind,
           status: "pending",
         },
       });
@@ -438,6 +557,11 @@ export const vertical: VerticalRegistration = {
           });
         }
 
+        const guard = await draftSendGuard(db, workspaceId, lead.id, draft);
+        if (guard) {
+          return reply.status(409).send({ ...guard, draft: serialize(draft) });
+        }
+
         try {
           const sent = await services.email.send({
             to: String(lead.email),
@@ -496,7 +620,7 @@ export const vertical: VerticalRegistration = {
               where: { id: thread.id },
               data: {
                 lastActivityAt: now,
-                status: createdNewThread ? "open" : "replied",
+                status: !createdNewThread && thread.status === "needs_reply" ? "replied" : "open",
                 ...(thread.subject ? {} : { subject: typeof draft.subject === "string" ? draft.subject : null }),
               },
             });
@@ -507,6 +631,8 @@ export const vertical: VerticalRegistration = {
               where: { id: lead.id },
               data: { stage, lastContactAt: now },
             });
+            // Sending closes any other queued email draft for the same lead.
+            await rejectOpenEmailDrafts(db, workspaceId, lead.id, draft.id);
           }
           reply.send({ ok: true, channel, providerId: sent.id, draft: serialize(updated) });
           return;

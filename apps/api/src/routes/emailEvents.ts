@@ -124,7 +124,12 @@ async function handleDeliveryEvent(
       }
       // Stop every queued email draft for this lead; none should reach a dead box.
       await db.deskDraft.updateMany({
-        where: { workspaceId: draft.workspaceId, leadId: draft.leadId, channel: "email", status: "pending" },
+        where: {
+          workspaceId: draft.workspaceId,
+          leadId: draft.leadId,
+          channel: "email",
+          status: { in: ["pending", "approved"] },
+        },
         data: { status: "rejected" },
       });
     }
@@ -242,12 +247,20 @@ async function handleReceivedEvent(
     },
   });
 
-  let draft: { id: string } | null = null;
-  const pending = await db.deskDraft.findFirst({
-    where: { workspaceId, leadId: lead.id, status: "pending" },
-    select: { id: true },
+  // A reply supersedes any draft written before it: reject stale open drafts
+  // and answer in-thread instead. Never send the older cold/follow-up copy.
+  await db.deskDraft.updateMany({
+    where: {
+      workspaceId,
+      leadId: lead.id,
+      channel: "email",
+      status: { in: ["pending", "approved"] },
+    },
+    data: { status: "rejected" },
   });
-  if (!lead.optOut && !pending) {
+
+  let draft: { id: string } | null = null;
+  if (!lead.optOut) {
     const field = missingFields(lead)[0] ?? null;
     const profile = await loadProfile(db, workspaceId);
     const reply = receptionReplyDraft({
@@ -265,6 +278,7 @@ async function handleReceivedEvent(
         subject: reply.subject,
         body: reply.body,
         agentId: "reception",
+        kind: "reply",
         status: "pending",
       },
     });

@@ -426,6 +426,128 @@ export async function draftOutreach(input: OutreachInput): Promise<OutreachDraft
   }
 }
 
+export interface FollowUpInput extends OutreachInput {
+  previousSubject?: string | null;
+  previousBody?: string | null;
+  step?: number;
+}
+
+function followUpSubject(input: FollowUpInput): string {
+  const previous = String(input.previousSubject ?? "").trim().replace(/^re:\s*/i, "").slice(0, 130);
+  if (previous) return `Re: ${previous}`.slice(0, 140);
+  return subjectFor(input, input.persona?.type === "technical").slice(0, 140);
+}
+
+/**
+ * Deterministic, grounded follow-up copy. Used when no model answers and by
+ * the scheduled pipeline so follow-ups always read as follow-ups: they refer
+ * to the earlier note, add no invented facts and stop after closing the loop.
+ */
+export function followUpTemplate(input: FollowUpInput): { subject: string; body: string } {
+  const step = Math.max(0, Math.min(2, Math.floor(Number(input.step) || 0)));
+  const company = companyOf(input);
+  const technical = (input.persona?.type ?? "non_technical") === "technical";
+  const observation = fallbackObservation(input, technical);
+  const impacts = findingImpacts(input);
+  const point = observation || (impacts[0] ? asSentence(impacts[0]) : "");
+  const service = pickServiceLine(input, technical);
+  const signature = signatureLines(company);
+  const name = input.business.trim() || "your business";
+
+  if (step === 0) {
+    return {
+      subject: followUpSubject(input),
+      body: [
+        `Hi ${greetingName(input)},`,
+        "",
+        `Just following up on my earlier note about ${name}.${point ? ` ${point}` : ""}`,
+        "",
+        `If it is useful, ${service} No obligation — I can send a short outline first so you can judge the work before deciding.`,
+        "",
+        "Would that help?",
+        "",
+        "If this isn't relevant, just reply \"no\" and I won't follow up again.",
+        "",
+        ...signature,
+      ].join("\n"),
+    };
+  }
+  if (step === 1) {
+    return {
+      subject: followUpSubject(input),
+      body: [
+        `Hi ${greetingName(input)},`,
+        "",
+        `One more follow-up on my earlier note about ${name}.${point ? ` ${point}` : ""}`,
+        "",
+        `${service} If you want, I can send a short example of what I would fix first for ${name}.`,
+        "",
+        "Worth a look, or should I leave it with you?",
+        "",
+        ...signature,
+      ].join("\n"),
+    };
+  }
+  return {
+    subject: followUpSubject(input),
+    body: [
+      `Hi ${greetingName(input)},`,
+      "",
+      `I am closing the loop on my earlier note about ${name} so I do not keep nudging.`,
+      "",
+      `${service} If this is something you want to look at later, just reply "later" and I will check back then. If not, no reply is needed and I will leave it there.`,
+      "",
+      ...signature,
+    ].join("\n"),
+  };
+}
+
+export async function draftFollowUp(input: FollowUpInput): Promise<OutreachDraft> {
+  const fallback = (reason?: string) => ({
+    ...followUpTemplate(input),
+    provider: "template",
+    model: "grounded-followup-template",
+    ...(reason ? { fallbackReason: reason } : {}),
+  });
+  const hasGrounding = input.facts.length > 0 || input.evidence.length > 0 || findingImpacts(input).length > 0 || Boolean(input.company?.description);
+  if (!hasGrounding) return fallback("no_grounding");
+
+  const step = Math.max(0, Math.min(2, Math.floor(Number(input.step) || 0)));
+  const { system, user } = promptCommon(input, [
+    "You write short, polite follow-up emails for the company described below.",
+    "This is a follow-up to an earlier email that has not been answered. Reference the earlier note naturally; do not repeat the first pitch word for word and do not pretend the prospect replied.",
+  ]);
+  const taskUser = [
+    user,
+    "",
+    "EARLIER EMAIL SUBJECT",
+    input.previousSubject || "(none)",
+    "",
+    "EARLIER EMAIL BODY",
+    input.previousBody || "(not available)",
+    "",
+    "FOLLOW-UP STEP",
+    step === 0
+      ? "First follow-up: short, friendly check that the earlier note reached them, with one easy next step."
+      : step === 1
+        ? "Second follow-up: add one useful, truthful point or offer a short example; keep it brief and low pressure."
+        : "Final follow-up: close the loop politely, leave the door open and do not ask again.",
+    "",
+    "Task: write the follow-up email. Do not mention scores, Recon Cards, priority, data, automation, or that you are an AI.",
+  ].join("\n");
+
+  try {
+    const completion = await completeWithChain({ system, user: taskUser, temperature: 0.55, maxTokens: 420 });
+    const parsed = parseJsonDraft(completion.text);
+    if (!parsed) return fallback("unparseable_model_output");
+    const problem = validateOutreach(parsed.subject, parsed.body, input);
+    if (problem) return fallback(problem);
+    return { subject: parsed.subject.slice(0, 140), body: parsed.body, provider: completion.provider, model: completion.model };
+  } catch (error) {
+    return fallback(String((error as Error)?.message ?? error).slice(0, 120));
+  }
+}
+
 export async function reviseOutreach(input: RevisionInput): Promise<RevisionResult> {
   const { system: baseSystem, user } = promptCommon(input, [
     "You are the outreach copilot editing an existing first-touch email for the company described below.",
