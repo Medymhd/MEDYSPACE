@@ -42,6 +42,7 @@ import {
   type ConceptCopy,
 } from "../concepts/previewBuilder.js";
 import { buildConceptCopyPrompts, parseAndCleanConceptCopy } from "../concepts/copy.js";
+import { selectBestFreeModel } from "../modelIntelligence/selector.js";
 
 type Json = Record<string, unknown>;
 
@@ -436,6 +437,32 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     const providers = availableConceptProviders();
     const routing: Record<string, ModelSelection> = {};
     for (const task of CONCEPT_TASKS) routing[task] = selectBestModel(task, scoreRows, { available: providers });
+
+    if (body.preferFree === true) {
+      try {
+        const freeScan = await selectBestFreeModel(db, workspaceId, {
+          task: "concept.copy",
+          autoScan: body.autoScanModels !== false,
+          maxAgeMinutes: Number.isFinite(Number(body.modelMaxAgeMinutes)) ? Number(body.modelMaxAgeMinutes) : 60,
+        });
+        const chosen = freeScan.selected;
+        if (chosen) {
+          routing["concept.copy"] = {
+            task: "concept.copy",
+            provider: chosen.providerKey as ConfiguredProvider,
+            model: chosen.modelId,
+            uiUxScore: chosen.evidence === "measured_ranking" ? chosen.score : null,
+            reliabilityScore: null,
+            accessibilityScore: null,
+            reason: "free_task_scan",
+            candidatesConsidered: freeScan.candidatesConsidered,
+            notes: `Selected by pre-task free model scan (${chosen.evidence}, score ${chosen.score}${chosen.evidence === "catalogue_fit_unbenchmarked" ? ", provisional/catalogue-fit" : ""}; ${chosen.reasons.slice(0, 2).join("; ")}).`,
+          };
+        }
+      } catch {
+        // Keep scoreboard selection if pre-task scan fails.
+      }
+    }
 
     const profile = await loadProfile(db, workspaceId).catch(() => null);
     const generated = await generateConceptCopy({

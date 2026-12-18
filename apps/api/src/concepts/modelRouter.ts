@@ -48,7 +48,7 @@ export interface ModelSelection {
   uiUxScore: number | null;
   reliabilityScore: number | null;
   accessibilityScore: number | null;
-  reason: "scoreboard" | "fallback_unranked" | "no_provider_configured";
+  reason: "scoreboard" | "fallback_unranked" | "no_provider_configured" | "free_task_scan";
   candidatesConsidered: number;
   notes: string;
 }
