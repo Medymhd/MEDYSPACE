@@ -3,6 +3,17 @@
  * section library. These are premium primitives — not fixed page templates.
  * The concept director composes a storyboard per business from this system.
  */
+export interface ArtPalette {
+  bg: string;
+  surface: string;
+  ink: string;
+  muted: string;
+  accent: string;
+  accentInk: string;
+  line: string;
+  glow: string;
+}
+
 export interface ArtDirection {
   key: string;
   label: string;
@@ -10,16 +21,9 @@ export interface ArtDirection {
   bestFor: string[];
   mood: string;
   fonts: { display: string; body: string; mono?: string; google: string };
-  palette: {
-    bg: string;
-    surface: string;
-    ink: string;
-    muted: string;
-    accent: string;
-    accentInk: string;
-    line: string;
-    glow: string;
-  };
+  /** Paper (default) palette. Every concept ships paper-first with a client dark toggle. */
+  palette: ArtPalette;
+  darkPalette: ArtPalette;
   shape: { radius: string; cardRadius: string; buttonRadius: string };
   motion: { pace: "slow" | "measured" | "energetic"; ease: string; reveal: "rise" | "fade" | "clip" };
   hero: { align: "left" | "center" | "split"; kickerCase: "upper" | "sentence"; headlineScale: string };
@@ -48,6 +52,16 @@ export const ART_DIRECTIONS: Record<string, ArtDirection> = {
       google: "family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500",
     },
     palette: {
+      bg: "#f5f6f4",
+      surface: "#ffffff",
+      ink: "#0b1117",
+      muted: "#5b6774",
+      accent: "#0d7468",
+      accentInk: "#f7fffc",
+      line: "rgba(11,17,23,0.14)",
+      glow: "rgba(13,116,104,0.18)",
+    },
+    darkPalette: {
       bg: "#07090c",
       surface: "#0e131a",
       ink: "#f4f7fa",
@@ -55,7 +69,7 @@ export const ART_DIRECTIONS: Record<string, ArtDirection> = {
       accent: "#b9f5e5",
       accentInk: "#07110f",
       line: "rgba(255,255,255,0.13)",
-      glow: "rgba(147, 224, 255, 0.24)",
+      glow: "rgba(147,224,255,0.24)",
     },
     shape: { radius: "0px", cardRadius: "18px", buttonRadius: "999px" },
     motion: { pace: "measured", ease: "cubic-bezier(.22,1,.36,1)", reveal: "rise" },
@@ -84,6 +98,16 @@ export const ART_DIRECTIONS: Record<string, ArtDirection> = {
       line: "rgba(24,20,16,0.16)",
       glow: "rgba(169,79,44,0.2)",
     },
+    darkPalette: {
+      bg: "#17130f",
+      surface: "#211b15",
+      ink: "#f7efe3",
+      muted: "#b8a996",
+      accent: "#e59365",
+      accentInk: "#21130b",
+      line: "rgba(247,239,227,0.16)",
+      glow: "rgba(229,147,101,0.22)",
+    },
     shape: { radius: "0px", cardRadius: "2px", buttonRadius: "999px" },
     motion: { pace: "slow", ease: "cubic-bezier(.16,1,.3,1)", reveal: "clip" },
     hero: { align: "split", kickerCase: "upper", headlineScale: "clamp(3.4rem, 9vw, 9rem)" },
@@ -111,6 +135,16 @@ export const ART_DIRECTIONS: Record<string, ArtDirection> = {
       accentInk: "#fff9f3",
       line: "rgba(12,27,63,0.14)",
       glow: "rgba(255,91,55,0.22)",
+    },
+    darkPalette: {
+      bg: "#08142e",
+      surface: "#0f1f46",
+      ink: "#f5f7ff",
+      muted: "#9faece",
+      accent: "#ff7656",
+      accentInk: "#210c06",
+      line: "rgba(245,247,255,0.16)",
+      glow: "rgba(255,118,86,0.25)",
     },
     shape: { radius: "0px", cardRadius: "24px", buttonRadius: "16px" },
     motion: { pace: "energetic", ease: "cubic-bezier(.2,.9,.2,1)", reveal: "rise" },
