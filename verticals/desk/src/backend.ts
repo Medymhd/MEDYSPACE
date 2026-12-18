@@ -290,7 +290,7 @@ export const vertical: VerticalRegistration = {
 
       const updated = await db.deskLead.update({ where: { id }, data });
       // Opted-out, Won/Lost or demoted clients keep no open email drafts.
-      if (updated.optOut === true || updated.demoted === true || ["Won", "Lost"].includes(String(updated.stage ?? "")))
+      if (updated.optOut === true || updated.demoted === true || ["Won", "Lost"].includes(String(updated.stage ?? ""))) {
         await rejectOpenEmailDrafts(db, workspaceId, id);
       }
       reply.send({ lead: serialize(updated) });
