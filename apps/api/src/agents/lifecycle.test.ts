@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { PrismaClient } from "@prisma/client";
 import { dueFollowUpStep, loadConversationState, type ConversationState } from "./lifecycle.js";
 import { scoreLead } from "./pipeline.js";
-import { followUpTemplate } from "./outreach.js";
+import { followUpTemplate, validateOutreach } from "./outreach.js";
 
 const DAY = 86_400_000;
 
@@ -99,6 +99,41 @@ test("follow-up template reads as a follow-up to the prior email, not new outrea
   });
   assert.match(last.subject, /^Re: Turn dental searches into bookings$/);
   assert.match(last.body, /closing the loop/i);
+});
+
+test("outreach may quote published guide rates but rejects invented prices", () => {
+  const input = {
+    business: "Vimak Dental Centre",
+    evidence: ["No live website found for Vimak Dental Centre."],
+    findings: [{ title: "No website found yet", plainImpact: "Customers searching for the business cannot find a website that turns interest into enquiries or sales." }],
+    offer: "website",
+    channel: "email",
+    persona: { type: "non_technical" as const, confidence: 0.55, signals: [], label: "Owner / operator" },
+    company: {
+      name: "MEDYSPACE",
+      description: "We build websites that turn visits into enquiries.",
+      offers: ["Free homepage concept"],
+      signature: "Medy\nMEDYSPACE",
+    },
+    facts: [
+      {
+        kind: "fact",
+        title: "Website packages & guide rates",
+        body: "Landing Page from KES 30,000; Presence Starter from KES 45,000; Business Growth from KES 75,000. Final pricing depends on scope and is confirmed in a written quote.",
+      },
+    ],
+  };
+
+  const body =
+    "Hi Vimak Dental Centre team,\n\nI could not find a live website for Vimak Dental Centre, so customers searching for you may not see what you offer. We can build a Landing Page from KES 30,000; this is a guide rate and final pricing depends on scope and your needs. Would a short outline be useful?\n\nMedy";
+  assert.equal(validateOutreach("A website for Vimak Dental Centre", body, input), null);
+
+  const invented =
+    "Hi Vimak Dental Centre team,\n\nI could not find a live website for Vimak Dental Centre, so customers searching for you may not see what you offer. We can build a Landing Page from KES 20,000; this is a guide rate and final pricing depends on scope and your needs. Would a short outline be useful?\n\nMedy";
+  assert.equal(
+    validateOutreach("A website for Vimak Dental Centre", invented, input),
+    "risky_claim:unverified_price",
+  );
 });
 
 test("conversation state distinguishes awaiting reply from needs reply and falls back to legacy sent drafts", async () => {

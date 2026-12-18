@@ -79,10 +79,41 @@ const RISKY_CLAIM_PATTERNS: RegExp[] = [
   /\btrusted by \d/i,
   /\b(thousands|hundreds) of (clients|customers|businesses)\b/i,
   /\b\d+(\.\d+)?\s?%/,
-  /\b(ksh|kes|usd|\$)\s?\d/i,
   /\b(revolutionary|game[- ]changing|unlock|supercharge|elevate your|10x)\b/i,
   /\b(high[- ]performance|cutting[- ]edge|industry[- ]leading|world[- ]class|best[- ]in[- ]class)\b/i,
 ];
+
+const CURRENCY_MENTION = /\b(kes|ksh|usd)\s?(\d[\d,]*(?:\.\d+)?)\s?(k)?\b|\$\s?(\d[\d,]*(?:\.\d+)?)\s?(k)?\b/gi;
+
+function currencyAmounts(text: string): Set<string> {
+  const amounts = new Set<string>();
+  for (const match of String(text ?? "").matchAll(CURRENCY_MENTION)) {
+    const currency = /^\$|usd/i.test(match[0]) ? "USD" : "KES";
+    const raw = (match[2] ?? match[4] ?? "").replace(/,/g, "");
+    const value = Number(raw);
+    if (!Number.isFinite(value)) continue;
+    const multiplier = (match[3] ?? match[5] ?? "").toLowerCase() === "k" ? 1000 : 1;
+    amounts.add(`${currency}:${Math.round(value * multiplier)}`);
+  }
+  return amounts;
+}
+
+/**
+ * Allow published guide rates from the workspace facts/offers, but reject
+ * invented prices. The model may quote only amounts actually published.
+ */
+function hasUnverifiedPrice(text: string, input: OutreachInput): boolean {
+  const mentioned = currencyAmounts(text);
+  if (!mentioned.size) return false;
+  const grounding = [
+    input.company?.description ?? "",
+    ...(input.company?.offers ?? []),
+    ...input.facts.map((fact) => `${fact.title} ${fact.body}`),
+  ].join("\n");
+  const allowed = currencyAmounts(grounding);
+  for (const amount of mentioned) if (!allowed.has(amount)) return true;
+  return false;
+}
 
 const BANNED_PHRASES: RegExp[] = [
   /i hope this (e-mail|email|message)? ?finds you well/i,
@@ -312,6 +343,7 @@ export function validateOutreach(subject: string, body: string, input: OutreachI
   const all = `${subject}\n${body}`;
   for (const pattern of BANNED_PHRASES) if (pattern.test(all)) return `banned_phrase:${pattern.source}`;
   for (const pattern of RISKY_CLAIM_PATTERNS) if (pattern.test(all)) return `risky_claim:${pattern.source}`;
+  if (hasUnverifiedPrice(all, input)) return "risky_claim:unverified_price";
   const persona = input.persona?.type ?? "non_technical";
   if (persona !== "technical" && PLAIN_JARGON.test(all)) return "jargon_for_non_technical_reader";
   const lower = all.toLowerCase();
@@ -344,6 +376,8 @@ function promptCommon(input: OutreachInput, systemHeader: string[]): { system: s
     `Company: ${company.name}. ${company.description ?? ""}`.trim(),
     offers.length ? `What the company offers: ${offers.join("; ")}.` : "",
     "Use only the company facts, verified findings and evidence supplied. Never invent clients, metrics, prices, guarantees, awards, rankings, deadlines or capabilities.",
+    "Published prices: you may mention a price ONLY when that exact amount appears in the company facts or offers. Present it as an indicative guide rate and say final pricing depends on scope and the client's needs. Never invent, discount, guarantee or commit to a price. Keep cold first-touch emails focused on one point; do not list a full price menu.",
+    "Offer selection: for a high-opportunity lead with no usable website, a free homepage concept may be offered ? delivered only after the lead replies or opts in. For a live site with specific findings, prefer a free conversion or visibility check. For lower-fit or micro businesses, offer a free check or starter guide, not custom design work. For corporate or enterprise leads, avoid free spec work and offer a paid discovery/audit or a short call. Never promise free work beyond the recorded offer.",
     "Voice: warm, direct, human, specific, like a sharp account manager — not an engineer and not a brochure.",
     "Focus the message on discovery and sales: how the prospect gets found and turns visitors/enquiries into customers. If their website cannot convert visits into leads or sales, say respectfully that it needs some work — never insult them.",
     "Keep it short (70-130 words in the body), one observation, one relevant offer, one easy ask. No emoji, no markdown headings, no 'I hope this finds you well', no placeholders like [Name].",
