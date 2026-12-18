@@ -264,6 +264,7 @@ export const vertical: VerticalRegistration = {
           notes: optional(body.notes),
           ownerAgent: AGENT_IDS.has(str(body.ownerAgent)) ? str(body.ownerAgent) : null,
           optOut: body.optOut === true,
+          demoted: body.demoted === true,
         },
       });
       reply.status(201).send({ lead: serialize(lead) });
@@ -283,12 +284,13 @@ export const vertical: VerticalRegistration = {
         if (key in body) data[key] = optional(body[key]);
       }
       if ("optOut" in body) data.optOut = body.optOut === true;
+      if ("demoted" in body) data.demoted = body.demoted === true;
       if ("ownerAgent" in body) data.ownerAgent = AGENT_IDS.has(str(body.ownerAgent)) ? str(body.ownerAgent) : null;
       if (Object.keys(data).length === 0) return reply.status(400).send({ error: "nothing to update" });
 
       const updated = await db.deskLead.update({ where: { id }, data });
-      // Won, Lost or opted-out leads must not keep open email drafts.
-      if (updated.optOut === true || ["Won", "Lost"].includes(String(updated.stage ?? ""))) {
+      // Opted-out, Won/Lost or demoted clients keep no open email drafts.
+      if (updated.optOut === true || updated.demoted === true || ["Won", "Lost"].includes(String(updated.stage ?? "")))
         await rejectOpenEmailDrafts(db, workspaceId, id);
       }
       reply.send({ lead: serialize(updated) });

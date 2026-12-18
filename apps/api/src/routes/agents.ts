@@ -73,6 +73,12 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
     const lead = await db.deskLead.findFirst({ where: { id, workspaceId } });
     if (!lead) return reply.status(404).send({ error: "lead_not_found" });
     if (lead.optOut === true) return reply.status(409).send({ error: "lead_opted_out" });
+    if (lead.demoted === true) {
+      return reply.status(409).send({
+        error: "lead_demoted",
+        hint: "This client has been demoted from target accounts. Restore target status before drafting.",
+      });
+    }
     if (!lead.email) {
       return reply.status(409).send({ error: "no_email", hint: "Add an email address to the lead before drafting an email." });
     }
@@ -458,7 +464,7 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
 
     let draft = null;
     const field = missing[0];
-    if (field && !updated.optOut && updated.email) {
+    if (field && !updated.optOut && !updated.demoted && updated.email) {
       const channel = "email";
       const drafted = qualificationDraft({ business: updated.business, field, channel });
       const state = await loadConversationState(db, workspaceId, id);

@@ -186,6 +186,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     replyDrafts: 0,
     followupDrafts: 0,
     skippedOptOut: 0,
+    skippedDemoted: 0,
     skippedEmailBlocked: 0,
     skippedNoContact: 0,
     skippedNoEmailChannel: 0,
@@ -210,6 +211,10 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
 
     if (lead.optOut) {
       stats.skippedOptOut += 1;
+      continue;
+    }
+    if (lead.demoted) {
+      stats.skippedDemoted += 1;
       continue;
     }
 
@@ -371,7 +376,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     `${stats.replyDrafts} reply draft(s) created.`,
     `${stats.followupDrafts} follow-up draft(s) created.`,
     `${stats.skippedOpenDraft} already have an open draft; ${stats.skippedAwaitingReply} contacted and awaiting a reply.`,
-    `${stats.skippedOptOut} opted out, ${stats.skippedEmailBlocked} with blocked email, ${stats.skippedNoContact} with no contact route, ${stats.skippedNoEmailChannel} without an email address on the connected channel.`,
+    `${stats.skippedOptOut} opted out, ${stats.skippedDemoted} demoted from target accounts, ${stats.skippedEmailBlocked} with blocked email, ${stats.skippedNoContact} with no contact route, ${stats.skippedNoEmailChannel} without an email address on the connected channel.`,
     "All drafts are pending human approval; nothing was sent.",
   ].join(" ");
 
