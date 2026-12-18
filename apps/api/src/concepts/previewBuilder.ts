@@ -8,6 +8,7 @@
  */
 import type { ArtDirection } from "./designSystem.js";
 import { ART_DIRECTIONS, SIGNATURE_MOMENTS } from "./designSystem.js";
+import { cardIcon, themeDetails, themeIcon } from "./themeVisuals.js";
 
 export interface ConceptCopy {
   eyebrow: string;
@@ -284,12 +285,19 @@ export function validateConceptCopy(copy: ConceptCopy): { ok: true } | { ok: fal
 
 function directionCss(d: ArtDirection, momentKey: string): string {
   const p = d.palette;
-  return `
-:root{
-  --bg:${p.bg};--surface:${p.surface};--ink:${p.ink};--muted:${p.muted};--accent:${p.accent};--accent-ink:${p.accentInk};--line:${p.line};--glow:${p.glow};
+  const dark = d.darkPalette;
+  const common = `
   --display:"${d.fonts.display}",system-ui,sans-serif;--body:"${d.fonts.body}",system-ui,sans-serif;--mono:${d.fonts.mono ? `"${d.fonts.mono}",ui-monospace,monospace` : "ui-monospace,monospace"};
   --radius:${d.shape.radius};--card-radius:${d.shape.cardRadius};--btn-radius:${d.shape.buttonRadius};
-  --ease:${d.motion.ease};--headline:${d.hero.headlineScale};
+  --ease:${d.motion.ease};--headline:${d.hero.headlineScale};`;
+  return `
+:root{
+  color-scheme:light;
+  --bg:${p.bg};--surface:${p.surface};--ink:${p.ink};--muted:${p.muted};--accent:${p.accent};--accent-ink:${p.accentInk};--line:${p.line};--glow:${p.glow};${common}
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:${dark.bg};--surface:${dark.surface};--ink:${dark.ink};--muted:${dark.muted};--accent:${dark.accent};--accent-ink:${dark.accentInk};--line:${dark.line};--glow:${dark.glow};
 }
 `;
 }
@@ -357,6 +365,7 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
   const momentKey = SIGNATURE_MOMENTS[input.momentKey] ? input.momentKey : "spatial_orbit";
   const tier = input.tier === "flagship" ? "flagship" : "signature";
   const safeAssets = (Array.isArray(input.assets) ? input.assets : []).filter(validAsset).slice(0, 8);
+  const theme = themeDetails(input.category);
   const logoAsset = safeAssets.find((a) => a.kind === "logo") ?? safeAssets.find((a) => a.kind === "brand");
   const photoAssets = safeAssets.filter((a) => a !== logoAsset && a.kind !== "logo").slice(0, 6);
   const momentMarkup = momentKey === "kinetic_type" ? kineticMarkup(copy) : momentKey === "editorial_collage" ? collageMarkup(copy) : orbitMarkup();
@@ -366,24 +375,60 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
   const brandMark = logoAsset
     ? `<span class="brand-mark brand-mark--asset"><img src="${esc(logoAsset.dataUrl)}" alt="${esc(business)} logo"></span>`
     : `<span class="brand-mark">${esc(business.slice(0, 1).toUpperCase())}</span>`;
-  const galleryAssets = photoAssets.length >= 2 ? photoAssets : [];
-  const closingIndex = galleryAssets.length ? "05" : "04";
-  const galleryMarkup = galleryAssets.length
-    ? `
+  const galleryPhotos = photoAssets.slice(0, 5);
+  const themePanels = theme.panels.slice(0, Math.min(3, Math.max(1, 3 - galleryPhotos.length)));
+  const closingIndex = "07";
+  const galleryPhotoMarkup = galleryPhotos.map((asset, i) => `<figure class="gallery-item gallery-item--${i} reveal" style="--delay:${i * 60}ms"><img src="${esc(asset.dataUrl)}" alt="${esc(assetAlt(asset, business))}" loading="lazy" decoding="async"></figure>`).join("");
+  const galleryThemeMarkup = themePanels.map((panel, i) => `<figure class="gallery-item gallery-item--theme gallery-item--theme-${i} reveal" style="--delay:${(galleryPhotos.length + i) * 70}ms">${panel.svg}<figcaption><b>${esc(panel.title)}</b><span>${esc(panel.caption)}</span></figcaption></figure>`).join("");
+  const galleryMarkup = `
   <section class="section section-rule" id="gallery" aria-labelledby="gallery-title">
     <div class="wrap">
       <div class="section-head reveal">
         <div>
-          <div class="kicker-row"><span class="mono index">04</span><span class="mono">A closer look</span></div>
-          <h2 id="gallery-title">A closer look.</h2>
+          <div class="kicker-row"><span class="mono index">05</span><span class="mono">${esc(theme.label)} · in detail</span></div>
+          <h2 id="gallery-title">${esc(theme.galleryTitle)}</h2>
         </div>
-        <p>Real moments and details shared by ${esc(business)}.</p>
+        <p>${esc(theme.galleryIntro)}</p>
       </div>
-      <div class="gallery-grid">
-        ${galleryAssets.map((asset, i) => `<figure class="gallery-item gallery-item--${i % 4} reveal" style="--delay:${i * 60}ms"><img src="${esc(asset.dataUrl)}" alt="${esc(assetAlt(asset, business))}" loading="lazy" decoding="async"></figure>`).join("")}
+      <div class="gallery-grid">${galleryPhotoMarkup}${galleryThemeMarkup}</div>
+    </div>
+  </section>`;
+
+  const expectationCards = theme.expectations.slice(0, 4).map((item, i) => `
+          <article class="experience-card reveal" style="--delay:${i * 60}ms">
+            <span class="card-icon">${cardIcon(input.category, i)}</span>
+            <h3>${esc(item.title)}</h3>
+            <p>${esc(item.body)}</p>
+          </article>`).join("");
+  const experienceMarkup = `
+  <section class="section section-rule" id="experience" aria-labelledby="experience-title">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div>
+          <div class="kicker-row"><span class="mono index">03</span><span class="mono">The experience</span></div>
+          <h2 id="experience-title">${esc(theme.experienceTitle)}</h2>
+        </div>
+        <p>${esc(theme.experienceIntro)}</p>
+      </div>
+      <div class="experience-grid">${expectationCards}
       </div>
     </div>
-  </section>` : "";
+  </section>`;
+
+  const faqMarkup = `
+  <section class="section section-rule" id="faq" aria-labelledby="faq-title">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div>
+          <div class="kicker-row"><span class="mono index">06</span><span class="mono">Good to know</span></div>
+          <h2 id="faq-title">${esc(theme.faqTitle)}</h2>
+        </div>
+        <p>Clear answers before you reach out. Still unsure? Send a short question and the team will help.</p>
+      </div>
+      <div class="faq-list">${theme.faqs.slice(0, 4).map((faq, i) => `<details class="faq-item reveal" style="--delay:${i * 50}ms"${i === 0 ? " open" : ""}><summary>${esc(faq.q)}</summary><p>${esc(faq.a)}</p></details>`).join("")}
+      </div>
+    </div>
+  </section>`;
   const email = String(input.email ?? "").trim();
   const phone = String(input.phone ?? "").trim();
   const website = String(input.website ?? "").trim();
@@ -396,7 +441,7 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
 
   const serviceCards = copy.services.slice(0, 4).map((s, i) => `
           <article class="service-card reveal" style="--delay:${i * 70}ms">
-            <span class="index mono">${String(i + 1).padStart(2, "0")}</span>
+            <div class="card-top"><span class="index mono">${String(i + 1).padStart(2, "0")}</span><span class="card-icon">${cardIcon(input.category, i)}</span></div>
             <h3>${esc(s.title)}</h3>
             <p>${esc(s.body)}</p>
           </article>`).join("");
@@ -408,7 +453,7 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
   const metaBits = [input.category ? displayName(input.category) : "", input.city ?? ""].filter(Boolean).map(esc);
 
   const html = `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="paper">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -506,7 +551,14 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
 .services-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:48px}
 .service-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--card-radius);padding:28px;min-height:230px;display:flex;flex-direction:column;gap:14px;transition:transform .45s var(--ease),border-color .45s}
 .service-card:hover{transform:translateY(-6px);border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
-.service-card .index{color:var(--accent)}
+.theme-toggle{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:color-mix(in srgb,var(--surface) 72%,transparent);color:var(--ink);padding:10px 12px;border-radius:var(--btn-radius);font:600 .74rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;cursor:pointer;transition:border-color .25s,transform .25s var(--ease)}
+.theme-toggle:hover{border-color:var(--accent);transform:translateY(-1px)}
+.theme-dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--glow)}
+.category-icon{display:inline-grid;place-items:center;width:24px;height:24px;color:var(--accent);flex:0 0 auto}
+.category-icon svg{width:100%;height:100%}
+.card-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.card-icon{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:12px;background:color-mix(in srgb,var(--accent) 12%,var(--surface));color:var(--accent);border:1px solid var(--line);flex:0 0 auto}
+.service-card .card-top .index{color:var(--accent)}
 .service-card h3{font-family:var(--display);font-size:clamp(1.3rem,1.8vw,1.75rem);line-height:1.1;letter-spacing:-.03em;margin:8px 0 0;font-weight:600}
 .service-card p{margin:0;color:var(--muted);line-height:1.65;font-size:.96rem}
 .section-head{display:flex;justify-content:space-between;align-items:flex-end;gap:30px;flex-wrap:wrap}
@@ -552,6 +604,25 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
 .gallery-item--3{grid-column:span 4}
 .gallery-item--4{grid-column:span 4}
 .gallery-item--5{grid-column:span 12;aspect-ratio:21/9}
+.gallery-item--theme{position:relative;background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 13%,var(--surface)),var(--surface) 62%);padding:0}
+.gallery-item--theme svg{width:100%;height:100%;display:block}
+.gallery-item--theme figcaption{position:absolute;left:0;right:0;bottom:0;padding:28px 18px 14px;background:linear-gradient(to top,color-mix(in srgb,var(--bg) 94%,transparent),transparent);display:grid;gap:3px;pointer-events:none}
+.gallery-item--theme figcaption b{font-family:var(--display);font-size:clamp(1rem,1.4vw,1.3rem);letter-spacing:-.02em;line-height:1.1;color:var(--ink)}
+.gallery-item--theme figcaption span{font-size:.76rem;color:var(--muted);line-height:1.35;max-width:34ch}
+.gallery-item--theme-0{grid-column:span 6;aspect-ratio:4/3}
+.gallery-item--theme-1{grid-column:span 6;aspect-ratio:4/3}
+.gallery-item--theme-2{grid-column:span 12;aspect-ratio:16/7}
+.experience-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:48px}
+.experience-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--card-radius);padding:26px 24px;display:flex;flex-direction:column;gap:10px}
+.experience-card h3{font-family:var(--display);font-size:clamp(1.1rem,1.5vw,1.35rem);letter-spacing:-.025em;line-height:1.12;margin:6px 0 0;font-weight:600}
+.experience-card p{margin:0;color:var(--muted);line-height:1.62;font-size:.92rem}
+.faq-list{margin-top:42px;border-top:1px solid var(--line)}
+.faq-item{border-bottom:1px solid var(--line);padding:0}
+.faq-item summary{list-style:none;cursor:pointer;position:relative;padding:24px 54px 24px 0;font-family:var(--display);font-size:clamp(1.05rem,1.7vw,1.38rem);line-height:1.25;letter-spacing:-.025em;font-weight:500}
+.faq-item summary::-webkit-details-marker{display:none}
+.faq-item summary::after{content:"+";position:absolute;right:6px;top:50%;transform:translateY(-50%);color:var(--accent);font-family:var(--mono);font-size:1.25rem;line-height:1}
+.faq-item[open] summary::after{content:"−"}
+.faq-item p{margin:0;padding:0 0 24px;color:var(--muted);line-height:1.72;max-width:62rem;font-size:.96rem}
 .tier-flagship .hero-visual{will-change:transform;transition:transform .35s cubic-bezier(.16,1,.3,1)}
 .tier-flagship .service-card{position:relative;overflow:hidden}
 .tier-flagship .service-card::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .4s;background:radial-gradient(460px circle at var(--mx,50%) var(--my,50%),var(--glow),transparent 45%)}
@@ -603,6 +674,9 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
   .direction-editorial_luxury .hero-photo{width:48%}
   .gallery-item--0,.gallery-item--1,.gallery-item--2,.gallery-item--3,.gallery-item--4{grid-column:span 6}
   .gallery-item--5{grid-column:span 12}
+  .gallery-item--theme-0,.gallery-item--theme-1{grid-column:span 6}
+  .gallery-item--theme-2{grid-column:span 12;aspect-ratio:16/9}
+  .experience-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:560px){
   .wrap{width:min(100% - 32px,1240px)}
@@ -619,6 +693,9 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
   .collage-frame--front{width:62%}
   .preview-badge{right:10px;bottom:10px;font-size:.58rem;padding:8px 10px}
   .gallery-item--0,.gallery-item--1,.gallery-item--2,.gallery-item--3,.gallery-item--4,.gallery-item--5{grid-column:span 12;aspect-ratio:4/3}
+  .gallery-item--theme-0,.gallery-item--theme-1,.gallery-item--theme-2{grid-column:span 12;aspect-ratio:4/3}
+  .experience-grid{grid-template-columns:1fr}
+  .theme-toggle{padding:8px 9px;font-size:.62rem}
   .hero-photo{width:40%}
   .direction-editorial_luxury .hero-photo{width:44%}
 }
@@ -641,17 +718,21 @@ ${tier === "flagship" ? '<div class="cursor-glow" aria-hidden="true"></div>' : "
       <a href="#story">Story</a>
       <a href="#services">Services</a>
       <a href="#approach">Approach</a>
-      ${galleryAssets.length ? '<a href="#gallery">Gallery</a>' : ""}
+      <a href="#gallery">Gallery</a>
+      <a href="#faq">FAQ</a>
       <a href="#contact">Contact</a>
     </nav>
-    <a class="nav-cta" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">↗</span></a>
+    <div class="row" style="display:flex;align-items:center;gap:8px">
+      <button class="theme-toggle" type="button" aria-label="Switch between paper and dark theme" aria-pressed="false"><span class="theme-dot" aria-hidden="true"></span><span class="theme-label">Dark</span></button>
+      <a class="nav-cta" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">↗</span></a>
+    </div>
   </div>
 </header>
 <main id="main">
   <section class="hero" aria-labelledby="hero-title">
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <span class="mono eyebrow">${esc(copy.eyebrow)}</span>
+        <span class="mono eyebrow"><span class="category-icon" aria-hidden="true">${themeIcon(input.category)}</span>${esc(copy.eyebrow)}</span>
         <h1 id="hero-title">${esc(copy.headline)} <span class="accent">${esc(copy.headlineAccent)}</span></h1>
         <p class="hero-sub">${esc(copy.subheadline)}</p>
         <div class="hero-actions">
@@ -693,12 +774,13 @@ ${tier === "flagship" ? '<div class="cursor-glow" aria-hidden="true"></div>' : "
       </div>
     </div>
   </section>
+${experienceMarkup}
 
   <section class="section section-rule" id="approach" aria-labelledby="approach-title">
     <div class="wrap">
       <div class="section-head reveal">
         <div>
-          <div class="kicker-row"><span class="mono index">03</span><span class="mono">How it works</span></div>
+          <div class="kicker-row"><span class="mono index">04</span><span class="mono">How it works</span></div>
           <h2 id="approach-title">${esc(copy.approachTitle)}</h2>
         </div>
         <p>${esc(copy.approachIntro)}</p>
@@ -708,6 +790,7 @@ ${tier === "flagship" ? '<div class="cursor-glow" aria-hidden="true"></div>' : "
     </div>
   </section>
 ${galleryMarkup}
+${faqMarkup}
 
   <section class="editorial-band" aria-label="Brand statement">
     <div class="wrap">
@@ -742,6 +825,25 @@ ${galleryMarkup}
 <div class="preview-badge">${esc(input.conceptLabel ?? "Concept preview")}</div>
 <script>
 (() => {
+  const root = document.documentElement;
+  const themeBtn = document.querySelector('.theme-toggle');
+  const themeLabel = document.querySelector('.theme-label');
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const applyTheme = (theme, save) => {
+    const next = theme === 'dark' ? 'dark' : 'paper';
+    root.setAttribute('data-theme', next);
+    if (themeBtn) themeBtn.setAttribute('aria-pressed', String(next === 'dark'));
+    if (themeLabel) themeLabel.textContent = next === 'dark' ? 'Paper' : 'Dark';
+    if (themeMeta) themeMeta.setAttribute('content', getComputedStyle(root).getPropertyValue('--bg').trim() || (next === 'dark' ? '#07090c' : '#f5f6f4'));
+    if (save) { try { localStorage.setItem('medyspace-concept-theme', next); } catch (e) { /* private mode */ } }
+  };
+  let savedTheme = 'paper';
+  try { savedTheme = localStorage.getItem('medyspace-concept-theme') === 'dark' ? 'dark' : 'paper'; } catch (e) { /* private mode */ }
+  applyTheme(savedTheme, false);
+  if (themeBtn) themeBtn.addEventListener('click', () => {
+    applyTheme(root.getAttribute('data-theme') === 'dark' ? 'paper' : 'dark', true);
+  });
+
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const header = document.querySelector('.site-header');
   const onScroll = () => { if (header) header.classList.toggle('scrolled', window.scrollY > 24); };
@@ -864,6 +966,7 @@ export function inspectConceptPreview(
   add("title_desc", "Title and description", has(/<title>[^<]{8,}<\/title>/) && has(/<meta name="description" content="[^"]{20,}"/), "Title and meta description generated.");
   add("semantic", "Semantic structure", has(/<main\b/) && has(/<h1\b/) && has(/<section\b/) && has(/<footer\b/), "Header/main/section/footer and single H1 present.");
   add("a11y", "Accessibility basics", has(/class="skip-link"/) && has(/:focus-visible/) && has(/prefers-reduced-motion:reduce/), "Skip link, focus styles and reduced-motion rules included.");
+  add("theme_switch", "Paper-first theme + dark toggle", has(/class="theme-toggle"/) && has(/html\[data-theme="dark"\]/) && has(/localStorage\.getItem\('medyspace-concept-theme'\)/), "Paper palette is default with a persistent client paper/dark switcher.");
   add("contact", "Contact route", has(/mailto:|tel:|href="#contact"/), "At least one working next-step route exists.");
   add("motion", "Signature motion", has(new RegExp(`moment-${momentKey}`)), `Signature moment ${momentKey} wired into the preview.`);
   add("copy", "Approved copy checks", validateConceptCopy(copy).ok, "Copy passed risky-claim, price, placeholder and length checks.");

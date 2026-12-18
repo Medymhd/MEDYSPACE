@@ -119,7 +119,17 @@ test("fallback concept copy passes grounded checks and preview is responsive, ac
   assert.match(html, /id="orbit-canvas"/);
   assert.match(html, /mailto:hello@vimak\.co\.ke/);
   assert.doesNotMatch(html, /<script[^>]+src=/i);
+  assert.match(html, /data-theme="paper"/);
+  assert.match(html, /class="theme-toggle"/);
+  assert.match(html, /html\[data-theme="dark"\]/);
+  assert.match(html, /id="experience"/);
+  assert.match(html, /id="gallery"/);
+  assert.match(html, /id="faq"/);
+  assert.match(html, /Dental care · in detail/);
+  assert.match(html, /What a visit should feel like/);
+  assert.match(html, /How do I book an appointment\?/);
   const qa = inspectConceptPreview(html, copy, "spatial_orbit");
+  assert.ok(qa.checks.some((c) => c.id === "theme_switch" && c.passed));
   assert.equal(qa.passed, true, JSON.stringify(qa.checks.filter((c) => !c.passed)));
   assert.ok(qa.scores.performance >= 90);
 });
