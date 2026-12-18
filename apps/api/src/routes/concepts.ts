@@ -189,7 +189,7 @@ async function generateConceptCopy(input: {
 
 export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
   /** Upload + validate a client image asset (logo/photo/brand) for previews. */
-  app.post("/v1/concepts/assets", async (req, reply) => {
+  app.post("/v1/concepts/assets", { bodyLimit: 16 * 1024 * 1024 }, async (req, reply) => {
     const body = bodyOf(req);
     const workspaceId = workspaceOf(req, body);
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
