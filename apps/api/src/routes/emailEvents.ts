@@ -260,7 +260,7 @@ async function handleReceivedEvent(
   });
 
   let draft: { id: string } | null = null;
-  if (!lead.optOut) {
+  if (!lead.optOut && !lead.demoted) {
     const field = missingFields(lead)[0] ?? null;
     const profile = await loadProfile(db, workspaceId);
     const reply = receptionReplyDraft({

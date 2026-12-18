@@ -25,6 +25,7 @@ export interface Lead {
   notes?: string | null;
   ownerAgent?: string | null;
   optOut?: boolean;
+  demoted?: boolean;
   emailStatus?: string | null;
   score?: number;
   qualificationJson?: Record<string, unknown>;
@@ -182,6 +183,14 @@ export async function updateLead(id: string, patch: Partial<Lead>): Promise<Lead
     body: JSON.stringify({ ...patch, workspaceId: ws() }),
   });
   return data?.lead ?? null;
+}
+
+export async function deleteDraft(id: string): Promise<boolean> {
+  const data = await request<{ ok: boolean }>(
+    `/v1/verticals/desk/drafts/${encodeURIComponent(id)}?workspaceId=${encodeURIComponent(ws())}`,
+    { method: "DELETE" },
+  );
+  return Boolean(data?.ok);
 }
 
 /** Returns an error code so the UI can explain why a send did not happen. */

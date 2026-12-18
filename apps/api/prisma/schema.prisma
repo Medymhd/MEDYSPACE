@@ -405,6 +405,9 @@ model DeskLead {
   notes       String?
   ownerAgent  String?  @map("owner_agent") // reach | follow-up | reception | supervisor
   optOut      Boolean  @default(false) @map("opt_out")
+  // Demoted clients are removed from target outreach: no automatic drafts,
+  // follow-ups or replies until a human restores target status.
+  demoted     Boolean  @default(false)
   // Outbound email health from Resend delivery webhooks: bounced | complained.
   // Both stop further email drafts; complaint also sets optOut.
   emailStatus String?  @map("email_status")

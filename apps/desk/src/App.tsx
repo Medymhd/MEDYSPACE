@@ -7,6 +7,7 @@ import {
   createSocialAccount,
   createSocialPost,
   createMemoryFact,
+  deleteDraft,
   deleteMemoryFact,
   draftLeadEmail,
   draftProfileFromWebsite,
@@ -42,6 +43,7 @@ import {
   signIn,
   submitSocialPost,
   updateDraft,
+  updateLead,
   type AgentRun,
   type BusinessProfile,
   type Draft,
@@ -407,6 +409,9 @@ export default function App() {
   const [copilotInstruction, setCopilotInstruction] = useState("");
   const [copilotBusyId, setCopilotBusyId] = useState<string | null>(null);
   const [confirmSendDraftId, setConfirmSendDraftId] = useState<string | null>(null);
+  const [confirmDeleteDraftId, setConfirmDeleteDraftId] = useState<string | null>(null);
+  const [deletingDraftId, setDeletingDraftId] = useState<string | null>(null);
+  const [demotingLeadId, setDemotingLeadId] = useState<string | null>(null);
   const [draftFilter, setDraftFilter] = useState<"action" | "pending" | "approved" | "sent" | "hold" | "all">("action");
   const [draftKindFilter, setDraftKindFilter] = useState<"all" | DraftKind>("all");
   const [docPackage, setDocPackage] = useState<"landing" | "starter" | "growth">("growth");
@@ -875,6 +880,44 @@ export default function App() {
       kind === "quotation"
         ? `Quotation ready for ${lead.business}. Use Save / print PDF in the new tab.`
         : `Contract ready for ${lead.business}. Use Save / print PDF in the new tab.`,
+    );
+  }
+
+  async function onDeleteDraft(draft: Draft) {
+    setDeletingDraftId(draft.id);
+    const ok = await deleteDraft(draft.id);
+    setDeletingDraftId(null);
+    if (!ok) {
+      setNotice("Could not delete the draft. Check the API connection and try again.");
+      return;
+    }
+    setConfirmDeleteDraftId(null);
+    if (editingDraftId === draft.id) setEditingDraftId(null);
+    if (confirmSendDraftId === draft.id) setConfirmSendDraftId(null);
+    const freshDrafts = await listDrafts();
+    if (freshDrafts) setDrafts(freshDrafts);
+    const freshLeads = await listLeads();
+    if (freshLeads) setLeads(freshLeads);
+    setNotice("Draft deleted. Nothing was sent.");
+  }
+
+  async function onSetTarget(lead: Lead, demoted: boolean) {
+    setDemotingLeadId(lead.id);
+    const updated = await updateLead(lead.id, { demoted });
+    const [freshLeads, freshDrafts] = await Promise.all([listLeads(), listDrafts()]);
+    setDemotingLeadId(null);
+    if (!updated) {
+      setNotice("Could not update target status. Check the API connection and try again.");
+      return;
+    }
+    if (freshLeads) setLeads(freshLeads);
+    if (freshDrafts) setDrafts(freshDrafts);
+    setConfirmSendDraftId(null);
+    setConfirmDeleteDraftId(null);
+    setNotice(
+      demoted
+        ? `${lead.business} demoted from target accounts. Open drafts were rejected and automatic outreach will skip this client. Restore target status from Pipeline any time.`
+        : `${lead.business} restored to target accounts. You can draft again when ready.`,
     );
   }
 
@@ -1431,6 +1474,7 @@ export default function App() {
                             </td>
                             <td>
                               <Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill>
+                              {lead.demoted && <Pill tone="warn">Demoted</Pill>}
                             </td>
                           </tr>
                         );
@@ -1468,6 +1512,7 @@ export default function App() {
                       </div>
                       <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                         <Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill>
+                        {lead.demoted && <Pill tone="warn">Demoted - not a target</Pill>}
                         <Pill tone={emailState.tone}>{emailState.label}</Pill>
                       </div>
                     </div>
@@ -1524,6 +1569,14 @@ export default function App() {
                         onClick={() => void onDraftLead(lead)}
                       >
                         {draftingLeadId === lead.id ? "Drafting…" : latestDraft && ["pending", "approved"].includes(latestDraft.status) ? "Regenerate custom email" : "Draft custom email"}
+                      </button>
+                      <button
+                        className="ghost"
+                        type="button"
+                        disabled={!live || demotingLeadId === lead.id}
+                        onClick={() => void onSetTarget(lead, !lead.demoted)}
+                      >
+                        {demotingLeadId === lead.id ? "Saving..." : lead.demoted ? "Restore target" : "Demote target"}
                       </button>
                       <button
                         className="ghost"
@@ -2735,6 +2788,42 @@ export default function App() {
                             </button>
                           )}
                           {draft.status === "sent" && <span className="small muted">No further action needed.</span>}
+                        </div>
+                      )}
+                      {!editing && confirmDeleteDraftId === draft.id && (
+                        <div className="draft-state draft-state--warn col" style={{ gap: 8 }}>
+                          <span>Delete this draft permanently? Nothing was sent, and this cannot be undone.</span>
+                          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                            <button className="primary" type="button" disabled={deletingDraftId === draft.id} onClick={() => void onDeleteDraft(draft)}>
+                              {deletingDraftId === draft.id ? "Deleting..." : "Confirm delete"}
+                            </button>
+                            <button className="ghost" type="button" onClick={() => setConfirmDeleteDraftId(null)}>Cancel</button>
+                          </div>
+                        </div>
+                      )}
+                      {!editing && confirmDeleteDraftId !== draft.id && draft.status !== "sent" && (
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                          <button
+                            className="ghost"
+                            type="button"
+                            disabled={!live || deletingDraftId === draft.id}
+                            onClick={() => setConfirmDeleteDraftId(draft.id)}
+                            style={{ minHeight: 38, padding: "6px 12px", fontSize: 12 }}
+                          >
+                            Delete draft
+                          </button>
+                          {lead && (
+                            <button
+                              className="ghost"
+                              type="button"
+                              disabled={!live || demotingLeadId === lead.id}
+                              onClick={() => void onSetTarget(lead, !lead.demoted)}
+                              style={{ minHeight: 38, padding: "6px 12px", fontSize: 12 }}
+                            >
+                              {demotingLeadId === lead.id ? "Saving..." : lead.demoted ? "Restore client target" : "Demote client"}
+                            </button>
+                          )}
+                          {lead?.demoted && <span className="small muted">Not a target - automatic drafting and follow-ups skip this client.</span>}
                         </div>
                       )}
                     </article>
