@@ -766,3 +766,171 @@ export async function getReconQueue(): Promise<ReconQueueInfo | null> {
   const data = await request<{ queue: ReconQueueInfo }>(`/v1/recon/queue?workspaceId=${encodeURIComponent(ws())}`);
   return data?.queue ?? null;
 }
+
+export interface ConceptModelScore {
+  id?: string;
+  task: string;
+  provider: string;
+  model: string;
+  uiUxScore: number;
+  reliabilityScore: number;
+  accessibilityScore: number;
+  performanceScore: number;
+  responsivenessScore: number;
+  costPerConcept?: number | null;
+  latencyMs?: number | null;
+  sampleCount: number;
+  evaluatorVersion?: string | null;
+  notes?: string | null;
+  active: boolean;
+}
+
+export interface ConceptModelSelection {
+  task: string;
+  provider: string | null;
+  model: string | null;
+  uiUxScore: number | null;
+  reliabilityScore: number | null;
+  accessibilityScore: number | null;
+  reason: string;
+  candidatesConsidered: number;
+  notes: string;
+}
+
+export interface ConceptModelsInfo {
+  tasks: string[];
+  providers: Array<{ provider: string; defaultModel: string }>;
+  configuredProviderCount: number;
+  scores: ConceptModelScore[];
+  health: { totalScores: number; measuredScores: number; configuredProviders: string[]; tasksWithMeasuredScores: string[]; tasksWithoutMeasuredScores: string[] };
+  selections: Record<string, ConceptModelSelection>;
+}
+
+export interface ConceptDirectionOption {
+  key: string;
+  label: string;
+  description: string;
+  mood: string;
+  bestFor: string[];
+  palette: Record<string, string>;
+}
+
+export interface ConceptProject {
+  id: string;
+  leadId?: string | null;
+  business: string;
+  category?: string | null;
+  city?: string | null;
+  title: string;
+  artDirection: string;
+  artDirectionLabel?: string;
+  signatureMoment: string;
+  signatureMomentLabel?: string;
+  tier: string;
+  status: string;
+  shareStatus: string;
+  approvedAt?: string | null;
+  approvedBy?: string | null;
+  modelRoutingJson?: Record<string, unknown>;
+  memoryJson?: Record<string, unknown>;
+  similarityJson?: Record<string, unknown>;
+  qaJson?: { passed?: boolean; checks?: Array<{ id: string; label: string; passed: boolean; detail: string }>; scores?: Record<string, number> };
+  feedbackJson?: Record<string, unknown>;
+  createdAt?: string;
+  updatedAt?: string;
+  hasPreview?: boolean;
+}
+
+export interface ConceptSignatureMomentOption {
+  key: string;
+  label: string;
+  description: string;
+  mood: string;
+}
+
+export interface ConceptSystemInfo {
+  directions: ConceptDirectionOption[];
+  moments: ConceptSignatureMomentOption[];
+  sections: Array<{ key: string; label: string; purpose: string }>;
+  tasks: string[];
+}
+
+export async function getConceptModels(): Promise<ConceptModelsInfo | null> {
+  return request<ConceptModelsInfo>(`/v1/concepts/models?workspaceId=${encodeURIComponent(ws())}`);
+}
+
+export async function getConceptSystem(): Promise<ConceptSystemInfo | null> {
+  return request<ConceptSystemInfo>(`/v1/concepts/system?workspaceId=${encodeURIComponent(ws())}`);
+}
+
+export async function saveConceptModelScores(scores: Array<Partial<ConceptModelScore>>): Promise<{ saved?: number; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/models`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), scores }),
+    });
+    const data = (await res.json().catch(() => null)) as { saved?: number; error?: string } | null;
+    return res.ok ? data ?? { saved: 0 } : { error: data?.error ?? `http_${res.status}` };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function listConceptProjects(): Promise<ConceptProject[] | null> {
+  const data = await request<{ projects: ConceptProject[] }>(`/v1/concepts/projects?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.projects ?? null;
+}
+
+export async function generateConceptProject(input: {
+  leadId?: string | null;
+  business?: string;
+  category?: string | null;
+  city?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  website?: string | null;
+  tier?: "signature" | "flagship";
+  artDirection?: string | null;
+  signatureMoment?: string | null;
+  brief?: Record<string, unknown>;
+}): Promise<{ project?: ConceptProject; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/projects`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), ...input }),
+    });
+    const data = (await res.json().catch(() => null)) as { project?: ConceptProject; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? { error: "generation_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function approveConceptProject(id: string, approved: boolean, notes?: string): Promise<{ project?: ConceptProject; note?: string; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/projects/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), approved, notes: notes ?? "" }),
+    });
+    const data = (await res.json().catch(() => null)) as { project?: ConceptProject; note?: string; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? {};
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+/** Authenticated owner-only preview URL; raw HTML opens in a new tab. */
+export function conceptPreviewUrl(projectId: string): string | null {
+  if (!API_URL) return null;
+  const token = getToken();
+  if (!token) return null;
+  return `${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/preview?workspaceId=${encodeURIComponent(ws())}&token=${encodeURIComponent(token)}`;
+}

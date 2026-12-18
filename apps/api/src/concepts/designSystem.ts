@@ -1,0 +1,181 @@
+/**
+ * Concept Studio design system: art directions, signature moments and the
+ * section library. These are premium primitives — not fixed page templates.
+ * The concept director composes a storyboard per business from this system.
+ */
+export interface ArtDirection {
+  key: string;
+  label: string;
+  description: string;
+  bestFor: string[];
+  mood: string;
+  fonts: { display: string; body: string; mono?: string; google: string };
+  palette: {
+    bg: string;
+    surface: string;
+    ink: string;
+    muted: string;
+    accent: string;
+    accentInk: string;
+    line: string;
+    glow: string;
+  };
+  shape: { radius: string; cardRadius: string; buttonRadius: string };
+  motion: { pace: "slow" | "measured" | "energetic"; ease: string; reveal: "rise" | "fade" | "clip" };
+  hero: { align: "left" | "center" | "split"; kickerCase: "upper" | "sentence"; headlineScale: string };
+  motifs: string[];
+  preferredMoments: string[];
+}
+
+export interface SignatureMoment {
+  key: string;
+  label: string;
+  description: string;
+  mood: string;
+}
+
+export const ART_DIRECTIONS: Record<string, ArtDirection> = {
+  monochrome_precision: {
+    key: "monochrome_precision",
+    label: "Monochrome Precision",
+    description: "Swiss discipline, quiet confidence and exacting detail for clinical, professional, technology and specialist businesses.",
+    bestFor: ["dental", "healthcare", "professional", "industrial", "automotive", "hardware"],
+    mood: "Calm, precise, expensive restraint. One clear message, immaculate spacing, subtle luminous accents.",
+    fonts: {
+      display: "Manrope",
+      body: "Manrope",
+      mono: "IBM Plex Mono",
+      google: "family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500",
+    },
+    palette: {
+      bg: "#07090c",
+      surface: "#0e131a",
+      ink: "#f4f7fa",
+      muted: "#98a4b4",
+      accent: "#b9f5e5",
+      accentInk: "#07110f",
+      line: "rgba(255,255,255,0.13)",
+      glow: "rgba(147, 224, 255, 0.24)",
+    },
+    shape: { radius: "0px", cardRadius: "18px", buttonRadius: "999px" },
+    motion: { pace: "measured", ease: "cubic-bezier(.22,1,.36,1)", reveal: "rise" },
+    hero: { align: "left", kickerCase: "upper", headlineScale: "clamp(3rem, 8.4vw, 8rem)" },
+    motifs: ["hairline grid", "frosted glass", "luminous orbit", "micro-labels", "generous negative space"],
+    preferredMoments: ["spatial_orbit", "kinetic_type"],
+  },
+  editorial_luxury: {
+    key: "editorial_luxury",
+    label: "Editorial Luxury",
+    description: "Warm, image-led storytelling with gallery pacing for hospitality, property, interiors, wellness and high-ticket local brands.",
+    bestFor: ["property", "interior", "design", "architecture", "real estate", "hospitality", "creative", "salon", "restaurant", "dental"],
+    mood: "Slow cinema. Tactile warmth, oversized serif, layered editorial crops, quiet self-assurance.",
+    fonts: {
+      display: "Fraunces",
+      body: "Manrope",
+      google: "family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Manrope:wght@400;500;600;700",
+    },
+    palette: {
+      bg: "#f3eee5",
+      surface: "#e9e1d4",
+      ink: "#181410",
+      muted: "#6d6358",
+      accent: "#a94f2c",
+      accentInk: "#fff8ef",
+      line: "rgba(24,20,16,0.16)",
+      glow: "rgba(169,79,44,0.2)",
+    },
+    shape: { radius: "0px", cardRadius: "2px", buttonRadius: "999px" },
+    motion: { pace: "slow", ease: "cubic-bezier(.16,1,.3,1)", reveal: "clip" },
+    hero: { align: "split", kickerCase: "upper", headlineScale: "clamp(3.4rem, 9vw, 9rem)" },
+    motifs: ["archival paper grain", "oversized serif", "editorial rules", "layered frames", "warm spotlight"],
+    preferredMoments: ["editorial_collage", "kinetic_type"],
+  },
+  bold_pioneer: {
+    key: "bold_pioneer",
+    label: "Bold Pioneer",
+    description: "Confident colour, kinetic type and modern clarity for education, ambitious services, health and growing local brands.",
+    bestFor: ["education", "school", "academy", "learning", "training", "college", "healthcare", "professional", "hospitality", "other"],
+    mood: "Optimistic and unmistakably present. Strong geometry, saturated accent, energetic rhythm without noise.",
+    fonts: {
+      display: "Sora",
+      body: "Manrope",
+      mono: "IBM Plex Mono",
+      google: "family=Sora:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700",
+    },
+    palette: {
+      bg: "#f7f2e8",
+      surface: "#ffffff",
+      ink: "#0c1b3f",
+      muted: "#586383",
+      accent: "#ff5b37",
+      accentInk: "#fff9f3",
+      line: "rgba(12,27,63,0.14)",
+      glow: "rgba(255,91,55,0.22)",
+    },
+    shape: { radius: "0px", cardRadius: "24px", buttonRadius: "16px" },
+    motion: { pace: "energetic", ease: "cubic-bezier(.2,.9,.2,1)", reveal: "rise" },
+    hero: { align: "center", kickerCase: "upper", headlineScale: "clamp(3.2rem, 8.8vw, 8.2rem)" },
+    motifs: ["colour blocking", "kinetic headline", "bold index numbers", "cut-paper shapes", "clean geometry"],
+    preferredMoments: ["kinetic_type", "spatial_orbit"],
+  },
+};
+
+export const SIGNATURE_MOMENTS: Record<string, SignatureMoment> = {
+  spatial_orbit: {
+    key: "spatial_orbit",
+    label: "Spatial Orbit",
+    description: "A living 3D-feeling orbit of glass planes and light that responds gently to pointer and scroll.",
+    mood: "Premium, dimensional, technical.",
+  },
+  kinetic_type: {
+    key: "kinetic_type",
+    label: "Kinetic Type",
+    description: "Oversized typographic bands that slide, mask and re-compose with scroll and hover.",
+    mood: "Confident, editorial, contemporary.",
+  },
+  editorial_collage: {
+    key: "editorial_collage",
+    label: "Editorial Collage",
+    description: "Layered tonal panels and typographic frames that reveal with gallery pacing and parallax.",
+    mood: "Warm, cultured, cinematic.",
+  },
+};
+
+export interface SectionDefinition {
+  key: string;
+  label: string;
+  purpose: string;
+}
+
+export const SECTION_LIBRARY: SectionDefinition[] = [
+  { key: "hero", label: "Hero", purpose: "One unmistakable idea with the primary next step." },
+  { key: "statement", label: "Statement", purpose: "A concise point of view or promise." },
+  { key: "services", label: "Services / Menu", purpose: "What the business does, in plain outcomes." },
+  { key: "approach", label: "Approach", purpose: "How the team works, step by step." },
+  { key: "editorial", label: "Editorial Feature", purpose: "A signature spatial or typographic interlude." },
+  { key: "gallery", label: "Gallery", purpose: "Client photography or visual atmosphere." },
+  { key: "principles", label: "Principles", purpose: "What clients can expect — no invented proof." },
+  { key: "contact", label: "Contact / Enquiry", purpose: "A clear, low-friction next step." },
+  { key: "footer", label: "Footer", purpose: "Identity, location and contact routes." },
+];
+
+export const DIRECTION_KEYS = Object.keys(ART_DIRECTIONS);
+export const MOMENT_KEYS = Object.keys(SIGNATURE_MOMENTS);
+
+export function isArtDirectionKey(value: string): value is keyof typeof ART_DIRECTIONS {
+  return Object.prototype.hasOwnProperty.call(ART_DIRECTIONS, value);
+}
+
+export function isSignatureMomentKey(value: string): value is keyof typeof SIGNATURE_MOMENTS {
+  return Object.prototype.hasOwnProperty.call(SIGNATURE_MOMENTS, value);
+}
+
+export function directionForCategory(category: string | null | undefined): string {
+  const c = String(category ?? "").toLowerCase();
+  const scoring = DIRECTION_KEYS.map((key) => {
+    const d = ART_DIRECTIONS[key]!;
+    const hit = d.bestFor.findIndex((tag) => c.includes(tag));
+    return { key, score: hit === -1 ? 0 : d.bestFor.length - hit };
+  }).sort((a, b) => b.score - a.score);
+  return scoring[0]?.key ?? "monochrome_precision";
+}

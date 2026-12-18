@@ -705,6 +705,71 @@ model DeskAutopilotPolicy {
   @@map("desk_autopilot_policies")
 }
 
+/// Concept Studio model scoreboard. Scores are workspace-scoped and measured
+/// per task class; routing picks the highest UI/UX score above reliability and
+/// accessibility minimums from available providers.
+model ConceptModelScore {
+  id                   String   @id @default(uuid())
+  workspaceId          String   @map("workspace_id")
+  task                 String
+  provider             String
+  model                String
+  uiUxScore            Int      @default(0) @map("ui_ux_score")
+  reliabilityScore     Int      @default(0) @map("reliability_score")
+  accessibilityScore   Int      @default(0) @map("accessibility_score")
+  performanceScore     Int      @default(0) @map("performance_score")
+  responsivenessScore  Int      @default(0) @map("responsiveness_score")
+  costPerConcept       Float?   @map("cost_per_concept")
+  latencyMs            Int?     @map("latency_ms")
+  sampleCount          Int      @default(0) @map("sample_count")
+  evaluatorVersion     String?  @map("evaluator_version")
+  notes                String?
+  active               Boolean  @default(true)
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([workspaceId, task, provider, model])
+  @@index([workspaceId, task, uiUxScore])
+  @@map("concept_model_scores")
+}
+
+/// A project-memory concept for a lead/client. Stores the storyboard, art
+/// direction, model routing, similarity/differentiation notes, QA and the
+/// generated preview HTML. Concepts never auto-send; owner approval is stored
+/// separately from sharing.
+model ConceptProject {
+  id                String    @id @default(uuid())
+  workspaceId       String    @map("workspace_id")
+  leadId            String?   @map("lead_id")
+  business          String
+  category          String?
+  city              String?
+  title             String
+  artDirection      String    @map("art_direction")
+  signatureMoment   String    @map("signature_moment")
+  tier              String    @default("signature")
+  status            String    @default("draft") // draft | approved | rejected
+  shareStatus       String    @default("not_shared") @map("share_status") // not_shared | approved_to_share | rejected
+  briefJson         Json      @default("{}") @map("brief_json")
+  storyboardJson    Json      @default("{}") @map("storyboard_json")
+  tokensJson        Json      @default("{}") @map("tokens_json")
+  modelRoutingJson  Json      @default("{}") @map("model_routing_json")
+  memoryJson        Json      @default("{}") @map("memory_json")
+  similarityJson    Json      @default("{}") @map("similarity_json")
+  qaJson            Json      @default("{}") @map("qa_json")
+  feedbackJson      Json      @default("{}") @map("feedback_json")
+  previewHtml       String    @default("") @map("preview_html")
+  approvedAt        DateTime? @map("approved_at") @db.Timestamptz
+  approvedBy        String?   @map("approved_by")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, leadId])
+  @@index([workspaceId, category])
+  @@map("concept_projects")
+}
+
 /// Progress of the daily screening queue shown in the Desk.
 model ReconQueueState {
   workspaceId    String    @id @map("workspace_id")

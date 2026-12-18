@@ -139,3 +139,43 @@ export async function completeWithChain(input: CompletionInput): Promise<Complet
   }
   throw lastError ?? new Error("draft_failed");
 }
+
+export type ConfiguredProvider = "groq" | "gemini" | "openrouter";
+
+/** Provider availability from environment keys (never exposes the keys). */
+export function configuredProviders(): Array<{ provider: ConfiguredProvider; defaultModel: string }> {
+  const rows: Array<{ provider: ConfiguredProvider; defaultModel: string }> = [];
+  if (env.groqApiKey) rows.push({ provider: "groq", defaultModel: env.groqModel });
+  if (env.geminiApiKey) rows.push({ provider: "gemini", defaultModel: env.geminiModel });
+  if (env.openrouterApiKey) rows.push({ provider: "openrouter", defaultModel: env.openrouterModel });
+  return rows;
+}
+
+/**
+ * Call one explicit provider/model chosen by a workspace scoreboard or router.
+ * Throws when the provider key is not configured or the call fails.
+ */
+export async function completeWithModel(input: {
+  provider: ConfiguredProvider;
+  model: string;
+  system: string;
+  user: string;
+  temperature?: number;
+  maxTokens?: number;
+}): Promise<Completion> {
+  const temperature = input.temperature ?? 0.6;
+  const maxTokens = input.maxTokens ?? 600;
+  if (input.provider === "groq") {
+    if (!env.groqApiKey) throw new Error("provider_not_configured:groq");
+    return { text: await callGroq(input.system, input.user, input.model, temperature, maxTokens), provider: "groq", model: input.model };
+  }
+  if (input.provider === "gemini") {
+    if (!env.geminiApiKey) throw new Error("provider_not_configured:gemini");
+    return { text: await callGemini(input.system, input.user, temperature, maxTokens), provider: "gemini", model: input.model };
+  }
+  if (input.provider === "openrouter") {
+    if (!env.openrouterApiKey) throw new Error("provider_not_configured:openrouter");
+    return { text: await callOpenRouter(input.system, input.user, input.model, temperature, maxTokens), provider: "openrouter", model: input.model };
+  }
+  throw new Error(`unknown_provider:${String((input as { provider?: unknown }).provider)}`);
+}
