@@ -317,7 +317,7 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       db.reconCard.count({ where: { workspaceId, status: "screened" } as never }),
       db.reconCard.count({ where: { workspaceId, status: "imported" } as never }),
       db.reconCard.count({ where: { workspaceId, priority: { gte: 50 } } as never }),
-      db.reconCard.count({ where: { workspaceId, opportunity: { gte: 70 } } as never }),
+      db.reconCard.count({ where: { workspaceId, opportunity: { gte: 90 } } as never }),
       db.reconCard.count({ where: { workspaceId, gap: { gte: 30 } } as never }),
     ]);
     return reply.send({

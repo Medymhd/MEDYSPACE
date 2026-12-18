@@ -660,11 +660,31 @@ export default function App() {
 
   async function onPrepareDrafts(count: number) {
     if (batchBusy) return;
-    const pool = (reconCards ?? [])
-      .filter((c) => c.status !== "imported" && reconCardEmail(c))
-      .slice(0, count);
+    const cards = reconCards ?? [];
+    // Skip duplicate cards, dismissed cards and anything already in Pipeline
+    // (including another card pointing at the same email or business name).
+    const seenEmails = new Set<string>();
+    const seenNames = new Set<string>();
+    for (const c of cards) {
+      if (c.status !== "imported") continue;
+      const email = reconCardEmail(c)?.trim().toLowerCase();
+      if (email) seenEmails.add(email);
+      const name = c.name.trim().toLowerCase();
+      if (name) seenNames.add(name);
+    }
+    const pool: ReconCardSummary[] = [];
+    for (const c of cards) {
+      if (c.status === "imported" || c.status === "dismissed") continue;
+      const email = reconCardEmail(c)?.trim().toLowerCase();
+      const name = c.name.trim().toLowerCase();
+      if (!email || seenEmails.has(email) || (name && seenNames.has(name))) continue;
+      seenEmails.add(email);
+      if (name) seenNames.add(name);
+      pool.push(c);
+      if (pool.length >= count) break;
+    }
     if (!pool.length) {
-      setNotice("No screened candidates with an email are loaded. Refresh or load more first.");
+      setNotice("No new candidates with an email are loaded. Refresh or load more first.");
       return;
     }
     batchCancelRef.current = false;
@@ -1534,14 +1554,14 @@ export default function App() {
                 const cardEmail = reconCardEmail(chosen);
                 const idx = measured.slice(0, 8);
                 const statScreened = reconStats?.screened ?? reconCards.filter((c) => c.status === "screened").length;
-                const statHigh = reconStats?.highOpportunity ?? reconCards.filter((c) => c.scores.opportunity >= 70).length;
+                const statHigh = reconStats?.highOpportunity ?? reconCards.filter((c) => c.scores.opportunity >= 90).length;
                 const statGap = reconStats?.highGap ?? reconCards.filter((c) => c.scores.gap >= 30).length;
                 const statPromoted = reconStats?.promoted ?? reconCards.filter((c) => c.status === "imported").length;
                 return (
                   <>
                     <div className="fd-grid">
                       <div className="card stat"><span className="label">Screened</span><span className="value">{statScreened}</span></div>
-                      <div className="card stat"><span className="label">High opportunity 70+</span><span className="value">{statHigh}</span></div>
+                      <div className="card stat"><span className="label">High opportunity 90+</span><span className="value">{statHigh}</span></div>
                       <div className="card stat"><span className="label">Need (gap 30+)</span><span className="value">{statGap}</span></div>
                       <div className="card stat"><span className="label">Promoted</span><span className="value">{statPromoted}</span></div>
                     </div>
@@ -1562,7 +1582,7 @@ export default function App() {
                             >
                               <span className="row" style={{ justifyContent: "space-between" }}>
                                 <b>{c.name}</b>
-                                <Pill tone={c.status === "imported" ? "good" : c.scores.opportunity >= 70 ? "warn" : "info"}>{c.status}</Pill>
+                                <Pill tone={c.status === "imported" ? "good" : c.scores.opportunity >= 90 ? "warn" : "info"}>{c.status}</Pill>
                               </span>
                               <span className="small muted">
                                 {[c.categoryGroup, c.area].filter(Boolean).join(" · ") || "—"} · opportunity {c.scores.opportunity} · gap {c.scores.gap} · quality {(c.scores.website ?? 0) > 0 ? c.scores.website : "—"} · value {c.scores.value}
