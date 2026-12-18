@@ -13,6 +13,8 @@
     "typecheck": "prisma generate && tsc -p tsconfig.json --noEmit",
     "dev": "tsx watch --env-file-if-exists=../../.env src/server.ts",
     "start": "node --env-file-if-exists=../../.env dist/server.js",
+    "dev:desk": "tsx watch --env-file-if-exists=../../.env src/deskServer.ts",
+    "start:desk": "node --env-file-if-exists=../../.env dist/deskServer.js",
     "db:migrate": "prisma migrate deploy",
     "db:push": "prisma db push --skip-generate",
     "db:migrate:dev": "prisma migrate dev --name init",
