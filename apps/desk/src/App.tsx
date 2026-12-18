@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { APP_NAME } from "brand";
 import {
   apiEnabled,
@@ -51,12 +51,17 @@ import {
   signIn,
   submitSocialPost,
   updateDraft,
+  conceptAssetUrl,
   conceptPreviewUrl,
+  deleteConceptAsset,
+  listConceptAssets,
+  uploadConceptAsset,
   updateLead,
   type AgentRun,
   type AutopilotActivity,
   type AutopilotPolicy,
   type BusinessProfile,
+  type ConceptAsset,
   type ConceptModelScore,
   type ConceptModelsInfo,
   type ConceptProject,
@@ -530,6 +535,10 @@ export default function App() {
   const [conceptModels, setConceptModels] = useState<ConceptModelsInfo | null>(null);
   const [conceptSystem, setConceptSystem] = useState<ConceptSystemInfo | null>(null);
   const [conceptProjects, setConceptProjects] = useState<ConceptProject[] | null>(null);
+  const [conceptAssets, setConceptAssets] = useState<ConceptAsset[] | null>(null);
+  const [assetKind, setAssetKind] = useState("photo");
+  const [assetBusy, setAssetBusy] = useState(false);
+  const [deletingAssetId, setDeletingAssetId] = useState<string | null>(null);
   const [conceptLeadId, setConceptLeadId] = useState("");
   const [conceptTier, setConceptTier] = useState<"signature" | "flagship">("signature");
   const [conceptDirection, setConceptDirection] = useState("auto");
@@ -558,7 +567,7 @@ export default function App() {
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
-    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp] = await Promise.all([
+    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca] = await Promise.all([
       listLeads(),
       listThreads(),
       listDrafts(),
@@ -576,12 +585,14 @@ export default function App() {
       getConceptModels(),
       getConceptSystem(),
       listConceptProjects(),
+      listConceptAssets(),
     ]);
     setAutopilot(ap);
     if (ap) setAutopilotForm(ap.policy);
     setConceptModels(cm);
     setConceptSystem(cs);
     setConceptProjects(cp);
+    setConceptAssets(ca);
     if (cm?.providers?.length) {
       setScoreForm((prev) => ({
         ...prev,
@@ -1416,6 +1427,65 @@ export default function App() {
       sampleCount: score.sampleCount,
       notes: score.notes ?? "",
     });
+  }
+
+  async function onUploadConceptAssets(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!files.length) return;
+    if (!conceptLeadId) {
+      setNotice("Choose a lead first so uploaded assets attach to the right client.");
+      return;
+    }
+    setAssetBusy(true);
+    let ok = 0;
+    let failed = 0;
+    let lastError = "";
+    for (const file of files.slice(0, 6)) {
+      if (file.size > 8 * 1024 * 1024) {
+        failed += 1;
+        lastError = `${file.name} is over 8MB`;
+        continue;
+      }
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(reader.error ?? new Error("read_failed"));
+          reader.readAsDataURL(file);
+        });
+        const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, "");
+        const kind = /logo/i.test(file.name) ? "logo" : assetKind;
+        const result = await uploadConceptAsset({ leadId: conceptLeadId, kind, filename: file.name, base64 });
+        if (result.asset) ok += 1;
+        else {
+          failed += 1;
+          lastError = result.detail ?? result.error ?? "upload_failed";
+        }
+      } catch {
+        failed += 1;
+        lastError = "Could not read file";
+      }
+    }
+    setAssetBusy(false);
+    const fresh = await listConceptAssets();
+    if (fresh) setConceptAssets(fresh);
+    setNotice(ok
+      ? `${ok} asset${ok === 1 ? "" : "s"} validated and optimised${failed ? `; ${failed} failed (${lastError})` : ""}. They will be used automatically in the next concept for this lead.`
+      : `No assets uploaded${lastError ? ` (${lastError})` : ""}. Use JPG, PNG, WebP or AVIF images.`);
+  }
+
+  async function onDeleteConceptAsset(asset: ConceptAsset) {
+    setDeletingAssetId(asset.id);
+    const ok = await deleteConceptAsset(asset.id);
+    setDeletingAssetId(null);
+    if (!ok) {
+      setNotice("Could not delete that asset.");
+      return;
+    }
+    const fresh = await listConceptAssets();
+    if (fresh) setConceptAssets(fresh);
+    setNotice(`Removed ${asset.filename}.`);
   }
 
   async function openThread(threadId: string) {
@@ -3119,6 +3189,67 @@ export default function App() {
                       ))}
                     </select>
                   </label>
+                  {(() => {
+                    const leadAssets = (conceptAssets ?? []).filter((asset) => asset.leadId === conceptLeadId);
+                    return (
+                      <div className="col" style={{ gap: 6 }}>
+                        <span className="small muted">Client assets (logo + photos — validated, optimised, embedded into the preview)</span>
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                          <select
+                            aria-label="Asset kind"
+                            value={assetKind}
+                            onChange={(event) => setAssetKind(event.target.value)}
+                            disabled={!conceptLeadId || assetBusy}
+                            style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                          >
+                            <option value="photo">Photo</option>
+                            <option value="logo">Logo</option>
+                            <option value="brand">Brand mark</option>
+                          </select>
+                          <label className="ghost" style={{ display: "inline-flex", alignItems: "center", padding: "7px 12px", borderRadius: 8, cursor: conceptLeadId && !assetBusy ? "pointer" : "not-allowed", border: "1px solid rgba(0,0,0,0.15)", fontSize: 12 }}>
+                            {assetBusy ? "Uploading…" : "Upload images"}
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/avif"
+                              multiple
+                              disabled={!conceptLeadId || assetBusy}
+                              onChange={(event) => void onUploadConceptAssets(event)}
+                              style={{ display: "none" }}
+                            />
+                          </label>
+                          <span className="small muted">
+                            {!conceptLeadId ? "Choose a lead first" : leadAssets.length ? `${leadAssets.length} asset${leadAssets.length === 1 ? "" : "s"} ready for this lead` : "JPG/PNG/WebP/AVIF · max 8MB · auto-optimised"}
+                          </span>
+                        </div>
+                        {leadAssets.length > 0 && (
+                          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                            {leadAssets.map((asset) => {
+                              const url = conceptAssetUrl(asset.id);
+                              const warnings = asset.validationJson?.warnings ?? [];
+                              return (
+                                <div key={asset.id} className="col" style={{ gap: 3, width: 108 }}>
+                                  <div style={{ position: "relative", width: 108, height: 78, borderRadius: 8, overflow: "hidden", border: "1px solid rgba(127,127,127,0.25)", background: "rgba(127,127,127,0.12)" }}>
+                                    {url ? <img src={url} alt={asset.filename} style={{ width: "100%", height: "100%", objectFit: asset.kind === "logo" || asset.kind === "brand" ? "contain" : "cover" }} /> : null}
+                                    <button
+                                      type="button"
+                                      aria-label={`Delete ${asset.filename}`}
+                                      disabled={deletingAssetId === asset.id}
+                                      onClick={() => void onDeleteConceptAsset(asset)}
+                                      style={{ position: "absolute", top: 3, right: 3, width: 20, height: 20, borderRadius: 999, border: 0, background: "rgba(0,0,0,0.65)", color: "#fff", fontSize: 11, lineHeight: "20px", cursor: "pointer", padding: 0 }}
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
+                                  <span className="small muted" style={{ fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={asset.filename}>{asset.kind} · {asset.width}×{asset.height}</span>
+                                  {warnings.length > 0 && <span className="small" style={{ fontSize: 10, color: "#ffb340" }} title={warnings.join(" ")}>Small / soft</span>}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                     <label className="col" style={{ gap: 4, minWidth: 130 }}>
                       <span className="small muted">Tier</span>
