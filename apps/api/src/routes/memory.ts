@@ -23,8 +23,20 @@ const DEFAULTS: Array<{ kind: string; title: string; body: string; source?: stri
   {
     kind: "fact",
     title: "Canonical links",
-    body: "Site: medyspace.co.ke. Free homepage concept: /free-concept/. Scope and quoting: /pricing/. Work: /work/.",
+    body: "Site: medyspace.co.ke. Guide rates and pricing: /pricing/. Free homepage concept: /free-concept/. Work: /work/.",
     source: "https://medyspace.co.ke/",
+  },
+  {
+    kind: "fact",
+    title: "Website packages & guide rates",
+    body: "Published guide rates in KES (exclude VAT where applicable): Landing Page from KES 30,000; Presence Starter from KES 45,000; Business Growth from KES 75,000. These are indicative starting points only. Final pricing depends on scope and needs and is confirmed in a written quote. E-commerce, custom portals, apps, POS and other work are quoted after scope.",
+    source: "https://medyspace.co.ke/pricing/",
+  },
+  {
+    kind: "fact",
+    title: "Care plans & guide rates",
+    body: "Essential Care from KES 10,000/month for Presence Starter and Business Growth websites. Landing Care Lite from KES 5,000/month for a Landing Page. Growth Care (ongoing SEO, content, campaigns and conversion work) is quoted after scope. Care covers hosting/SSL coordination, backups, updates, monitoring, security, small edits and support, and starts after the included post-launch support period.",
+    source: "https://medyspace.co.ke/pricing/",
   },
   {
     kind: "proof",
@@ -46,8 +58,14 @@ const DEFAULTS: Array<{ kind: string; title: string; body: string; source?: stri
   },
   {
     kind: "rule",
-    title: "No public price list",
-    body: "Work is scoped in writing first, then quoted. The homepage concept is free with one revision. Apps and custom platforms start with a 50% deposit. POS is quoted per site, and hardware is partner-quoted.",
+    title: "Rates are indicative & subjective to scope",
+    body: "Published rates are guide starting points only. They are subjective to scope, requirements, our understanding of the client's needs, third-party costs and any changes to the work, and may change. Never invent, discount or guarantee a price. Always say final pricing is confirmed only in a written quotation or proposal after the scope is agreed. Websites normally use 50% deposit, 40% before launch and 10% after handover; landing pages 50% deposit and 50% before launch; apps and custom platforms 50% deposit to start. POS is quoted per site, and hardware is partner-quoted.",
+    source: "https://medyspace.co.ke/pricing/",
+  },
+  {
+    kind: "rule",
+    title: "Offer selection by fit and findings",
+    body: "For a high-opportunity lead with no usable website, a free homepage concept may be offered, but it is delivered only after the lead replies or opts in; it is one desktop and mobile concept with one revision, not free development. For a live site with specific measured findings, prefer a free conversion or visibility check. For lower-fit or micro businesses, offer a free check or starter guide, not a custom concept. For corporate or enterprise leads, avoid free spec work and offer a paid discovery or audit, or a short call. Never promise free work beyond the recorded offer.",
     source: "https://medyspace.co.ke/pricing/",
   },
   {
