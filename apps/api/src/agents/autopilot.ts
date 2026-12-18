@@ -555,6 +555,7 @@ async function deliverDraft(
 export interface AutopilotStats {
   mode: string;
   windowOpen: boolean;
+  promoted: number;
   sentNew: number;
   sentReplies: number;
   sentFollowups: number;
@@ -574,6 +575,7 @@ function emptyStats(mode: string, windowOpen: boolean): AutopilotStats {
   return {
     mode,
     windowOpen,
+    promoted: 0,
     sentNew: 0,
     sentReplies: 0,
     sentFollowups: 0,
@@ -590,11 +592,169 @@ function emptyStats(mode: string, windowOpen: boolean): AutopilotStats {
   };
 }
 
+const FREE_EMAIL_HOSTS = new Set([
+  "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "ymail.com",
+  "outlook.com", "hotmail.com", "hotmail.co.uk", "live.com", "msn.com",
+  "icloud.com", "me.com", "proton.me", "protonmail.com", "aol.com",
+  "mail.com", "zoho.com",
+]);
+const GENERIC_EMAIL_LOCALS = new Set([
+  "info", "contact", "contacts", "hello", "hi", "admin", "administrator", "sales", "support",
+  "bookings", "booking", "reception", "office", "enquiries", "enquiry", "inquiries", "inquiry",
+  "mail", "email", "team", "care", "customercare", "orders", "order", "service", "services",
+  "frontdesk", "appointments", "appointment", "help", "marketing", "accounts", "billing",
+]);
+
+function bestCardEmail(card: Record<string, unknown>): string | null {
+  const identity = asRecord(card.identity);
+  const candidates: Array<{ email: string; source: string; verified: string }> = [];
+  for (const raw of asArray(identity.emails)) {
+    const email = str(raw).toLowerCase();
+    if (email) candidates.push({ email, source: "overture", verified: "single_source" });
+  }
+  for (const item of asArray(card.contacts).map(asRecord)) {
+    if (str(item.type) !== "email") continue;
+    const email = str(item.value).toLowerCase();
+    if (email) candidates.push({ email, source: str(item.source), verified: str(item.verified) });
+  }
+  let best: { email: string; rank: number } | null = null;
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate.email)) continue;
+    seen.add(candidate.email);
+    const [local = "", domain = ""] = candidate.email.split("@");
+    let rank = 0;
+    if (domain && !FREE_EMAIL_HOSTS.has(domain)) rank += 25;
+    if (local.length >= 3 && !GENERIC_EMAIL_LOCALS.has(local) && !/^\d+$/.test(local)) rank += 15;
+    if (candidate.source === "site_fetch" || candidate.verified === "observed") rank += 20;
+    if (!best || rank > best.rank) best = { email: candidate.email, rank };
+  }
+  return best?.email ?? null;
+}
+
+function topCardEvidence(card: Record<string, unknown>, limit = 6): string[] {
+  const rows = asArray(card.evidence).map(asRecord);
+  const measured = rows.filter((e) => str(e.method) !== "overture_attr" && str(e.claim));
+  const listing = rows.filter((e) => str(e.method) === "overture_attr" && str(e.kind) === "identity" && str(e.claim));
+  return [...measured, ...listing].slice(0, limit).map((e) => str(e.claim));
+}
+
+/**
+ * Promote top eligible screened Recon Cards into New leads so the pipeline can
+ * actually start conversations without a human hand-promoting every candidate.
+ * Uses the same account-fit/contact/opportunity/confidence gates as cold send.
+ */
+async function autoPromoteCards(db: PrismaClient, workspaceId: string, policy: AutopilotPolicy, maxPromote: number, stats: AutopilotStats): Promise<void> {
+  if (maxPromote <= 0 || !policy.allowedTiers.length || !policy.allowedCountries.length) return;
+  let promoted = 0;
+  const cards = await db.reconCard.findMany({
+    where: {
+      workspaceId,
+      status: "screened",
+      accountTier: { in: policy.allowedTiers },
+      opportunity: { gte: policy.minOpportunity },
+      confidence: { gte: policy.minConfidence },
+      contactQuality: { gte: policy.minContactQuality },
+    },
+    orderBy: [{ opportunity: "desc" }, { accountFit: "desc" }, { updatedAt: "desc" }],
+    take: 80,
+  });
+  for (const row of cards) {
+    if (promoted >= maxPromote) break;
+    const card = asRecord(row.cardJson);
+    const identity = asRecord(card.identity);
+    const country = str(identity.country).toUpperCase();
+    if (!country || !policy.allowedCountries.includes(country)) continue;
+    if (str(identity.operatingStatus) === "permanently_closed") continue;
+    const email = bestCardEmail(card);
+    if (!email) continue;
+    if (await isEmailSuppressed(db, workspaceId, email)) continue;
+    const existing = await db.deskLead.findFirst({
+      where: { workspaceId, email: { equals: email, mode: "insensitive" } },
+      select: { id: true },
+    });
+    if (existing) {
+      await db.reconCard.update({ where: { id: row.id }, data: { status: "imported" } }).catch(() => null);
+      continue;
+    }
+    const phone = str(asRecord(identity.phone).e164) || null;
+    const website = str(identity.website) || null;
+    const claimList = topCardEvidence(card);
+    const findings = asArray(card.findings).map(asRecord).filter((f) => str(f.plainImpact) || str(f.claim)).slice(0, 8).map((f) => ({
+      code: str(f.code),
+      title: str(f.title),
+      category: str(f.category),
+      severity: str(f.severity),
+      confidence: typeof f.confidence === "number" ? f.confidence : null,
+      claim: str(f.claim),
+      plainImpact: str(f.plainImpact),
+      impact: typeof f.impact === "number" ? f.impact : null,
+      sourceUrl: str(f.sourceUrl) || null,
+      observedAt: str(f.observedAt) || null,
+    }));
+    const recon = {
+      cardId: row.cardId,
+      rowId: row.id,
+      presence: row.presence,
+      reach: row.reach,
+      gap: row.gap,
+      fit: row.fit,
+      value: row.value,
+      priority: row.priority,
+      opportunity: row.opportunity,
+      accountFit: row.accountFit,
+      accountTier: row.accountTier,
+      contactQuality: row.contactQuality,
+      contactLabel: row.contactLabel,
+      confidence: row.confidence,
+      offer: row.offer,
+      channel: row.channel,
+      summary: row.summary,
+      rationale: str(asRecord(card.recommendation).rationale) || null,
+      evidenceClaims: claimList,
+      findings,
+      country,
+      promotedAt: new Date().toISOString(),
+    };
+    const noteLines = [
+      row.summary || `${str(identity.name) || row.name} — auto-promoted from Recon Card.`,
+      "",
+      "Recon evidence:",
+      ...claimList.map((claim) => `- ${claim}`),
+    ];
+    try {
+      await db.deskLead.create({
+        data: {
+          workspaceId,
+          business: str(identity.name) || row.name,
+          category: str(identity.categoryGroup) || str(identity.category) || null,
+          area: str(identity.area) || null,
+          source: "recon",
+          stage: "New",
+          email,
+          phone,
+          website,
+          notes: noteLines.join("\n"),
+          ownerAgent: "reach",
+          score: row.opportunity,
+          qualificationJson: { recon } as never,
+        },
+      });
+      await db.reconCard.update({ where: { id: row.id }, data: { status: "imported" } });
+      promoted += 1;
+      stats.promoted += 1;
+    } catch (error) {
+      log.warn("autopilot auto-promote failed", { cardId: row.cardId, error: String((error as Error)?.message ?? error) });
+    }
+  }
+}
+
 export function autopilotSummary(stats: AutopilotStats): string {
   if (stats.mode === "manual") return "Autopilot is off (manual mode): drafts still wait for human approval.";
   const parts = [
     `Autopilot (${stats.mode}) sent ${stats.sentNew} new outreach, ${stats.sentReplies} repl${stats.sentReplies === 1 ? "y" : "ies"} and ${stats.sentFollowups} follow-up${stats.sentFollowups === 1 ? "" : "s"}.`,
   ];
+  if (stats.promoted) parts.push(`${stats.promoted} qualified candidate${stats.promoted === 1 ? "" : "s"} promoted from screening.`);
   if (!stats.windowOpen) parts.push("Outside the sending window, so nothing was sent this run.");
   if (stats.escalated) parts.push(`${stats.escalated} lead(s) escalated for human review.`);
   if (stats.optedOut) parts.push(`${stats.optedOut} opt-out request(s) honoured.`);
@@ -825,8 +985,9 @@ export async function runAutopilot(
     stats.sentFollowups += 1;
   }
 
-  // ---- 2) Cold, first-touch outreach for eligible New Recon leads.
+  // ---- 2) Auto-promote top eligible screened cards, then cold outreach for New Recon leads.
   if (remainingNew > 0) {
+    await autoPromoteCards(db, workspaceId, policy, remainingNew, stats);
     const candidates = await db.deskLead.findMany({
       where: {
         workspaceId,
