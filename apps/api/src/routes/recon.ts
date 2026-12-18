@@ -130,8 +130,8 @@ const PREMIUM_AREAS = new Set([
 ]);
 const ACCOUNT_CATEGORY_TIER: Record<string, number> = {
   professional: 45, property: 42, healthcare: 42, education: 41, industrial: 41,
-  hospitality: 38, automotive: 38, creative: 36, dental: 34, pharmacy: 30,
-  hardware: 28, salon: 20, restaurant: 14, other: 18,
+  hospitality: 38, automotive: 38, creative: 36, dental: 38, pharmacy: 32,
+  hardware: 30, salon: 20, restaurant: 14, other: 18,
 };
 
 function accountTierFor(score: number, closed = false): string {

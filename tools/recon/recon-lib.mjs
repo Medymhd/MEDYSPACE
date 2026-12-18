@@ -691,8 +691,8 @@ const CATEGORY_VALUE = {
 };
 const ACCOUNT_CATEGORY_TIER = {
   professional: 45, property: 42, healthcare: 42, education: 41, industrial: 41,
-  hospitality: 38, automotive: 38, creative: 36, dental: 34, pharmacy: 30,
-  hardware: 28, salon: 20, restaurant: 14, other: 18,
+  hospitality: 38, automotive: 38, creative: 36, dental: 38, pharmacy: 32,
+  hardware: 30, salon: 20, restaurant: 14, other: 18,
 };
 export const ACCOUNT_TIER_THRESHOLDS = { enterprise: 85, core: 70, high_ticket_local: 55, small: 35 };
 const PREMIUM_AREAS = new Set([
