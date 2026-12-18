@@ -426,7 +426,9 @@ export interface ReconCardSummary {
   channel?: string | null;
   accountFit?: number;
   accountTier?: string | null;
-  scores: { presence: number; reach: number; gap: number; fit: number; value: number; priority: number; opportunity: number; accountFit?: number; website?: number; confidence: number };
+  contactQuality?: number;
+  contactLabel?: string | null;
+  scores: { presence: number; reach: number; gap: number; fit: number; value: number; priority: number; opportunity: number; accountFit?: number; contactQuality?: number; website?: number; confidence: number };
   observedAt?: string | null;
   updatedAt?: string | null;
   card: {
@@ -457,7 +459,7 @@ export interface ReconCardStats {
   byTier?: Record<string, number>;
 }
 
-export type ReconCardSort = "opportunity" | "gap" | "value" | "recent" | "priority" | "account";
+export type ReconCardSort = "opportunity" | "gap" | "value" | "recent" | "priority" | "account" | "contact";
 
 export interface ReconCardQuery {
   limit?: number;

@@ -596,11 +596,13 @@ model ReconCard {
   gap           Int       @default(0)
   fit           Int       @default(0)
   value         Int       @default(0)
-  priority      Int       @default(0)
-  opportunity   Int       @default(0)
-  accountFit    Int       @default(0) @map("account_fit")
-  accountTier   String?   @map("account_tier")
-  confidence    Int       @default(0)
+  priority       Int       @default(0)
+  opportunity    Int       @default(0)
+  accountFit     Int       @default(0) @map("account_fit")
+  accountTier    String?   @map("account_tier")
+  contactQuality Int       @default(0) @map("contact_quality")
+  contactLabel   String?   @map("contact_label")
+  confidence     Int       @default(0)
   cardJson      Json      @map("card_json")
   observedAt    DateTime? @map("observed_at") @db.Timestamptz
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz
@@ -612,6 +614,7 @@ model ReconCard {
   @@index([workspaceId, fit])
   @@index([workspaceId, accountFit])
   @@index([workspaceId, accountTier])
+  @@index([workspaceId, contactQuality])
   @@index([workspaceId, categoryGroup])
   @@index([workspaceId, updatedAt])
   @@map("recon_cards")
@@ -648,6 +651,22 @@ model WorkspacePlaybook {
   @@unique([workspaceId, name])
   @@index([workspaceId, active])
   @@map("workspace_playbooks")
+}
+
+/// Workspace-wide email suppression from Resend bounces/complaints/failures.
+/// Bad addresses never get another automatic or manual draft.
+model EmailSuppression {
+  id                String   @id @default(uuid())
+  workspaceId       String   @map("workspace_id")
+  email             String
+  reason            String
+  providerMessageId String?  @map("provider_message_id")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([workspaceId, email])
+  @@index([workspaceId])
+  @@map("email_suppressions")
 }
 
 /// Progress of the daily screening queue shown in the Desk.

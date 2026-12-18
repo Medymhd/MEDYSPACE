@@ -57,6 +57,22 @@ interface DeskDb {
     create(args: { data: Json }): Promise<DbRow>;
     findMany(args?: { where?: Json; orderBy?: Json; take?: number }): Promise<DbRow[]>;
   };
+  emailSuppression?: {
+    findUnique(args: { where: Json }): Promise<DbRow | null>;
+  };
+}
+
+async function emailIsSuppressed(db: DeskDb, workspaceId: string, email: string | null | undefined): Promise<boolean> {
+  const normalized = String(email ?? "").trim().toLowerCase();
+  if (!normalized || !db.emailSuppression) return false;
+  try {
+    const row = await db.emailSuppression.findUnique({
+      where: { workspaceId_email: { workspaceId, email: normalized } },
+    });
+    return Boolean(row);
+  } catch {
+    return false;
+  }
 }
 
 const CHANNELS = new Set(["email", "whatsapp", "linkedin", "instagram", "phone"]);
@@ -285,6 +301,9 @@ export const vertical: VerticalRegistration = {
       }
       if ("optOut" in body) data.optOut = body.optOut === true;
       if ("demoted" in body) data.demoted = body.demoted === true;
+      if ("email" in body && String(data.email ?? "").toLowerCase() !== String(lead.email ?? "").toLowerCase()) {
+        data.emailStatus = null;
+      }
       if ("ownerAgent" in body) data.ownerAgent = AGENT_IDS.has(str(body.ownerAgent)) ? str(body.ownerAgent) : null;
       if (Object.keys(data).length === 0) return reply.status(400).send({ error: "nothing to update" });
 
@@ -439,6 +458,13 @@ export const vertical: VerticalRegistration = {
             hint: "add an email address to the lead before creating an email draft",
           });
         }
+        if (["bounced", "complained", "failed", "suppressed"].includes(String(recipient?.emailStatus ?? "").toLowerCase())
+          || await emailIsSuppressed(db, workspaceId, recipientEmail)) {
+          return reply.status(409).send({
+            error: "email_blocked",
+            hint: "this address bounced or complained and is suppressed; update the lead email before drafting",
+          });
+        }
       }
 
       // One open draft per lead and channel: edit or reject the open one first.
@@ -552,10 +578,11 @@ export const vertical: VerticalRegistration = {
         if (lead.optOut === true) {
           return reply.status(409).send({ error: "lead_opted_out" });
         }
-        if (lead.emailStatus === "bounced" || lead.emailStatus === "complained") {
+        if (["bounced", "complained", "failed", "suppressed"].includes(String(lead.emailStatus ?? "").toLowerCase())
+          || await emailIsSuppressed(db, workspaceId, String(lead.email ?? ""))) {
           return reply.status(409).send({
             error: "email_blocked",
-            hint: "this address bounced or complained; update the lead email before sending",
+            hint: "this address bounced or complained and is suppressed; update the lead email before sending",
           });
         }
 

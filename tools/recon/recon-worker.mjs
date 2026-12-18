@@ -28,7 +28,7 @@ import {
   DAY_MS, OVERTURE_SOURCE_URL, FREE_EMAIL_DOMAINS, NON_OWNED_HOSTS, CATEGORY_FIT,
   iso, shortHash, hostOf, normalizeEmail, normalizePhone, nameTokens,
   socialPlatformForHost, socialProfileFromUrl, isDirectoryHost, decodeEntities,
-  computeScores, computeValue, computePriority, computeOpportunity, computeWebsiteQuality, computeAccountFit, chooseOfferFromFindings, buildNarrative,
+  computeScores, computeValue, computePriority, computeOpportunity, computeWebsiteQuality, computeAccountFit, computeContactQuality, chooseOfferFromFindings, buildNarrative,
 } from "./recon-lib.mjs";
 import { ReconCache, Quota, inspectWebsite, reconDomain, reconWayback, tavilySearch, fetchPageSpeed } from "./recon-net.mjs";
 
@@ -219,8 +219,15 @@ export function rankEligible(cards, index = EMPTY_INDEX, { categories = [] } = {
       observedEmailOnSite: false, hasPhone: profile.usablePhones.length > 0,
       socialPlatformCount: profile.platforms.length,
     });
+    const contact = computeContactQuality({
+      emails: profile.usableEmails,
+      emailObservedOnSite: false,
+      hasPhone: profile.usablePhones.length > 0,
+      hasSocial: profile.platforms.length > 0,
+      hasWhatsApp: profile.hasWhatsApp,
+    });
     const needProxy = (profile.ownedWebsites.length ? 0 : 24)
-      + (profile.usableEmails.length ? 12 : 0)
+      + (profile.usableEmails.length ? contact.score * 0.15 : 0)
       + (profile.usablePhones.length ? 6 : 0)
       + (profile.platforms.length ? 2 : 0);
     const tierBoost =
@@ -228,8 +235,10 @@ export function rankEligible(cards, index = EMPTY_INDEX, { categories = [] } = {
         : accountFit.tier === "core" ? 350
           : accountFit.tier === "high_ticket_local" ? 180
             : accountFit.tier === "small" ? 40 : 0;
-    const rank = accountFit.score * 8 + tierBoost + needProxy + provisional.score * 0.05;
-    ranked.push({ card, profile, rank, provisionalValue: provisional.score, accountFit, provisionalOpportunity: needProxy });
+    const country = String(card.identity?.country ?? "").toUpperCase();
+    const marketBoost = country === "KE" ? 70 : country ? 30 : 0;
+    const rank = accountFit.score * 8 + tierBoost + needProxy + contact.score * 0.08 + marketBoost + provisional.score * 0.05;
+    ranked.push({ card, profile, rank, provisionalValue: provisional.score, accountFit, contact, provisionalOpportunity: needProxy });
   }
   ranked.sort((a, b) => b.rank - a.rank || String(a.card.id).localeCompare(String(b.card.id)));
   return ranked;
@@ -1116,6 +1125,13 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
     closed: profile.closed,
   });
   const allFinalEmails = uniqueStrings([...finalEmails, ...(siteConfirmed ? discoveredEmails : [])]);
+  const contactQuality = computeContactQuality({
+    emails: allFinalEmails,
+    emailObservedOnSite: siteConfirmed && discoveredEmails.length > 0,
+    hasPhone,
+    hasSocial: socialPlatforms.length > 0,
+    hasWhatsApp: Boolean(profile.hasWhatsApp || (siteConfirmed && site?.whatsapp)),
+  });
   const opportunity = computeOpportunity({
     valueScore: valueBlock.score,
     fitScore: computed.scores.fit.score,
@@ -1126,6 +1142,7 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
     hasEmail: allFinalEmails.length > 0,
     hasPhone,
     hasSocial: socialPlatforms.length > 0,
+    contactQuality: contactQuality.score,
     closed: profile.closed,
   });
   const allFinalPhones = uniqueStrings([...profile.phones, ...(siteConfirmed ? discoveredPhones : [])]);
@@ -1163,6 +1180,7 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
   card.priority = priority;
   card.opportunity = opportunity;
   card.accountFit = accountFit;
+  card.contactQuality = contactQuality;
   card.recommendation = recommendation;
   card.summary = narrative.summary + (websiteQuality ? ` Website quality ${websiteQuality.score}/100.` : "");
   card.status = "screened";
@@ -1180,6 +1198,7 @@ export async function enrichCard(previous, ctx, index = EMPTY_INDEX) {
         fit: card.scores.fit.score, value: card.scores.value.score, priority: card.priority.score,
         opportunity: card.opportunity.score,
         accountFit: card.accountFit.score, accountTier: card.accountFit.tier,
+        contactQuality: card.contactQuality.score, contactLabel: card.contactQuality.label,
         website: websiteQuality?.score ?? null,
         confidence: card.scores.confidence,
       },

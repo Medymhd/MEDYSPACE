@@ -6,6 +6,7 @@ import { channelFor, missingFields, qualificationDraft, receptionReplyDraft, run
 import { draftFollowUp, draftOutreach, reviseOutreach } from "../agents/outreach.js";
 import { detectPersona } from "../agents/persona.js";
 import { loadActivePlaybook, loadProfile } from "../agents/profile.js";
+import { isEmailSuppressed } from "../agents/suppression.js";
 import {
   dueFollowUpStep,
   loadConversationState,
@@ -81,6 +82,12 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
     }
     if (!lead.email) {
       return reply.status(409).send({ error: "no_email", hint: "Add an email address to the lead before drafting an email." });
+    }
+    if (["bounced", "complained"].includes(String(lead.emailStatus ?? "")) || await isEmailSuppressed(db, workspaceId, lead.email)) {
+      return reply.status(409).send({
+        error: "email_blocked",
+        hint: "This address bounced or complained and is suppressed. Update the lead email before drafting again.",
+      });
     }
 
     // Lifecycle guard: one open draft per lead; contacted leads awaiting a
@@ -464,7 +471,9 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
 
     let draft = null;
     const field = missing[0];
-    if (field && !updated.optOut && !updated.demoted && updated.email) {
+    const updatedEmailBlocked = ["bounced", "complained"].includes(String(updated.emailStatus ?? ""))
+      || (updated.email ? await isEmailSuppressed(db, workspaceId, updated.email) : false);
+    if (field && !updated.optOut && !updated.demoted && !updatedEmailBlocked && updated.email) {
       const channel = "email";
       const drafted = qualificationDraft({ business: updated.business, field, channel });
       const state = await loadConversationState(db, workspaceId, id);

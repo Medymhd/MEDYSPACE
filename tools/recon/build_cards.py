@@ -54,19 +54,70 @@ CATEGORY_FIT = {
 }
 PARKED_OPERATING_STATUS = {"permanently_closed", "temporarily_closed", "closed"}
 
-KNOWN_AREAS = [
+# Neighbourhood / estate gazetteer (countrywide, starting with Nairobi metro).
+NEIGHBORHOOD_AREAS = [
+    # Nairobi & metro
     "Nairobi CBD", "Upper Hill", "Spring Valley", "Nairobi West", "Industrial Area",
     "Ngong Road", "Thika Road", "Mombasa Road", "Waiyaki Way", "South B", "South C",
     "Westlands", "Kilimani", "Kileleshwa", "Lavington", "Eastleigh", "Parklands",
     "Riverside", "Hurlingham", "Kawangware", "Dagoretti", "Langata", "Lang'ata",
-    "Embakasi", "Kasarani", "Kasarani", "Ruaka", "Ruiru", "Juja", "Kiambu", "Karen",
-    "Runda", "Gigiri", "Muthaiga", "Ngara", "Roysambu", "Kahawa", "Githurai",
-    "Zimmerman", "Dandora", "Kayole", "Umoja", "Donholm", "Buruburu", "Kitengela",
-    "Athi River", "Syokimau", "Mlolongo", "Rongai", "Ngong", "Kibera", "Madaraka",
-    "Woodley", "Loresho", "Kitisuru", "Rosslyn", "Nyari", "Highridge", "Pangani",
-    "Nairobi", "CBD",
+    "Embakasi", "Kasarani", "Ruaka", "Ruiru", "Juja", "Karen", "Runda", "Gigiri",
+    "Muthaiga", "Ngara", "Roysambu", "Kahawa", "Githurai", "Zimmerman", "Dandora",
+    "Kayole", "Umoja", "Donholm", "Buruburu", "Kitengela", "Athi River", "Syokimau",
+    "Mlolongo", "Rongai", "Ngong", "Kibera", "Madaraka", "Woodley", "Loresho",
+    "Kitisuru", "Rosslyn", "Nyari", "Highridge", "Pangani", "Chiromo", "Utalii",
+    "Ridgeways", "Garden Estate", "Thome", "Utawala", "Imara Daima", "Tassia",
+    "Pipeline", "Kariobangi", "Huruma", "Mathare", "Baba Dogo", "Korogocho",
+    "Komarock", "Njiru", "Ruai", "Mihango", "Dandora", "Umoja Innercore",
+    "Nairobi Central", "Tsavo", "Hillcrest", "Riruta", "Waithaka", "Mutuini",
+    "Kabete", "Lower Kabete", "Kinoo", "Uthiru", "Kikuyu", "Ndenderu", "Banana",
+    "Tatu City", "Kamiti", "Kiambu Town", "Juja Farm", "Joska", "Kamulu",
+    # Mombasa & coast
+    "Nyali", "Bamburi", "Shanzu", "Mtwapa", "Kisauni", "Likoni", "Bombolulu",
+    "Tudor", "Mvita", "Changamwe", "Jomvu", "Diani", "Ukunda", "Malindi", "Kilifi",
+    "Watamu", "Lamu", "Voi", "Taveta", "Wundanyi",
+    # Kisumu & western
+    "Milimani", "Nyalenda", "Kondele", "Mamboleo", "Kibos", "Manyatta", "Obunga",
+    "Riat Hills", "Kakamega Town", "Kisii Town", "Kitale Town", "Eldoret Town",
+    "Elgon View", "Kapsoya", "Langas", "Pioneer", "Bungoma Town", "Webuye",
+    "Busia Town", "Homa Bay Town", "Migori Town", "Kericho Town", "Bomet Town",
+    # Rift & central
+    "Nakuru Town", "Section 58", "Kiamunyi", "Lanet", "Naivasha Town", "Gilgil",
+    "Narok Town", "Nyeri Town", "Karatina", "Nanyuki", "Meru Town", "Maua",
+    "Embu Town", "Machakos Town", "Athi River Town", "Kitui Town", "Mwingi",
+    # Northern & eastern
+    "Garissa Town", "Isiolo Town", "Wajir Town", "Mandera Town", "Marsabit Town",
+    "Lodwar Town", "Moyale", "Habaswein",
 ]
-AREA_NEEDLES = sorted({a.lower() for a in KNOWN_AREAS}, key=len, reverse=True)
+# Cities, towns and counties usable as a city-level area fallback.
+CITY_AREAS = [
+    "Nairobi", "Mombasa", "Kisumu", "Nakuru", "Eldoret", "Thika", "Nyeri", "Machakos",
+    "Meru", "Kisii", "Kakamega", "Kitale", "Garissa", "Naivasha", "Kericho", "Embu",
+    "Kitui", "Voi", "Lamu", "Bungoma", "Kiambu", "Kajiado", "Machakos", "Narok",
+    "Nanyuki", "Nyahururu", "Ol Kalou", "Murang'a", "Kerugoya", "Homa Bay", "Migori",
+    "Busia", "Siaya", "Bondo", "Webuye", "Bungoma", "Busia", "Kapsabet", "Iten",
+    "Kabarnet", "Eldama Ravine", "Molo", "Mau Narok", "Gilgil", "Naivasha",
+    "Kitengela", "Ruiru", "Juja", "Athi River", "Syokimau", "Mlolongo", "Rongai",
+    "Ngong", "Kiambu", "Kikuyu", "Limuru", "Thika", "Karatina", "Nanyuki", "Isiolo",
+    "Marsabit", "Moyale", "Wajir", "Mandera", "Garissa", "Dadaab", "Habaswein",
+    "Lodwar", "Kakuma", "Lokichogio", "Kitui", "Mwingi", "Wote", "Makindu", "Kibwezi",
+    "Mtito Andei", "Voi", "Taveta", "Wundanyi", "Malindi", "Kilifi", "Watamu",
+    "Mtwapa", "Diani", "Ukunda", "Lamu", "Hola", "Garsen",
+]
+KNOWN_AREAS = NEIGHBORHOOD_AREAS + CITY_AREAS
+AREA_GAZETTEER: list[tuple[str, str, str]] = sorted(
+    [(a.lower(), a, "neighborhood") for a in NEIGHBORHOOD_AREAS]
+    + [(a.lower(), a, "city") for a in CITY_AREAS],
+    key=lambda item: (-len(item[0]), item[0]),
+)
+AREA_NEEDLES = [entry[0] for entry in AREA_GAZETTEER]
+AREA_PRIORITY = {"neighborhood": 2, "city": 1, "region": 0, "unknown": -1}
+GENERIC_ADDRESS_WORDS = (
+    "road", "rd", "street", "st", "avenue", "ave", "lane", "ln", "way", "drive", "close",
+    "plaza", "mall", "centre", "center", "tower", "towers", "building", "bldg", "floor",
+    "flr", "shop", "suite", "office", "house", "park", "court", "arcade", "complex",
+    "p.o", "box", "kenya", "nairobi", "floor", "block",
+)
 
 SOCIAL_HOSTS = (
     ("instagram.com", "instagram"),
@@ -278,18 +329,49 @@ def make_social(raw: object, observed_at: str) -> dict | None:
     }
 
 
-def infer_area(address: str | None, locality: str | None) -> str | None:
+def _clean_area_display(value: str) -> str:
+    return " ".join(part.capitalize() if part.islower() else part for part in value.split()).replace("Cbd", "CBD")
+
+
+def infer_area_detail(address: str | None, locality: str | None) -> tuple[str | None, str]:
+    """Infer the most useful area label and its precision from address/locality.
+
+    Neighbourhoods beat city names (e.g. Donholm beats Nairobi). If no gazetteer
+    entry matches, fall back to a recognised city/locality (city precision) or
+    the region/locality string without pretending to know a estate.
+    """
     haystack = f"{address or ''} {locality or ''}".lower()
-    matches: list[tuple[int, int, str]] = []
-    for needle in AREA_NEEDLES:
-        found = re.search(rf"(?<![a-z]){re.escape(needle)}(?![a-z])", haystack)
+    matches: list[tuple[int, int, str, str, str]] = []
+    for needle, display, precision in AREA_GAZETTEER:
+        found = re.search(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])", haystack)
         if found:
-            matches.append((found.start(), -len(needle), needle))
+            matches.append((-AREA_PRIORITY[precision], found.start(), -len(needle), display, precision))
     if matches:
-        needle = min(matches)[2]
-        return needle.title().replace("Cbd", "CBD")
+        matches.sort()
+        _, _, _, display, precision = matches[0]
+        return display, precision
     locality_clean = (locality or "").strip()
-    return locality_clean or None
+    if locality_clean:
+        loc_match = next((entry for entry in AREA_GAZETTEER if entry[0] == locality_clean.lower()), None)
+        if loc_match:
+            return loc_match[1], loc_match[2]
+        return _clean_area_display(locality_clean), "city"
+    # Last deterministic fallback: a clean comma segment that looks like an area
+    # (e.g. estate name) rather than a road/building/postal code.
+    for segment in [part.strip() for part in str(address or "").split(",") if part.strip()]:
+        low = segment.lower()
+        if not re.fullmatch(r"[a-z][a-z' -]{2,34}", low):
+            continue
+        if any(re.search(rf"(?<![a-z]){re.escape(word)}(?![a-z])", low) for word in GENERIC_ADDRESS_WORDS):
+            continue
+        if re.search(r"\d", low):
+            continue
+        return _clean_area_display(segment), "neighborhood"
+    return None, "unknown"
+
+
+def infer_area(address: str | None, locality: str | None) -> str | None:
+    return infer_area_detail(address, locality)[0]
 
 
 def map_operating_status(raw: object) -> str | None:
@@ -334,10 +416,14 @@ def build_card(record: dict, meta: dict, generated_at: datetime) -> dict:
 
     locality = record.get("locality") or None
     address = record.get("address") or None
-    area = infer_area(address, locality)
+    area, area_precision = infer_area_detail(address, locality)
     geo = record.get("geo") if isinstance(record.get("geo"), dict) else None
     if geo is not None and (geo.get("lat") is None or geo.get("lon") is None):
         geo = None
+    geo_precision = record.get("geoPrecision") or (geo.get("precision") if geo else None) or "bbox_centre"
+    legacy_geo = record.get("legacyGeo") if isinstance(record.get("legacyGeo"), dict) else None
+    if legacy_geo is not None and (legacy_geo.get("lat") is None or legacy_geo.get("lon") is None):
+        legacy_geo = None
 
     raw_websites = value_list(record, "websites", "website")
     raw_emails = value_list(record, "emails", "email")
@@ -395,8 +481,9 @@ def build_card(record: dict, meta: dict, generated_at: datetime) -> dict:
         domain_key = (urlparse(websites[0]).hostname or "").lower().removeprefix("www.") or None
     phone_key = normalized_phones[0].lstrip("+") if normalized_phones else None
     geo_key = ""
-    if geo is not None:
-        geo_key = f"{round(float(geo['lat']), 2):.2f},{round(float(geo['lon']), 2):.2f}"
+    id_geo = legacy_geo if legacy_geo is not None else geo
+    if id_geo is not None:
+        geo_key = f"{round(float(id_geo['lat']), 2):.2f},{round(float(id_geo['lon']), 2):.2f}"
     name_geo_key = "|".join(part for part in (slug(name), slug(area or locality or ""), geo_key) if part)
     card_id = "rc_" + short_hash("overture", place_id, name_geo_key, domain_key or "", phone_key or "")[:16]
 
@@ -407,11 +494,12 @@ def build_card(record: dict, meta: dict, generated_at: datetime) -> dict:
         "taxonomy": taxonomy,
         "categoryGroup": group,
         "area": area,
+        "areaPrecision": area_precision,
         "locality": locality,
         "region": record.get("region") or None,
         "country": record.get("country") or None,
         "address": address,
-        "geo": {"lat": float(geo["lat"]), "lon": float(geo["lon"])} if geo is not None else None,
+        "geo": {"lat": float(geo["lat"]), "lon": float(geo["lon"]), "precision": geo_precision} if geo is not None else None,
         "phone": phone_obj,
         "website": websites[0] if websites else None,
         "websites": websites,

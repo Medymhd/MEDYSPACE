@@ -19,6 +19,7 @@ import { verifySvixSignature } from "../integrations/svix.js";
 import { missingFields, receptionReplyDraft, scoreLead, type Qualification, type SenderIdentity } from "../agents/pipeline.js";
 import { detectPersona } from "../agents/persona.js";
 import { loadProfile } from "../agents/profile.js";
+import { isEmailSuppressed, suppressEmail } from "../agents/suppression.js";
 
 const log = logger({ svc: "email-events" });
 
@@ -110,19 +111,21 @@ async function handleDeliveryEvent(
   await db.deskDraft.update({ where: { id: draft.id }, data: { deliveryStatus } });
 
   if (BLOCKING_STATUSES.has(deliveryStatus)) {
-    if (draft.leadId) {
-      const lead = await db.deskLead.findFirst({ where: { id: draft.leadId } });
-      if (lead) {
-        if (deliveryStatus === "complained") {
-          await db.deskLead.update({
-            where: { id: lead.id },
-            data: { emailStatus: "complained", optOut: true },
-          });
-        } else if (deliveryStatus === "bounced" || deliveryStatus === "failed" || deliveryStatus === "suppressed") {
-          await db.deskLead.update({ where: { id: lead.id }, data: { emailStatus: "bounced" } });
-        }
-      }
-      // Stop every queued email draft for this lead; none should reach a dead box.
+    const lead = draft.leadId ? await db.deskLead.findFirst({ where: { id: draft.leadId } }) : null;
+    if (lead?.email) {
+      // Workspace-wide suppression: every lead with this address is blocked
+      // from further drafting/sending and all open email drafts are rejected.
+      await suppressEmail(db, {
+        workspaceId: draft.workspaceId,
+        email: lead.email,
+        reason: deliveryStatus as "bounced" | "complained" | "failed" | "suppressed",
+        providerMessageId: emailId,
+      });
+    } else if (draft.leadId) {
+      await db.deskLead.update({
+        where: { id: draft.leadId },
+        data: { emailStatus: deliveryStatus === "complained" ? "complained" : "bounced", ...(deliveryStatus === "complained" ? { optOut: true } : {}) },
+      });
       await db.deskDraft.updateMany({
         where: {
           workspaceId: draft.workspaceId,
@@ -260,7 +263,8 @@ async function handleReceivedEvent(
   });
 
   let draft: { id: string } | null = null;
-  if (!lead.optOut && !lead.demoted) {
+  const suppressed = lead.email ? await isEmailSuppressed(db, workspaceId, lead.email) : false;
+  if (!lead.optOut && !lead.demoted && !suppressed && lead.emailStatus !== "bounced" && lead.emailStatus !== "complained") {
     const field = missingFields(lead)[0] ?? null;
     const profile = await loadProfile(db, workspaceId);
     const reply = receptionReplyDraft({
