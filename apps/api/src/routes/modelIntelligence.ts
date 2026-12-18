@@ -9,6 +9,7 @@ import { env } from "../env.js";
 import { constantTimeEqual } from "@app/security";
 import { PROVIDER_DEFINITIONS, providerKeys, runProviderDiscovery } from "../modelIntelligence/providers.js";
 import { recomputeRankings } from "../modelIntelligence/ranking.js";
+import { selectBestFreeModel } from "../modelIntelligence/selector.js";
 
 type Json = Record<string, unknown>;
 const FREE_TYPES = ["permanent_free_quota", "limited_free_tier", "trial_credits"];
@@ -133,6 +134,24 @@ export function modelIntelligenceRoutes(app: FastifyInstance, db: PrismaClient):
     const result = await runProviderDiscovery(db, { providerKeys: requested.length ? requested : undefined });
     const rank = await recomputeRankings(db, workspaceId);
     return reply.send({ discovery: result, ranking: rank, ...(await buildOverview(db, workspaceId, {})) });
+  });
+
+  /** Pre-task scan: refresh stale catalogues if needed, then choose the best free model for the task. */
+  app.post("/v1/model-intelligence/select", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const task = str(body.task, 80) || "concept.copy";
+    const autoScan = body.autoScan !== false;
+    const maxAgeMinutes = Number.isFinite(Number(body.maxAgeMinutes)) ? Math.max(1, Number(body.maxAgeMinutes)) : 60;
+    const scanProviders = Array.isArray(body.providers) ? body.providers.map((p) => str(p, 40)).filter(Boolean) : undefined;
+    const result = await selectBestFreeModel(db, workspaceId, { task, autoScan, maxAgeMinutes, scanProviders });
+    return reply.send({
+      ...result,
+      note: result.selected
+        ? `Best free ${result.task} candidate: ${result.selected.providerKey}/${result.selected.modelId} (${result.selected.evidence === "measured_ranking" ? "measured" : "catalogue-fit provisional"}, score ${result.selected.score}${result.selected.evidence === "catalogue_fit_unbenchmarked" ? "; not yet benchmarked" : ""}).`
+        : "No explicitly free endpoint is available for the configured providers right now.",
+    });
   });
 
   app.post("/v1/model-intelligence/rank", async (req, reply) => {

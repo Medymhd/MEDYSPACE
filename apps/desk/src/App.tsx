@@ -49,6 +49,7 @@ import {
   saveAutopilot,
   saveConceptModelScores,
   seedMemory,
+  selectBestFreeModel,
   sendDraft,
   signIn,
   submitSocialPost,
@@ -550,6 +551,8 @@ export default function App() {
   const [conceptTags, setConceptTags] = useState("");
   const [conceptBriefNotes, setConceptBriefNotes] = useState("");
   const [conceptBusy, setConceptBusy] = useState(false);
+  const [conceptPreferFree, setConceptPreferFree] = useState(false);
+  const [miFreeBusy, setMiFreeBusy] = useState(false);
   const [conceptApprovingId, setConceptApprovingId] = useState<string | null>(null);
   const [scoreForm, setScoreForm] = useState({
     task: "concept.copy",
@@ -1364,6 +1367,8 @@ export default function App() {
       tier: conceptTier,
       artDirection: conceptDirection === "auto" ? null : conceptDirection,
       signatureMoment: conceptMoment === "auto" ? null : conceptMoment,
+      preferFree: conceptPreferFree,
+      autoScanModels: true,
       brief: {
         ...(tags.length ? { tags } : {}),
         ...(conceptBriefNotes.trim() ? { notes: conceptBriefNotes.trim() } : {}),
@@ -1540,6 +1545,22 @@ export default function App() {
 
   async function onApplyModelFilters() {
     await refreshModelIntelligence(0);
+  }
+
+  async function onFindBestFreeModel(task = "concept.copy") {
+    setMiFreeBusy(true);
+    const result = await selectBestFreeModel(task, true);
+    setMiFreeBusy(false);
+    if (!result || result.error) {
+      setNotice(`Free-model check failed (${result?.error ?? "unknown error"}).`);
+      return;
+    }
+    if (result.selected) {
+      setNotice(result.note ?? `Best free candidate: ${result.selected.providerKey}/${result.selected.modelId} (${result.selected.evidence}, score ${result.selected.score}).`);
+      await refreshModelIntelligence(miOffset);
+    } else {
+      setNotice(result.note ?? "No explicitly free endpoint is available right now.");
+    }
   }
 
   async function openThread(threadId: string) {
@@ -3369,6 +3390,14 @@ export default function App() {
                     <button className="primary" type="button" disabled={!live || conceptBusy || !conceptLeadId} onClick={() => void onGenerateConcept()}>
                       {conceptBusy ? "Directing concept…" : "Build interactive concept preview"}
                     </button>
+                    <label className="row" style={{ gap: 5, alignItems: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={conceptPreferFree}
+                        onChange={(event) => setConceptPreferFree(event.target.checked)}
+                      />
+                      <span className="small">Prefer best free model (auto-scan if stale)</span>
+                    </label>
                     <span className="small muted">Draft preview → QA → your approval. Nothing is sent to the lead.</span>
                   </div>
                 </div>
@@ -3660,6 +3689,7 @@ export default function App() {
                         const tasks = [...new Set(miOverview.rankings.map((r) => r.task))];
                         const activeTask = tasks.includes(miTask) ? miTask : (tasks[0] ?? "ui_ux");
                         return (
+                          <>
                           <label className="col" style={{ gap: 3, minWidth: 220 }}>
                             <span className="small muted">Task profile</span>
                             <select
@@ -3670,6 +3700,10 @@ export default function App() {
                               {(tasks.length ? tasks : [miTask]).map((task) => <option key={task} value={task}>{task}</option>)}
                             </select>
                           </label>
+                          <button className="primary" type="button" disabled={!live || miFreeBusy} onClick={() => void onFindBestFreeModel(activeTask)}>
+                            {miFreeBusy ? "Scanning free models…" : "Find best free model"}
+                          </button>
+                          </>
                         );
                       })()}
                     </div>

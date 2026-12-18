@@ -894,6 +894,8 @@ export async function generateConceptProject(input: {
   tier?: "signature" | "flagship";
   artDirection?: string | null;
   signatureMoment?: string | null;
+  preferFree?: boolean;
+  autoScanModels?: boolean;
   brief?: Record<string, unknown>;
 }): Promise<{ project?: ConceptProject; error?: string }> {
   if (!API_URL) return { error: "api_not_configured" };
@@ -1097,6 +1099,41 @@ export async function runModelDiscovery(providers?: string[]): Promise<{ discove
     return data ?? {};
   } catch {
     return { error: "network_error" };
+  }
+}
+
+export interface FreeModelSelection {
+  task: string;
+  scanned?: boolean;
+  scanReason?: string;
+  note?: string;
+  error?: string;
+  selected?: {
+    providerKey: string;
+    modelId: string;
+    name: string;
+    score: number;
+    provisional: boolean;
+    evidence: string;
+    freeAccessType: string;
+    reasons: string[];
+  } | null;
+  alternatives?: Array<{ providerKey: string; modelId: string; score: number; evidence: string; provisional: boolean }>;
+}
+
+export async function selectBestFreeModel(task = "concept.copy", autoScan = true): Promise<FreeModelSelection | null> {
+  if (!API_URL) return { task, error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/model-intelligence/select`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), task, autoScan }),
+    });
+    const data = (await res.json().catch(() => null)) as FreeModelSelection | null;
+    if (!res.ok) return { task, error: data?.error ?? `http_${res.status}` };
+    return data;
+  } catch {
+    return { task, error: "network_error" };
   }
 }
 
