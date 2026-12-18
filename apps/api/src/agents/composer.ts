@@ -67,6 +67,35 @@ async function callGemini(system: string, user: string, temperature: number, max
   return text.trim();
 }
 
+async function callOpenAICompat(system: string, user: string, model: string, temperature: number, maxTokens: number): Promise<string> {
+  if (!env.openaiCompatBaseUrl || !env.openaiCompatApiKey) throw new Error("provider_not_configured:bai");
+  const res = await fetch(`${env.openaiCompatBaseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.openaiCompatApiKey}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      temperature,
+      max_tokens: maxTokens,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+    }),
+  });
+  const body = (await res.json().catch(() => null)) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    error?: { message?: string };
+  } | null;
+  if (!res.ok) throw new Error(body?.error?.message ?? `bai_${res.status}`);
+  const content = body?.choices?.[0]?.message?.content ?? "";
+  const text = Array.isArray(content) ? content.map((p) => (typeof p === "string" ? p : String((p as { text?: string })?.text ?? ""))).join("") : String(content);
+  if (!text.trim()) throw new Error("bai_empty");
+  return text.trim();
+}
+
 async function callOpenRouter(system: string, user: string, model: string, temperature: number, maxTokens: number): Promise<string> {
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
@@ -123,6 +152,12 @@ export async function completeWithChain(input: CompletionInput): Promise<Complet
       add("openrouter", model, () => callOpenRouter(system, user, model, temperature, maxTokens));
     }
   }
+  if (env.openaiCompatApiKey && env.openaiCompatBaseUrl) {
+    const baiModels = [...new Set([env.openaiCompatModel, ...env.openaiCompatModels])].filter(Boolean);
+    for (const model of baiModels) {
+      add("bai", model, () => callOpenAICompat(system, user, model, temperature, maxTokens));
+    }
+  }
   if (attempts.length === 0) throw new Error("no_llm_configured");
 
   let lastError: Error | null = null;
@@ -140,7 +175,7 @@ export async function completeWithChain(input: CompletionInput): Promise<Complet
   throw lastError ?? new Error("draft_failed");
 }
 
-export type ConfiguredProvider = "groq" | "gemini" | "openrouter";
+export type ConfiguredProvider = "groq" | "gemini" | "openrouter" | "bai";
 
 /** Provider availability from environment keys (never exposes the keys). */
 export function configuredProviders(): Array<{ provider: ConfiguredProvider; defaultModel: string }> {
@@ -148,6 +183,7 @@ export function configuredProviders(): Array<{ provider: ConfiguredProvider; def
   if (env.groqApiKey) rows.push({ provider: "groq", defaultModel: env.groqModel });
   if (env.geminiApiKey) rows.push({ provider: "gemini", defaultModel: env.geminiModel });
   if (env.openrouterApiKey) rows.push({ provider: "openrouter", defaultModel: env.openrouterModel });
+  if (env.openaiCompatApiKey && env.openaiCompatBaseUrl) rows.push({ provider: "bai", defaultModel: env.openaiCompatModel });
   return rows;
 }
 
@@ -176,6 +212,9 @@ export async function completeWithModel(input: {
   if (input.provider === "openrouter") {
     if (!env.openrouterApiKey) throw new Error("provider_not_configured:openrouter");
     return { text: await callOpenRouter(input.system, input.user, input.model, temperature, maxTokens), provider: "openrouter", model: input.model };
+  }
+  if (input.provider === "bai") {
+    return { text: await callOpenAICompat(input.system, input.user, input.model, temperature, maxTokens), provider: "bai", model: input.model };
   }
   throw new Error(`unknown_provider:${String((input as { provider?: unknown }).provider)}`);
 }

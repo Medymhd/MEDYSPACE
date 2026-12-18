@@ -3238,7 +3238,7 @@ export default function App() {
                           }}
                           style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
                         >
-                          {["groq", "gemini", "openrouter"].map((p) => <option key={p} value={p}>{p}</option>)}
+                          {[...new Set(["groq", "gemini", "openrouter", "bai", ...(conceptModels?.providers ?? []).map((p) => p.provider)])].map((p) => <option key={p} value={p}>{p}</option>)}
                         </select>
                       </label>
                       <label className="col" style={{ gap: 3, flex: 1, minWidth: 170 }}>
