@@ -59,6 +59,7 @@ export function registerAuth(app: FastifyInstance): void {
       req.url.startsWith("/v1/telegram") ||
       req.url.startsWith("/v1/agents/capture") ||
       req.url.startsWith("/v1/agents/cron-run") ||
+      req.url.startsWith("/v1/model-intelligence/cron") ||
       req.url.startsWith("/v1/recon/import") ||
       req.url.startsWith("/v1/recon/cards/recompute-opportunity") ||
       req.url.startsWith("/v1/recon/queue/report") ||
@@ -76,8 +77,8 @@ export function registerAuth(app: FastifyInstance): void {
  */
 export function registerWorkspaceGuard(app: FastifyInstance, db: PrismaClient): void {
   app.addHook("preHandler", async (req, reply) => {
-    if (!req.url.startsWith("/v1/verticals") && !req.url.startsWith("/v1/social") && !req.url.startsWith("/v1/memory") && !req.url.startsWith("/v1/agents") && !req.url.startsWith("/v1/recon") && !req.url.startsWith("/v1/documents") && !req.url.startsWith("/v1/concepts")) return;
-    if (req.url.startsWith("/v1/social/publish-due") || req.url.startsWith("/v1/telegram") || req.url.startsWith("/v1/agents/capture") || req.url.startsWith("/v1/agents/cron-run") || req.url.startsWith("/v1/recon/import") || req.url.startsWith("/v1/recon/cards/recompute-opportunity") || req.url.startsWith("/v1/recon/queue/report")) return;
+    if (!req.url.startsWith("/v1/verticals") && !req.url.startsWith("/v1/social") && !req.url.startsWith("/v1/memory") && !req.url.startsWith("/v1/agents") && !req.url.startsWith("/v1/recon") && !req.url.startsWith("/v1/documents") && !req.url.startsWith("/v1/concepts") && !req.url.startsWith("/v1/model-intelligence")) return;
+    if (req.url.startsWith("/v1/social/publish-due") || req.url.startsWith("/v1/telegram") || req.url.startsWith("/v1/agents/capture") || req.url.startsWith("/v1/agents/cron-run") || req.url.startsWith("/v1/model-intelligence/cron") || req.url.startsWith("/v1/recon/import") || req.url.startsWith("/v1/recon/cards/recompute-opportunity") || req.url.startsWith("/v1/recon/queue/report")) return;
 
     const user = req.user;
     if (!user) {

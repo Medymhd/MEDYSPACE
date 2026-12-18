@@ -733,6 +733,121 @@ model ConceptModelScore {
   @@map("concept_model_scores")
 }
 
+/// Automated AI provider discovery registry (global ecosystem catalogue).
+model AiProvider {
+  id                  String    @id @default(uuid())
+  key                 String    @unique
+  name                String
+  category            String    @default("candidate") // aggregator | native | candidate
+  baseUrl             String?   @map("base_url")
+  docsUrl             String?   @map("docs_url")
+  discoveryMethod     String    @default("openai_models") @map("discovery_method")
+  requiresApiKey      Boolean   @default(true) @map("requires_api_key")
+  configured          Boolean   @default(false)
+  status              String    @default("candidate") // ready | needs_credentials | degraded | error | candidate
+  freeAccessSummary   String?   @map("free_access_summary")
+  lastDiscoveredAt    DateTime? @map("last_discovered_at") @db.Timestamptz
+  lastHealthAt        DateTime? @map("last_health_at") @db.Timestamptz
+  lastError           String?   @map("last_error")
+  metadataJson        Json      @default("{}") @map("metadata_json")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("ai_providers")
+}
+
+/// Provider-specific model endpoint (same underlying model can exist at many providers).
+model AiModelEndpoint {
+  id               String    @id @default(uuid())
+  providerKey      String    @map("provider_key")
+  modelId          String    @map("model_id")
+  canonicalId      String    @map("canonical_id")
+  name             String
+  family           String?
+  openWeight       Boolean?  @map("open_weight")
+  contextWindow    Int?      @map("context_window")
+  maxOutputTokens  Int?      @map("max_output_tokens")
+  inputModalities  String[]  @default([]) @map("input_modalities")
+  outputModalities String[]  @default([]) @map("output_modalities")
+  capabilities     String[]  @default([])
+  pricingJson      Json      @default("{}") @map("pricing_json")
+  freeAccessType   String    @default("unknown") @map("free_access_type") // permanent_free_quota | limited_free_tier | trial_credits | paid_only | self_hosted | unknown
+  rateLimitsJson   Json      @default("{}") @map("rate_limits_json")
+  status           String    @default("unverified") // available | unavailable | unverified
+  verificationJson Json      @default("{}") @map("verification_json")
+  active           Boolean   @default(true)
+  lastSeenAt       DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz
+  lastVerifiedAt   DateTime? @map("last_verified_at") @db.Timestamptz
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([providerKey, modelId])
+  @@index([canonicalId])
+  @@index([freeAccessType])
+  @@index([status])
+  @@map("ai_model_endpoints")
+}
+
+model AiProviderHealthCheck {
+  id          String   @id @default(uuid())
+  providerKey String   @map("provider_key")
+  status      String
+  latencyMs   Int?     @map("latency_ms")
+  httpStatus  Int?     @map("http_status")
+  modelCount  Int      @default(0) @map("model_count")
+  error       String?
+  checkedAt   DateTime @default(now()) @map("checked_at") @db.Timestamptz
+  detailsJson Json     @default("{}") @map("details_json")
+
+  @@index([providerKey, checkedAt])
+  @@map("ai_provider_health_checks")
+}
+
+/// One benchmark execution/result for a provider endpoint and task suite.
+model ModelBenchmarkRun {
+  id               String    @id @default(uuid())
+  workspaceId      String    @map("workspace_id")
+  task             String
+  providerKey      String    @map("provider_key")
+  modelId          String    @map("model_id")
+  suiteVersion     String    @default("medyspace-ui-v1") @map("suite_version")
+  status           String    @default("completed")
+  scoresJson       Json      @default("{}") @map("scores_json")
+  overallScore     Float?    @map("overall_score")
+  latencyMs        Int?      @map("latency_ms")
+  criticalFailure  Boolean   @default(false) @map("critical_failure")
+  error            String?
+  metadataJson     Json      @default("{}") @map("metadata_json")
+  startedAt        DateTime  @default(now()) @map("started_at") @db.Timestamptz
+  completedAt      DateTime? @map("completed_at") @db.Timestamptz
+
+  @@index([workspaceId, task, providerKey, modelId])
+  @@map("model_benchmark_runs")
+}
+
+/// Category-specific ranking with confidence bounds and eligibility gates.
+model ModelRanking {
+  id              String   @id @default(uuid())
+  workspaceId     String   @map("workspace_id")
+  task            String
+  providerKey     String   @map("provider_key")
+  modelId         String   @map("model_id")
+  rank            Int
+  overallScore    Float    @map("overall_score")
+  confidenceLow   Float    @map("confidence_low")
+  confidenceHigh  Float    @map("confidence_high")
+  provisional     Boolean  @default(true)
+  eligible        Boolean  @default(true)
+  sampleCount     Int      @default(0) @map("sample_count")
+  failures        Int      @default(0)
+  explanationJson Json     @default("{}") @map("explanation_json")
+  computedAt      DateTime @default(now()) @map("computed_at") @db.Timestamptz
+
+  @@unique([workspaceId, task, providerKey, modelId])
+  @@index([workspaceId, task, rank])
+  @@map("model_rankings")
+}
+
 /// Client-supplied visual assets for concept previews (validated + optimised).
 model ConceptAsset {
   id             String   @id @default(uuid())
