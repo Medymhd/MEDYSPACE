@@ -206,6 +206,8 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
     const limitRaw = Number(query.limit);
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 200) : 50;
+    const offsetRaw = Number(query.offset);
+    const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
     const where: Json = { workspaceId };
     const category = str(query.category);
     if (category) where.categoryGroup = category;
@@ -226,14 +228,28 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
           : sort === "value" ? [{ value: "desc" }, { priority: "desc" }]
             : sort === "fit" ? [{ fit: "desc" }, { gap: "desc" }]
               : [{ priority: "desc" }, { fit: "desc" }, { gap: "desc" }, { updatedAt: "desc" }];
-    const whereClause = { where: where as never, orderBy: orderBy as never, take: limit };
-    const [rows, total] = await Promise.all([
+    const whereClause = { where: where as never, orderBy: orderBy as never, take: limit, skip: offset };
+    const [rows, total, allTotal, screenedCount, promotedCount, highPriority, highGap] = await Promise.all([
       db.reconCard.findMany(whereClause),
       db.reconCard.count({ where: where as never }),
+      db.reconCard.count({ where: { workspaceId } as never }),
+      db.reconCard.count({ where: { workspaceId, status: "screened" } as never }),
+      db.reconCard.count({ where: { workspaceId, status: "imported" } as never }),
+      db.reconCard.count({ where: { workspaceId, priority: { gte: 50 } } as never }),
+      db.reconCard.count({ where: { workspaceId, gap: { gte: 30 } } as never }),
     ]);
     return reply.send({
       workspaceId,
       total,
+      limit,
+      offset,
+      stats: {
+        total: allTotal,
+        screened: screenedCount,
+        promoted: promotedCount,
+        highPriority,
+        highGap,
+      },
       cards: rows.map((row) => presentRow(row as unknown as Record<string, unknown>)),
     });
   });
