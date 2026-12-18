@@ -700,6 +700,16 @@ const PREMIUM_AREAS = new Set([
   "upper hill", "nairobi cbd", "cbd", "karen", "runda", "muthaiga", "spring valley",
   "hurlingham", "loresho", "kitisuru", "rosslyn", "nyari", "woodley",
 ]);
+const ACCOUNT_PREFERRED_AREAS = new Set([
+  ...PREMIUM_AREAS,
+  "mombasa", "nyali", "bamburi", "shanzu", "mtwapa", "diani", "ukunda", "malindi", "kilifi",
+  "kisumu", "milimani", "nakuru", "eldoret", "thika", "nyeri", "machakos", "meru", "kisii",
+  "kakamega", "kitale", "garissa", "naivasha", "kericho", "embu", "kitui", "voi", "lamu", "bungoma",
+  "kajiado", "kiambu", "ruiru", "juja", "athi river", "kitengela", "syokimau", "mlolongo",
+  "dubai", "abu dhabi", "doha", "riyadh", "london", "manchester", "toronto", "new york", "houston",
+  "atlanta", "johannesburg", "cape town", "lagos", "abuja", "kampala", "dar es salaam", "kigali",
+  "addis ababa", "juba", "lusaka", "harare", "gaborone", "windhoek", "sydney", "melbourne",
+]);
 const GENERIC_EMAIL_LOCALS = new Set([
   "info", "contact", "contacts", "hello", "hi", "admin", "administrator", "sales", "support",
   "bookings", "booking", "reception", "office", "enquiries", "enquiry", "inquiries", "inquiry",
@@ -847,7 +857,7 @@ export function computeAccountFit(facts = {}) {
     + archiveMaturity;
 
   const areaKey = String(area ?? "").trim().toLowerCase();
-  const locationAccess = areaKey ? (PREMIUM_AREAS.has(areaKey) ? 12 : 6) : 2;
+  const locationAccess = areaKey ? (ACCOUNT_PREFERRED_AREAS.has(areaKey) ? 12 : 6) : 2;
 
   const components = { categoryTier, digitalInvestment, establishmentMaturity, locationAccess };
   const score = clampScore(Object.values(components).reduce((a, b) => a + b, 0));
@@ -869,6 +879,58 @@ export function computeAccountFit(facts = {}) {
     notes: [
       "Account fit is a public-proxy tier for targeting established SMEs and mid-market businesses; it is not verified revenue, headcount or budget.",
       "Fit = category tier 45 + digital investment 25 + establishment maturity 18 + location access 12.",
+    ],
+  };
+}
+
+/**
+ * Contact route quality (0–100): prefer website-observed, custom-domain and
+ * named inboxes; treat free webmail and generic role inboxes as lower-confidence
+ * routes. Never validates deliverability by itself.
+ */
+export function computeContactQuality(facts = {}) {
+  const {
+    emails = [], emailObservedOnSite = false, hasPhone = false,
+    hasSocial = false, hasWhatsApp = false,
+  } = facts;
+  const emailList = [...new Set((emails ?? []).map((e) => String(e ?? "").trim()).filter(Boolean))];
+  if (!emailList.length) {
+    if (hasWhatsApp) {
+      return { score: 55, label: "WhatsApp route", signals: ["whatsapp"], notes: ["No email found; WhatsApp is the strongest known route. Delivery is not verified."] };
+    }
+    if (hasPhone) {
+      return { score: 45, label: "Phone only", signals: ["phone"], notes: ["No email found; phone is the only high-intent route. Number type is not verified."] };
+    }
+    if (hasSocial) {
+      return { score: 25, label: "Social only", signals: ["social"], notes: ["Only public social profiles were found; no direct email or phone route."] };
+    }
+    return { score: 0, label: "No route", signals: ["none"], notes: ["No contact route found; do not draft."] };
+  }
+  const domainOf = (email) => String(email).split("@")[1]?.toLowerCase() ?? "";
+  const customDomain = emailList.some((email) => {
+    const domain = domainOf(email);
+    return Boolean(domain) && !FREE_EMAIL_DOMAINS.has(domain);
+  });
+  const named = emailList.some(looksLikeNamedEmail);
+  let score = 35;
+  if (customDomain) score += 25;
+  if (named) score += 15;
+  if (emailObservedOnSite) score += 20;
+  if (hasPhone) score += 3;
+  if (hasSocial) score += 2;
+  score = clampScore(Math.min(100, score));
+  const source = emailObservedOnSite ? "website-observed" : "listing";
+  const domainLabel = customDomain ? "custom domain" : "free webmail";
+  const inboxLabel = named ? "named inbox" : "role inbox";
+  const signals = [source, domainLabel, inboxLabel];
+  if (hasPhone) signals.push("phone backup");
+  if (hasSocial) signals.push("social backup");
+  const label = `${source} · ${domainLabel} · ${inboxLabel}`;
+  return {
+    score, label, signals,
+    notes: [
+      "Contact quality ranks route preference only: website-observed > custom domain > named inbox, then phone/WhatsApp/social fallback.",
+      "Free webmail and generic role inboxes are lower-confidence routes; none of these checks verify mailbox deliverability.",
     ],
   };
 }
@@ -932,7 +994,10 @@ export function computeOpportunity(input = {}) {
 
   const qualityNeed = liveWebsite ? (quality == null ? gap : Math.max(0, 100 - quality)) : 100;
   const need = clampScore(Math.max(gap, qualityNeed));
-  const reachability = hasEmail ? 100 : hasPhone ? 60 : hasSocial ? 35 : 0;
+  const hasContactQuality = input.contactQuality != null && Number.isFinite(Number(input.contactQuality));
+  const reachability = hasContactQuality
+    ? clampScore(input.contactQuality)
+    : hasEmail ? 100 : hasPhone ? 60 : hasSocial ? 35 : 0;
   const valueNudge = Math.round((value - 50) * 0.1); // -5..+5
   const components = {
     need: Math.round(0.55 * need),
@@ -945,7 +1010,7 @@ export function computeOpportunity(input = {}) {
   const notes = [
     "Opportunity = 55% need + 20% reachability + 15% fit + 10% confidence, with deal value only as a ±5 tie-breaker.",
     "Need = max(measured gap, 100 − website quality); no live website counts as 100 need.",
-    "Reachability: published email 100, phone 60, social only 35.",
+    "Reachability: published email 100, phone 60, social only 35; when contact quality is known it uses route confidence (website-observed/custom-domain/named inbox higher; free webmail/generic inbox lower).",
     "Ranking is an ordering aid for human-reviewed outreach; it never auto-contacts anyone.",
   ];
   if (!reachability) {

@@ -16,6 +16,7 @@ import {
 } from "./lifecycle.js";
 import { followUpTemplate, type OutreachFinding } from "./outreach.js";
 import type { Persona } from "./persona.js";
+import { isEmailSuppressed } from "./suppression.js";
 
 export interface SenderIdentity {
   companyName: string;
@@ -222,7 +223,8 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     const update: Record<string, unknown> = { score };
     if (score !== lead.score) stats.scored += 1;
 
-    const emailBlocked = lead.emailStatus === "bounced" || lead.emailStatus === "complained";
+    const emailBlocked = lead.emailStatus === "bounced" || lead.emailStatus === "complained"
+      || (lead.email ? await isEmailSuppressed(db, workspaceId, lead.email) : false);
     if (emailBlocked && !lead.phone) {
       stats.skippedEmailBlocked += 1;
       if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });

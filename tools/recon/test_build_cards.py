@@ -86,6 +86,12 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(bc.infer_area("Shop 4, Westlands Square, Waiyaki Way", "Nairobi"), "Westlands")
         self.assertEqual(bc.infer_area("South C Shopping Centre", "Nairobi"), "South C")
         self.assertEqual(bc.infer_area("Somewhere", "Nairobi"), "Nairobi")
+        # Countrywide and neighbourhood-priority parsing
+        self.assertEqual(bc.infer_area_detail("Nyali, Mombasa", "Mombasa"), ("Nyali", "neighborhood"))
+        self.assertEqual(bc.infer_area_detail("Nairobi, Donholm, NTC Centre, Off Outer Ring Road", "Nairobi"), ("Donholm", "neighborhood"))
+        self.assertEqual(bc.infer_area_detail("Kisumu CBD", "Kisumu"), ("Kisumu", "city"))
+        self.assertEqual(bc.infer_area_detail(None, "Machakos"), ("Machakos", "city"))
+        self.assertEqual(bc.infer_area_detail(None, None), (None, "unknown"))
 
 
 class CardTests(unittest.TestCase):

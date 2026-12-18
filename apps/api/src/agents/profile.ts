@@ -54,12 +54,12 @@ export const PLAYBOOK_TEMPLATES: Record<string, PlaybookTemplate> = {
   "medyspace-website": {
     id: "medyspace-website",
     name: "Website discovery & conversion",
-    description: "Established SMEs and mid-market businesses whose website does not turn visitors into enquiries, bookings or sales.",
+    description: "Established SMEs and mid-market businesses across Kenya and remote/international English-speaking markets whose website does not turn visitors into enquiries, bookings or sales.",
     config: {
       template: "medyspace-website",
-      summary: "Target established SMEs, mid-market businesses and high-ticket local businesses that can invest in a proper website. Audit their public website for discovery, conversion, trust, mobile and performance; pitch outcomes in plain language, with published guide rates as starting points only.",
+      summary: "Target established SMEs, mid-market and high-ticket businesses countrywide in Kenya as the home-market priority, plus remote and international English-speaking businesses when fit. Audit their public website for discovery, conversion, trust, mobile and performance; pitch outcomes in plain language, with published guide rates as starting points only.",
       segments: [
-        { name: "Dental, medical & specialist clinics", description: "Clinics, dental practices, diagnostic centres and specialist care providers that need patient bookings and trust online.", criteria: ["established practice or clinic", "accepts appointments", "Nairobi area or major town"] },
+        { name: "Dental, medical & specialist clinics", description: "Clinics, dental practices, diagnostic centres and specialist care providers that need patient bookings and trust online.", criteria: ["established practice or clinic", "accepts appointments", "Kenya countrywide or international remote"] },
         { name: "Professional & financial services", description: "Law firms, accountants, consultants, financial services and B2B professional firms.", criteria: ["credible website or domain email", "B2B or high-ticket services", "decision-maker reachable"] },
         { name: "Property, construction & design", description: "Real estate, architecture, engineering, construction, interiors and design businesses.", criteria: ["project-based or high-ticket work", "public portfolio or listings", "established presence"] },
         { name: "Education & training", description: "Private schools, colleges, training institutes and specialist education providers.", criteria: ["admissions or enrolments", "campus or recognised programme", "parent or student enquiries"] },
@@ -67,6 +67,7 @@ export const PLAYBOOK_TEMPLATES: Record<string, PlaybookTemplate> = {
         { name: "Industrial, logistics & automotive", description: "Manufacturers, distributors, transport and logistics firms, dealers and established automotive services.", criteria: ["B2B or quote-led work", "premises or operations", "multiple contact routes or team signals"] },
         { name: "High-ticket local & retail", description: "Established spas, wellness centres, pharmacies, hardware and specialist retail with real premises and growth potential.", criteria: ["premium or high-ticket services", "branded domain or established footfall", "not a micro stall"] },
         { name: "Corporate & enterprise (ABM)", description: "Larger companies and institutions with procurement or multiple departments; handle selectively, not with bulk outreach.", criteria: ["multiple branches or departments", "procurement or tender path", "paid discovery rather than free spec work"] },
+        { name: "International remote & diaspora", description: "English-speaking businesses outside Kenya that are comfortable buying and receiving services remotely worldwide.", criteria: ["outside Kenya", "clear public website or online footprint", "remote-friendly decision-maker", "Kenya countrywide stays the priority"] },
       ],
       sources: [
         { id: "overture", label: "Overture Places inventory", note: "Open licensed business listings across target mid-market and local categories." },

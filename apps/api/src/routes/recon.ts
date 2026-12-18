@@ -204,6 +204,71 @@ function accountFitValue(card: Json): { score: number; tier: string } {
   return { score, tier: accountTierFor(score) };
 }
 
+function contactQualityValue(card: Json): { score: number; label: string } {
+  const existing = asObject(card.contactQuality);
+  const existingScore = Number(existing.score);
+  if (existing.score != null && Number.isFinite(existingScore)) {
+    return { score: scoreValue(existingScore), label: str(existing.label) || "contact route" };
+  }
+  const identity = asObject(card.identity);
+  const emails = [
+    ...asArray(identity.emails).map((v) => str(v).toLowerCase()),
+    ...asArray(card.contacts).map(asObject).filter((c) => str(c.type) === "email").map((c) => str(c.value).toLowerCase()),
+  ].filter(Boolean);
+  if (!emails.length) {
+    const contacts = asArray(card.contacts).map(asObject);
+    if (contacts.some((c) => str(c.type) === "whatsapp")) return { score: 55, label: "WhatsApp route" };
+    if (contacts.some((c) => str(c.type) === "phone") || str(asObject(identity.phone).e164)) return { score: 45, label: "Phone only" };
+    const socials = asArray(identity.socials).map(asObject);
+    if (socials.length || contacts.some((c) => ["instagram", "facebook", "other"].includes(str(c.type)))) return { score: 25, label: "Social only" };
+    return { score: 0, label: "No route" };
+  }
+  const domainOf = (email: string) => email.slice(email.lastIndexOf("@") + 1).toLowerCase();
+  const customDomain = emails.some((email) => {
+    const domain = domainOf(email);
+    return Boolean(domain) && !FREE_EMAIL_HOSTS.has(domain);
+  });
+  const named = emails.some((email) => {
+    const local = email.split("@")[0] ?? "";
+    return local.length >= 3 && !GENERIC_EMAIL_LOCALS.has(local) && !/^\d+$/.test(local);
+  });
+  const contactRows = asArray(card.contacts).map(asObject).filter((c) => str(c.type) === "email");
+  const observed = contactRows.some((c) => str(c.source) === "site_fetch" || str(c.verified) === "observed");
+  let score = 35 + (customDomain ? 25 : 0) + (named ? 15 : 0) + (observed ? 20 : 0);
+  if (str(asObject(identity.phone).e164)) score += 3;
+  if (asArray(identity.socials).length) score += 2;
+  const label = `${observed ? "website-observed" : "listing"} · ${customDomain ? "custom domain" : "free webmail"} · ${named ? "named inbox" : "role inbox"}`;
+  return { score: scoreValue(Math.min(100, score)), label };
+}
+
+function pickBestEmail(card: Json): string | null {
+  const identity = asObject(card.identity);
+  const candidates: Array<{ email: string; source: string; verified: string }> = [];
+  for (const raw of asArray(identity.emails)) {
+    const email = str(raw).toLowerCase();
+    if (email) candidates.push({ email, source: "overture", verified: "single_source" });
+  }
+  for (const item of asArray(card.contacts).map(asObject)) {
+    if (str(item.type) !== "email") continue;
+    const email = str(item.value).toLowerCase();
+    if (email) candidates.push({ email, source: str(item.source), verified: str(item.verified) });
+  }
+  const seen = new Set<string>();
+  let best: { email: string; rank: number } | null = null;
+  for (const candidate of candidates) {
+    if (seen.has(candidate.email)) continue;
+    seen.add(candidate.email);
+    const domain = candidate.email.slice(candidate.email.lastIndexOf("@") + 1);
+    const local = candidate.email.split("@")[0] ?? "";
+    let rank = 0;
+    if (domain && !FREE_EMAIL_HOSTS.has(domain)) rank += 25;
+    if (local.length >= 3 && !GENERIC_EMAIL_LOCALS.has(local) && !/^\d+$/.test(local)) rank += 15;
+    if (candidate.source === "site_fetch" || candidate.verified === "observed") rank += 20;
+    if (!best || rank > best.rank) best = { email: candidate.email, rank };
+  }
+  return best?.email ?? null;
+}
+
 function rowFor(workspaceId: string, card: Json) {
   const identity = asObject(card.identity);
   const scores = asObject(card.scores);
@@ -211,6 +276,7 @@ function rowFor(workspaceId: string, card: Json) {
   const status = ALLOWED_STATUS.has(str(card.status)) ? str(card.status) : "screened";
   const observedAt = str(card.updatedAt) || str(card.generatedAt) || null;
   const fit = accountFitValue(card);
+  const contact = contactQualityValue(card);
   return {
     workspaceId,
     cardId: str(card.id),
@@ -230,6 +296,8 @@ function rowFor(workspaceId: string, card: Json) {
     opportunity: opportunityValue(card),
     accountFit: fit.score,
     accountTier: fit.tier,
+    contactQuality: contact.score,
+    contactLabel: contact.label,
     confidence: scoreValue(scores.confidence),
     cardJson: card as never,
     observedAt: observedAt && Number.isFinite(Date.parse(observedAt)) ? new Date(observedAt) : null,
@@ -242,6 +310,10 @@ function presentRow(row: Record<string, unknown>): Json {
   const storedFit = Number(row.accountFit);
   const accountFit = Number.isFinite(storedFit) && storedFit > 0 ? scoreValue(storedFit) : fallbackFit.score;
   const accountTier = str(row.accountTier) || fallbackFit.tier;
+  const fallbackContact = contactQualityValue(card);
+  const storedContact = Number(row.contactQuality);
+  const contactQuality = Number.isFinite(storedContact) && storedContact > 0 ? scoreValue(storedContact) : fallbackContact.score;
+  const contactLabel = str(row.contactLabel) || fallbackContact.label;
   return {
     id: row.id,
     cardId: row.cardId,
@@ -254,6 +326,8 @@ function presentRow(row: Record<string, unknown>): Json {
     channel: row.channel,
     accountFit,
     accountTier,
+    contactQuality,
+    contactLabel,
     scores: {
       presence: row.presence,
       reach: row.reach,
@@ -263,6 +337,7 @@ function presentRow(row: Record<string, unknown>): Json {
       priority: row.priority ?? 0,
       opportunity: row.opportunity ?? 0,
       accountFit,
+      contactQuality,
       website: scoreValue(asObject(asObject(card).scores).website),
       confidence: row.confidence,
     },
@@ -372,14 +447,17 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
         const card = asObject(record.cardJson);
         const next = opportunityValue(card);
         const fit = accountFitValue(card);
+        const contact = contactQualityValue(card);
         const data: Json = {};
         if (Number(record.opportunity) !== next) data.opportunity = next;
         if (Number(record.accountFit) !== fit.score) data.accountFit = fit.score;
         if (str(record.accountTier) !== fit.tier) data.accountTier = fit.tier;
+        if (Number(record.contactQuality) !== contact.score) data.contactQuality = contact.score;
+        if (str(record.contactLabel) !== contact.label) data.contactLabel = contact.label;
         if (Object.keys(data).length) {
           await db.reconCard.update({ where: { id: String(record.id) } as never, data: data as never });
           if (data.opportunity !== undefined) updated += 1;
-          accountUpdated += 1;
+          if (data.accountFit !== undefined || data.accountTier !== undefined || data.contactQuality !== undefined) accountUpdated += 1;
         }
         maxOpportunity = Math.max(maxOpportunity, next);
       }
@@ -416,6 +494,8 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     else if (tier) where.accountTier = tier;
     const minAccountFit = Number(query.minAccountFit);
     if (Number.isFinite(minAccountFit) && minAccountFit > 0) where.accountFit = { gte: Math.floor(minAccountFit) };
+    const minContactQuality = Number(query.minContactQuality);
+    if (Number.isFinite(minContactQuality) && minContactQuality > 0) where.contactQuality = { gte: Math.floor(minContactQuality) };
 
     const sort = str(query.sort);
     const orderBy =
@@ -425,7 +505,8 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
             : sort === "fit" ? [{ fit: "desc" }, { opportunity: "desc" }]
               : sort === "priority" ? [{ priority: "desc" }, { opportunity: "desc" }]
                 : sort === "account" ? [{ accountFit: "desc" }, { opportunity: "desc" }]
-                  : [{ opportunity: "desc" }, { priority: "desc" }, { gap: "desc" }, { updatedAt: "desc" }];
+                  : sort === "contact" ? [{ contactQuality: "desc" }, { opportunity: "desc" }]
+                    : [{ opportunity: "desc" }, { priority: "desc" }, { gap: "desc" }, { updatedAt: "desc" }];
     const whereClause = { where: where as never, orderBy: orderBy as never, take: limit, skip: offset };
     const [rows, total, allTotal, screenedCount, promotedCount, highPriority, highOpportunity, highGap, targetAccounts, byTierRows] = await Promise.all([
       db.reconCard.findMany(whereClause),
@@ -492,8 +573,9 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     const recommendation = asObject(card.recommendation);
     const site = asObject(asObject(card.recon).site);
     const business = str(identity.name) || str(record.name);
-    const email = str(asArray(identity.emails)[0]) || pickContact(card, "email") || null;
+    const email = pickBestEmail(card);
     const phone = str(asObject(identity.phone).e164) || pickContact(card, "phone") || null;
+    const contactInfo = contactQualityValue(card);
     const website = str(identity.website) || str(site.finalUrl) || str(site.url) || null;
     const claims = topEvidence(card);
     const cardScores = asObject(card.scores);
@@ -528,6 +610,8 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       opportunity: record.opportunity,
       accountFit: record.accountFit,
       accountTier: record.accountTier,
+      contactQuality: contactInfo.score,
+      contactLabel: contactInfo.label,
       websiteScore: websiteScore || null,
       confidence: record.confidence,
       offer: record.offer,

@@ -54,6 +54,7 @@ CACHE_COLUMNS = {
     "id", "name", "basic_category", "taxonomy_primary", "address", "locality",
     "region", "postcode", "country", "lon", "lat", "phones", "websites",
     "emails", "socials", "operating_status", "confidence",
+    "geo_precision", "legacy_lon", "legacy_lat",
 }
 
 GROUP_RULES: list[tuple[str, tuple[str, ...]]] = [
@@ -134,12 +135,17 @@ def cache_has_expected_columns(con: object, cache_path: Path) -> bool:
     return {row[0] for row in rows} >= CACHE_COLUMNS
 
 
-def scan_to_cache(con: object, release: str, cache_path: Path, lon_min: float, lat_min: float, lon_max: float, lat_max: float) -> None:
+def scan_to_cache(con: object, release: str, cache_path: Path, bboxes: list[tuple[float, float, float, float]]) -> None:
     src = f"s3://overturemaps-us-west-2/release/{release}/theme=places/type=place/*.parquet"
     started = time.time()
-    print(f"scanning {release} for bbox {lon_min},{lat_min},{lon_max},{lat_max} ... (first run takes a minute or two)")
+    label = "; ".join(f"{a},{b},{c},{d}" for a, b, c, d in bboxes[:3]) + (" ..." if len(bboxes) > 3 else "")
+    print(f"scanning {release} for {len(bboxes)} area(s) [{label}] ... (first run takes a minute or two)")
     con.execute("INSTALL httpfs; LOAD httpfs;")
     con.execute("SET s3_region='us-west-2';")
+    where = " OR ".join(
+        f"(bbox.xmin BETWEEN {a} AND {c} AND bbox.ymin BETWEEN {b} AND {d})"
+        for a, b, c, d in bboxes
+    )
     con.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE staging AS
@@ -153,8 +159,11 @@ def scan_to_cache(con: object, release: str, cache_path: Path, lon_min: float, l
           addresses[1].region AS region,
           addresses[1].postcode AS postcode,
           addresses[1].country AS country,
-          bbox.xmin AS lon,
-          bbox.ymin AS lat,
+          (bbox.xmin + bbox.xmax) / 2.0 AS lon,
+          (bbox.ymin + bbox.ymax) / 2.0 AS lat,
+          'bbox_centre' AS geo_precision,
+          bbox.xmin AS legacy_lon,
+          bbox.ymin AS legacy_lat,
           phones,
           websites,
           emails,
@@ -162,8 +171,7 @@ def scan_to_cache(con: object, release: str, cache_path: Path, lon_min: float, l
           operating_status,
           confidence
         FROM read_parquet('{src}')
-        WHERE bbox.xmin BETWEEN {lon_min} AND {lon_max}
-          AND bbox.ymin BETWEEN {lat_min} AND {lat_max}
+        WHERE {where}
         """
     )
     con.execute(f"COPY staging TO '{cache_path.as_posix()}' (FORMAT PARQUET)")
@@ -179,6 +187,7 @@ def main() -> int:
     parser.add_argument("--category-regex", default=DEFAULT_CATEGORY_REGEX, help="case-insensitive category filter")
     parser.add_argument("--all", action="store_true", help="export every place in the bbox (ignore category filter)")
     parser.add_argument("--refresh-cache", action="store_true", help="re-scan Overture cloud storage even if cache exists")
+    parser.add_argument("--areas-file", default=None, help="JSON file with [{name,bbox:[lon_min,lat_min,lon_max,lat_max]}] for multi-city coverage")
     args = parser.parse_args()
 
     try:
@@ -188,7 +197,25 @@ def main() -> int:
         return 1
 
     area = re.sub(r"[^a-z0-9_-]", "-", args.name.lower()) or "area"
-    lon_min, lat_min, lon_max, lat_max = parse_bbox(args.bbox)
+    areas: list[dict] = []
+    if args.areas_file:
+        raw_areas = json.loads(Path(args.areas_file).expanduser().read_text(encoding="utf-8"))
+        entries = raw_areas.get("areas", raw_areas) if isinstance(raw_areas, dict) else raw_areas
+        for idx, item in enumerate(entries or []):
+            if not isinstance(item, dict) or not isinstance(item.get("bbox"), list) or len(item["bbox"]) != 4:
+                raise SystemExit(f"invalid areas-file entry #{idx + 1}")
+            coords = tuple(float(v) for v in item["bbox"])
+            if coords[0] >= coords[2] or coords[1] >= coords[3]:
+                raise SystemExit(f"invalid bbox in areas-file entry #{idx + 1}")
+            areas.append({"name": str(item.get("name") or f"area-{idx + 1}"), "bbox": coords})
+        bboxes = [a["bbox"] for a in areas]
+    else:
+        bboxes = [parse_bbox(args.bbox)]
+        areas = [{"name": area, "bbox": bboxes[0]}]
+    lon_min = min(b[0] for b in bboxes)
+    lat_min = min(b[1] for b in bboxes)
+    lon_max = max(b[2] for b in bboxes)
+    lat_max = max(b[3] for b in bboxes)
     release = resolve_release(args.release or "latest")
     out_dir = Path(args.out_dir).expanduser().resolve()
     cache_dir = out_dir / "cache"
@@ -203,7 +230,7 @@ def main() -> int:
     source_label = "cache"
     if args.refresh_cache or not cache_path.exists() or not cache_has_expected_columns(con, cache_path):
         source_label = "overture-s3"
-        scan_to_cache(con, release, cache_path, lon_min, lat_min, lon_max, lat_max)
+        scan_to_cache(con, release, cache_path, bboxes)
     else:
         print(f"using cached parquet: {cache_path.name}")
 
@@ -215,7 +242,7 @@ def main() -> int:
 
     columns = (
         "id, name, basic_category, taxonomy_primary, address, locality, region, postcode, country, "
-        "lon, lat, phones, websites, emails, socials, operating_status, confidence"
+        "lon, lat, geo_precision, legacy_lon, legacy_lat, phones, websites, emails, socials, operating_status, confidence"
     )
     if args.all:
         cursor = con.execute(f"SELECT {columns} FROM places WHERE coalesce(name, '') <> '' ORDER BY confidence DESC NULLS LAST, basic_category, name")
@@ -240,7 +267,7 @@ def main() -> int:
             for row in batch:
                 (
                     place_id, name, basic_category, taxonomy_primary, address, locality, region, postcode, country,
-                    lon, lat, phones_raw, websites_raw, emails_raw, socials_raw, operating_status, confidence,
+                    lon, lat, geo_precision, legacy_lon, legacy_lat, phones_raw, websites_raw, emails_raw, socials_raw, operating_status, confidence,
                 ) = row
                 group = category_group(basic_category, taxonomy_primary)
                 phones = clean_list(phones_raw)
@@ -258,7 +285,9 @@ def main() -> int:
                     "region": region,
                     "postcode": postcode,
                     "country": country,
-                    "geo": {"lon": lon, "lat": lat} if lon is not None and lat is not None else None,
+                    "geo": {"lon": lon, "lat": lat, "precision": geo_precision} if lon is not None and lat is not None else None,
+                    "geoPrecision": geo_precision,
+                    "legacyGeo": {"lon": legacy_lon, "lat": legacy_lat} if legacy_lon is not None and legacy_lat is not None else None,
                     "phone": phones[0] if phones else None,
                     "website": websites[0] if websites else None,
                     "email": emails[0] if emails else None,
@@ -277,7 +306,7 @@ def main() -> int:
 
     meta = {
         "generatedAt": generated_at,
-        "area": {"label": area, "bbox": {"lonMin": lon_min, "latMin": lat_min, "lonMax": lon_max, "latMax": lat_max}},
+        "area": {"label": area, "bbox": {"lonMin": lon_min, "latMin": lat_min, "lonMax": lon_max, "latMax": lat_max}, "areas": [{"name": a["name"], "bbox": {"lonMin": a["bbox"][0], "latMin": a["bbox"][1], "lonMax": a["bbox"][2], "latMax": a["bbox"][3]}} for a in areas]},
         "release": release,
         "source": {
             "dataset": "overture",

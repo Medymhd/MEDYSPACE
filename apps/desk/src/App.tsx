@@ -246,6 +246,30 @@ function scoreTone(score: number): Tone {
   return "neutral";
 }
 
+const FREE_EMAIL_DOMAINS = new Set([
+  "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "ymail.com", "outlook.com",
+  "hotmail.com", "hotmail.co.uk", "live.com", "msn.com", "icloud.com", "me.com",
+  "proton.me", "protonmail.com", "aol.com", "mail.com", "zoho.com",
+]);
+const GENERIC_EMAIL_LOCALS = new Set([
+  "info", "contact", "contacts", "hello", "hi", "admin", "administrator", "sales", "support",
+  "bookings", "booking", "reception", "office", "enquiries", "enquiry", "inquiries", "inquiry",
+  "mail", "email", "team", "care", "customercare", "orders", "order", "service", "services",
+  "frontdesk", "appointments", "appointment", "help", "marketing", "accounts", "billing",
+]);
+
+function emailRouteLabel(email?: string | null): string {
+  const value = String(email ?? "").trim().toLowerCase();
+  if (!value.includes("@")) return "";
+  const [local = "", domain = ""] = value.split("@");
+  const custom = domain !== "" && !FREE_EMAIL_DOMAINS.has(domain);
+  const generic = GENERIC_EMAIL_LOCALS.has(local) || /^\d+$/.test(local);
+  if (custom && !generic) return "custom-domain named inbox";
+  if (custom) return "custom-domain role inbox";
+  if (!generic) return "free webmail named inbox · lower confidence";
+  return "free webmail role inbox · lower confidence";
+}
+
 function accountTierLabel(tier?: string | null): string {
   const t = String(tier ?? "").toLowerCase();
   if (t === "enterprise") return "Enterprise";
@@ -1725,6 +1749,7 @@ export default function App() {
                         disabled={cardsBusy || Boolean(batchBusy)}
                       >
                         <option value="account">Target fit (account fit)</option>
+                        <option value="contact">Best contact route</option>
                         <option value="opportunity">Best next (opportunity)</option>
                         <option value="gap">Highest need (gap)</option>
                         <option value="value">Biggest potential (value)</option>
@@ -1843,7 +1868,7 @@ export default function App() {
                                 <Pill tone={c.status === "imported" ? "good" : c.scores.opportunity >= 90 ? "warn" : "info"}>{c.status}</Pill>
                               </span>
                               <span className="small muted">
-                                {[c.categoryGroup, c.area].filter(Boolean).join(" ? ") || "?"} ? {accountTierLabel(c.accountTier)} (fit {c.accountFit ?? c.scores.accountFit ?? 0}) ? opportunity {c.scores.opportunity} ? gap {c.scores.gap} ? value {c.scores.value}
+                                {[c.categoryGroup, c.area].filter(Boolean).join(" ? ") || "?"} ? {accountTierLabel(c.accountTier)} (fit {c.accountFit ?? c.scores.accountFit ?? 0}) ? contact {c.contactQuality ?? c.scores.contactQuality ?? 0}{c.contactLabel ? ` (${c.contactLabel})` : ""} ? opportunity {c.scores.opportunity} ? gap {c.scores.gap}
                               </span>
                             </button>
                           ))}
@@ -1885,6 +1910,7 @@ export default function App() {
                             <ScoreBar label="Website quality (higher is better)" value={chosen.scores.website ?? 0} hint="Derived from conversion, discovery, trust, mobile and performance findings." />
                           )}
                           <ScoreBar label="Account fit (target tier)" value={chosen.accountFit ?? chosen.scores.accountFit ?? 0} hint="Public-proxy tier for established SME / mid-market fit: category tier 45 + digital investment 25 + establishment maturity 18 + location access 12. Not verified revenue or budget." />
+                          <ScoreBar label="Contact route quality" value={chosen.contactQuality ?? chosen.scores.contactQuality ?? 0} hint={chosen.contactLabel ? `${chosen.contactLabel}. Website-observed/custom-domain/named inbox routes rank above free webmail and generic inboxes; not deliverability verification.` : "Website-observed/custom-domain/named inbox routes rank above free webmail and generic inboxes; not deliverability verification."} />
                           <ScoreBar label="Opportunity (who to work on next)" value={chosen.scores.opportunity} hint="55% need + 20% reachability + 15% fit + 10% confidence, with deal value only as a ±5 tie-breaker. Need = max(gap, 100 − website quality). Ordering aid only." />
                           <ScoreBar label="Deal value" value={chosen.scores.value} hint="Public proxies only: category, digital investment, maturity, access, location. Not a verified budget." />
                           <ScoreBar label="Presence" value={chosen.scores.presence} />
@@ -2624,7 +2650,7 @@ export default function App() {
                           </span>
                           {lead && <span className="persona-badge" style={{ fontSize: 10, padding: "3px 8px", alignSelf: "flex-start" }}>{leadPersona(lead).label}</span>}
                           {ctx.recipient ? (
-                            <span className="small muted">To {ctx.recipient}</span>
+                            <span className="small muted">To {ctx.recipient} ? {emailRouteLabel(ctx.recipient)}</span>
                           ) : (
                             <span className="small" style={{ color: "#ffb340" }}>No {recipientFieldLabel(draft.channel)} on file</span>
                           )}

@@ -1,0 +1,11 @@
+{
+  "name": "global-hubs",
+  "note": "Optional on-demand international extraction. Kenya countrywide is the default priority; run this area set only when you want international city coverage. Inbound website leads and manual leads work worldwide without this file.",
+  "areas": [
+    { "name": "kampala", "bbox": [32.50, 0.23, 32.70, 0.43] },
+    { "name": "dar-es-salaam", "bbox": [39.15, -6.95, 39.45, -6.60] },
+    { "name": "kigali", "bbox": [30.00, -2.05, 30.18, -1.85] },
+    { "name": "dubai", "bbox": [55.05, 24.95, 55.45, 25.35] },
+    { "name": "london", "bbox": [-0.35, 51.35, 0.10, 51.65] }
+  ]
+}

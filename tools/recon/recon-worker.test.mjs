@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizePhone, normalizeEmail, parseRobotsTxt, robotsPolicyFor, isPathAllowed,
-  analyzeHtml, socialProfileFromUrl, computeScores, computeValue, computePriority, computeOpportunity, computeAccountFit, accountTierFor, buildNarrative,
+  analyzeHtml, socialProfileFromUrl, computeScores, computeValue, computePriority, computeOpportunity, computeAccountFit, accountTierFor, computeContactQuality, buildNarrative,
 } from "./recon-lib.mjs";
 import {
   parseHttpUrl, badWebsiteHostReason, buildCardIndex, evaluateCard, rankEligible,
@@ -444,6 +444,32 @@ test("account fit separates mid-market targets from micro local businesses", () 
 function accountFitForClosed() {
   return computeAccountFit({ group: "professional", closed: true, hasWebsite: true }).tier;
 }
+
+test("contact quality prefers website-observed, custom-domain named inboxes over free generic ones", () => {
+  const observed = computeContactQuality({
+    emails: ["jane@accountingfirm.co.ke"], emailObservedOnSite: true, hasPhone: true, hasSocial: true,
+  });
+  const customNamed = computeContactQuality({ emails: ["jane@accountingfirm.co.ke"], hasPhone: true });
+  const customGeneric = computeContactQuality({ emails: ["info@accountingfirm.co.ke"], emailObservedOnSite: true });
+  const freeNamed = computeContactQuality({ emails: ["janewanjiku@gmail.com"] });
+  const freeGeneric = computeContactQuality({ emails: ["info@gmail.com"] });
+  assert.ok(observed.score > customNamed.score);
+  assert.ok(customNamed.score > freeNamed.score);
+  assert.ok(customGeneric.score > freeGeneric.score);
+  assert.match(observed.label, /website-observed/);
+  assert.match(customNamed.label, /custom domain · named inbox/);
+  assert.match(freeGeneric.label, /free webmail · role inbox/);
+  assert.ok(computeContactQuality({ hasWhatsApp: true }).score > computeContactQuality({ hasSocial: true }).score);
+});
+
+test("opportunity rewards stronger contact route quality when provided", () => {
+  const base = { valueScore: 60, fitScore: 80, gapScore: 50, confidence: 80, liveWebsite: false, hasEmail: true, hasPhone: true, hasSocial: true };
+  const custom = computeOpportunity({ ...base, contactQuality: 95 });
+  const freeGeneric = computeOpportunity({ ...base, contactQuality: 35 });
+  assert.ok(custom.score > freeGeneric.score);
+  assert.equal(custom.reachability, 95);
+  assert.equal(freeGeneric.reachability, 35);
+});
 
 test("queue ranking puts a mid-market professional lead ahead of a local restaurant", () => {
   const firm = baseCard({ id: "rc_targetfirm000001", identity: { name: "Target Law Firm", categoryGroup: "professional", area: "Upper Hill", emails: ["care@targetlaw.co.ke"] } });
