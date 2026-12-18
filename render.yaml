@@ -75,3 +75,68 @@ services:
         sync: false
       - key: OPENROUTER_MODEL
         value: google/gemma-4-31b-it:free
+
+  # Standalone Desk API (Phase 1 of the Desk extraction). Mounts only the Desk
+  # surface — no Velari routes, verticals, websockets or STT. Shares the current
+  # database until the dedicated schema move. DNS: desk-api.medyspace.co.ke.
+  - type: web
+    name: medyspace-desk-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /v1/health
+    buildCommand: >-
+      corepack enable &&
+      corepack prepare pnpm@10.17.1 --activate &&
+      pnpm install --frozen-lockfile --prod=false &&
+      pnpm --filter @app/api... build
+    startCommand: node apps/api/dist/deskServer.js
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: PUBLIC_URL
+        value: https://desk-api.medyspace.co.ke
+      - key: DEV_AUTH
+        value: "false"
+      - key: CORS_ORIGINS
+        value: https://desk.medyspace.co.ke
+      - key: DESK_ALLOWED_EMAILS
+        value: medyspaces@gmail.com,hemedymhd@gmail.com
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: RELAY_HMAC_SECRET
+        sync: false
+      - key: SECRET_MASTER_KEY
+        sync: false
+      - key: BOOTSTRAP_TOKEN
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_WEBHOOK_SECRET
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+      - key: INTAKE_SECRET
+        sync: false
+      - key: INTAKE_WORKSPACE_ID
+        sync: false
+      - key: EMAIL_FROM
+        value: "MEDYSPACE <hello@medyspace.co.ke>"
+      - key: EMAIL_REPLY_TO
+        value: medyspaces@gmail.com
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: qwen/qwen3.8-27b
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: google/gemma-4-31b-it:free

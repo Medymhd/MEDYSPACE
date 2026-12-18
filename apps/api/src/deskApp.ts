@@ -1,0 +1,83 @@
+import Fastify from "fastify";
+import cors from "@fastify/cors";
+import { env } from "./env.js";
+import { prisma } from "./db.js";
+import { registerAuth, registerWorkspaceGuard } from "./auth.js";
+import { authRoutes } from "./routes/auth.js";
+import { workspaceRoutes } from "./routes/workspaces.js";
+import { memoryRoutes } from "./routes/memory.js";
+import { emailEventsRoutes } from "./routes/emailEvents.js";
+import { agentRoutes } from "./routes/agents.js";
+import { reconRoutes } from "./routes/recon.js";
+import { workspaceProfileRoutes } from "./routes/workspaceProfile.js";
+import { logger } from "@app/observability";
+
+const log = logger({ svc: "desk-api" });
+
+/**
+ * Standalone Desk API surface.
+ *
+ * Phase 0/1 of extracting Desk from Velari: only the routes the Desk PWA
+ * needs are mounted. No vertical registry, websockets, STT, browser/session
+ * runtime or Interview Intelligence routes are loaded.
+ *
+ * Surface:
+ *   /v1/auth/*              sign-in and session
+ *   /v1/workspaces/*        workspace lookup
+ *   /v1/memory/*            workspace memory facts and notes
+ *   /v1/agents/*            profile, playbooks, pipeline, drafts, copilot, cron
+ *   /v1/recon/*             Recon Cards, import, promote, queue
+ *   /v1/integrations/email/* inbound email webhooks
+ */
+export async function buildDeskApp() {
+  const app = Fastify({
+    logger: false,
+    trustProxy: true,
+  });
+
+  await app.register(cors, {
+    origin(origin, callback) {
+      if (!origin || env.corsOrigins.includes(origin)) return callback(null, true);
+      callback(null, false);
+    },
+    credentials: true,
+  });
+
+  // Empty JSON bodies (approvals, start/pause) and raw webhook signatures.
+  app.addContentTypeParser<string>("application/json", { parseAs: "string" }, (req, body, done) => {
+    (req as unknown as { rawBody?: string }).rawBody = typeof body === "string" ? body : "";
+    if (body === "" || body === undefined) return done(null, {});
+    try {
+      done(null, JSON.parse(body));
+    } catch (e) {
+      done(e as Error, undefined);
+    }
+  });
+
+  app.setErrorHandler((err: unknown, _req, reply) => {
+    const status = (err as { statusCode?: number }).statusCode ?? 500;
+    const message = (err as Error).message ?? String(err) ?? "internal error";
+    if (status >= 500) log.error("request failed", { status, message });
+    void reply.status(status).send({ error: message });
+  });
+
+  app.get("/health", async () => ({ ok: true, service: "desk-api", version: "0.1.0" }));
+  app.get("/v1/health", async () => ({ ok: true, service: "desk-api" }));
+
+  authRoutes(app, prisma);
+  registerAuth(app);
+  registerWorkspaceGuard(app, prisma);
+
+  memoryRoutes(app, prisma);
+  emailEventsRoutes(app, prisma);
+  agentRoutes(app, prisma);
+  reconRoutes(app, prisma);
+  workspaceProfileRoutes(app, prisma);
+  workspaceRoutes(app, prisma);
+
+  app.addHook("onResponse", async (req, reply) => {
+    log.info("request", { method: req.method, url: req.url, status: reply.statusCode });
+  });
+
+  return app;
+}

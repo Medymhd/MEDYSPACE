@@ -271,9 +271,59 @@ function leadEmailState(lead: Lead, drafts: Draft[]): { label: string; tone: Ton
   return { label: lead.email ? "Not emailed" : "No email", tone: "neutral" };
 }
 
+type Theme = "light" | "dark";
+const THEME_KEY = "medyspace.theme";
+
+function storedTheme(): Theme {
+  if (typeof window === "undefined") return "light";
+  try {
+    return window.localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function ThemeToggle({ theme, onToggle }: { theme: Theme; onToggle: () => void }) {
+  const dark = theme === "dark";
+  return (
+    <button
+      className="theme-toggle"
+      type="button"
+      onClick={onToggle}
+      aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
+      title={dark ? "Switch to light theme" : "Switch to dark theme"}
+    >
+      {dark ? (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+        </svg>
+      )}
+      <span>{dark ? "Light" : "Dark"}</span>
+    </button>
+  );
+}
+
 export default function App() {
   const [screen, setScreen] = useState<Screen>("pipeline");
   const [session, setSession] = useState<boolean>(() => Boolean(getToken()));
+  const [theme, setTheme] = useState<Theme>(storedTheme);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#050608" : "#f6f7f5");
+    try {
+      window.localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      /* private mode: theme still applies for this session */
+    }
+  }, [theme]);
+  const toggleTheme = () => setTheme((current) => (current === "dark" ? "light" : "dark"));
   const [demoMode, setDemoMode] = useState(false);
   const [leads, setLeads] = useState<Lead[] | null>(null);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -841,7 +891,10 @@ export default function App() {
   if (apiEnabled() && !session && !demoMode) {
     return (
       <main className="content">
-        <div className="content-inner" style={{ maxWidth: 440, margin: "0 auto", paddingTop: "10vh" }}>
+        <div className="content-inner" style={{ maxWidth: 440, margin: "0 auto", paddingTop: "8vh" }}>
+          <div className="row" style={{ justifyContent: "flex-end", marginBottom: 10 }}>
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          </div>
           <div className="card col" style={{ gap: 14, padding: 24 }}>
             <div className="row" style={{ gap: 10, alignItems: "center" }}>
               <img src="/brand-mark.svg" alt="" width={44} height={44} style={{ borderRadius: 10 }} />
@@ -958,9 +1011,12 @@ export default function App() {
         <div className="content-inner">
           <div className="fd-topline">
             <span className="kicker">MEDYSPACE Desk</span>
-            <span className="small muted">
-              {live ? "Connected" : apiEnabled() ? "Preview data · not signed in" : "Preview data · API URL not set"}
-            </span>
+            <div className="row" style={{ gap: 8 }}>
+              <span className="small muted">
+                {live ? "Connected" : apiEnabled() ? "Preview data · not signed in" : "Preview data · API URL not set"}
+              </span>
+              <ThemeToggle theme={theme} onToggle={toggleTheme} />
+            </div>
           </div>
 
           {notice && (
