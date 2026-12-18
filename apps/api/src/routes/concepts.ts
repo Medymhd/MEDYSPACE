@@ -7,6 +7,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
+import { prepareUploadImage } from "@app/ai-runtime";
 import { completeWithChain, completeWithModel, configuredProviders, type ConfiguredProvider } from "../agents/composer.js";
 import { loadProfile } from "../agents/profile.js";
 import {
@@ -187,6 +188,94 @@ async function generateConceptCopy(input: {
 }
 
 export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
+  /** Upload + validate a client image asset (logo/photo/brand) for previews. */
+  app.post("/v1/concepts/assets", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const kind = str(body.kind, 20).toLowerCase() || "photo";
+    if (!["logo", "photo", "brand"].includes(kind)) {
+      return reply.status(400).send({ error: "invalid_asset_kind", hint: "kind must be logo, photo or brand" });
+    }
+    const filename = str(body.filename, 180) || `${kind}.png`;
+    const rawBase64 = str(body.base64, 13_000_000).replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "");
+    if (!rawBase64) return reply.status(400).send({ error: "base64 required" });
+    if (rawBase64.length > 12_000_000) return reply.status(413).send({ error: "asset_too_large", hint: "max ~8MB before base64 encoding" });
+    const leadId = str(body.leadId, 80) || null;
+    const projectId = str(body.projectId, 80) || null;
+    if (leadId) {
+      const lead = await db.deskLead.findFirst({ where: { id: leadId, workspaceId }, select: { id: true } });
+      if (!lead) return reply.status(404).send({ error: "lead_not_found" });
+    }
+    if (projectId) {
+      const project = await db.conceptProject.findFirst({ where: { id: projectId, workspaceId }, select: { id: true } });
+      if (!project) return reply.status(404).send({ error: "concept_not_found" });
+    }
+    let prepared;
+    try {
+      prepared = await prepareUploadImage(rawBase64, { maxLongEdge: kind === "photo" ? 1400 : 900, quality: 74 });
+    } catch (error) {
+      return reply.status(400).send({ error: "invalid_image", detail: String((error as Error)?.message ?? error).slice(0, 160), hint: "Upload a JPG, PNG, WebP or AVIF raster image." });
+    }
+    const warnings: string[] = [];
+    if (kind === "photo" && prepared.width < 700) warnings.push(`Small image (${prepared.width}px wide) — may look soft on large screens.`);
+    if (kind === "logo" && Math.max(prepared.width, prepared.height) < 160) warnings.push("Logo is small; a larger source gives a sharper result.");
+    if (prepared.originalWidth > 6000 || prepared.originalHeight > 6000) warnings.push("Large source downscaled for preview performance.");
+    const validation = { ok: true, kind, width: prepared.width, height: prepared.height, originalWidth: prepared.originalWidth, originalHeight: prepared.originalHeight, format: prepared.format, warnings };
+    const row = await db.conceptAsset.create({
+      data: {
+        workspaceId, leadId, projectId, kind, filename,
+        mimeType: "image/webp", sizeBytes: prepared.bytes,
+        width: prepared.width, height: prepared.height,
+        data: Buffer.from(prepared.base64, "base64"),
+        validationJson: validation as never,
+      },
+      select: { id: true, leadId: true, projectId: true, kind: true, filename: true, mimeType: true, sizeBytes: true, width: true, height: true, validationJson: true, createdAt: true },
+    });
+    return reply.status(201).send({ asset: row });
+  });
+
+  /** List validated assets (no binary payload). */
+  app.get("/v1/concepts/assets", async (req, reply) => {
+    const workspaceId = workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const q = queryOf(req);
+    const leadId = str(q.leadId, 80) || null;
+    const projectId = str(q.projectId, 80) || null;
+    const rows = await db.conceptAsset.findMany({
+      where: { workspaceId, ...(leadId ? { leadId } : {}), ...(projectId ? { projectId } : {}) },
+      orderBy: { createdAt: "desc" },
+      take: 80,
+      select: { id: true, leadId: true, projectId: true, kind: true, filename: true, mimeType: true, sizeBytes: true, width: true, height: true, validationJson: true, createdAt: true },
+    });
+    return reply.send({ assets: rows });
+  });
+
+  /** Raw image bytes for thumbnails (workspace-guarded, token via query allowed). */
+  app.get("/v1/concepts/assets/:id/content", async (req, reply) => {
+    const workspaceId = workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const row = await db.conceptAsset.findFirst({ where: { id, workspaceId }, select: { data: true, mimeType: true } });
+    if (!row) return reply.status(404).send({ error: "asset_not_found" });
+    return reply
+      .header("content-type", row.mimeType || "image/webp")
+      .header("cache-control", "private, max-age=300")
+      .header("x-content-type-options", "nosniff")
+      .send(Buffer.from(row.data));
+  });
+
+  app.delete("/v1/concepts/assets/:id", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body) || workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const row = await db.conceptAsset.findFirst({ where: { id, workspaceId }, select: { id: true } });
+    if (!row) return reply.status(404).send({ error: "asset_not_found" });
+    await db.conceptAsset.delete({ where: { id } });
+    return reply.send({ ok: true });
+  });
+
   /** Scoreboard + available providers + current per-task winners. */
   app.get("/v1/concepts/models", async (req, reply) => {
     const workspaceId = workspaceOf(req, {});
@@ -368,6 +457,21 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
       notes: `${generated.routeUsed.notes} Copy generation status: ${generated.status}.`,
     };
     const copy = generated.copy;
+    const selectedAssetIds = asArray(body.assetIds).map((v) => str(v, 80)).filter(Boolean).slice(0, 12);
+    const assetRows = selectedAssetIds.length
+      ? await db.conceptAsset.findMany({ where: { workspaceId, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
+      : leadId
+        ? await db.conceptAsset.findMany({ where: { workspaceId, leadId }, orderBy: { createdAt: "asc" }, take: 12 })
+        : [];
+    const orderedAssets = [...assetRows].sort((a, b) => (Number(b.kind === "logo") - Number(a.kind === "logo")) || a.createdAt.getTime() - b.createdAt.getTime());
+    const previewAssets = orderedAssets.slice(0, 8).map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      filename: a.filename,
+      width: a.width,
+      height: a.height,
+      dataUrl: `data:${a.mimeType || "image/webp"};base64,${Buffer.from(a.data).toString("base64")}`,
+    }));
     const html = buildConceptPreviewHtml({
       business,
       category,
@@ -379,8 +483,10 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
       momentKey: choice.moment,
       copy,
       conceptLabel: "Concept preview",
+      tier: requestedTier,
+      assets: previewAssets,
     });
-    const qa = inspectConceptPreview(html, copy, choice.moment);
+    const qa = inspectConceptPreview(html, copy, choice.moment, { tier: requestedTier, assetCount: previewAssets.length });
     const distinct = !(neighbors[0] && neighbors[0].artDirection === choice.direction && neighbors[0].signatureMoment === choice.moment);
     qa.checks.push({
       id: "differentiation",
@@ -454,6 +560,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
           services: briefServices,
           tags: briefTags,
           notes: briefNotes,
+          assets: previewAssets.map((a) => ({ id: a.id, kind: a.kind, filename: a.filename, width: a.width, height: a.height })),
         } as never,
         storyboardJson: storyboard as never,
         tokensJson: tokens as never,
@@ -468,6 +575,9 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
         previewHtml: html,
       },
     });
+    if (previewAssets.length) {
+      await db.conceptAsset.updateMany({ where: { workspaceId, id: { in: previewAssets.map((a) => a.id) } }, data: { projectId: created.id } }).catch(() => null);
+    }
     return reply.status(201).send({ project: compactProject(created as unknown as Record<string, unknown>) });
   });
 

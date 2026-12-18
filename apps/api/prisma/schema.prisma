@@ -733,6 +733,27 @@ model ConceptModelScore {
   @@map("concept_model_scores")
 }
 
+/// Client-supplied visual assets for concept previews (validated + optimised).
+model ConceptAsset {
+  id             String   @id @default(uuid())
+  workspaceId    String   @map("workspace_id")
+  leadId         String?  @map("lead_id")
+  projectId      String?  @map("project_id")
+  kind           String   @default("photo") // logo | photo | brand
+  filename       String
+  mimeType       String   @default("image/webp") @map("mime_type")
+  sizeBytes      Int      @map("size_bytes")
+  width          Int?
+  height         Int?
+  data           Bytes
+  validationJson Json     @default("{}") @map("validation_json")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([workspaceId, leadId])
+  @@index([workspaceId, createdAt])
+  @@map("concept_assets")
+}
+
 /// A project-memory concept for a lead/client. Stores the storyboard, art
 /// direction, model routing, similarity/differentiation notes, QA and the
 /// generated preview HTML. Concepts never auto-send; owner approval is stored

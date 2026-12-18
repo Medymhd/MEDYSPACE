@@ -124,6 +124,38 @@ test("fallback concept copy passes grounded checks and preview is responsive, ac
   assert.ok(qa.scores.performance >= 90);
 });
 
+test("asset-aware and flagship previews embed validated images safely and add premium effects", () => {
+  const copy = buildFallbackCopy({ business: "Nia Studio Interiors", category: "interior design", city: "Mombasa" });
+  const pixel = "data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vuUAAA=";
+  const html = buildConceptPreviewHtml({
+    business: "Nia Studio Interiors",
+    category: "interior design",
+    city: "Mombasa",
+    direction: ART_DIRECTIONS.editorial_luxury!,
+    momentKey: "editorial_collage",
+    copy,
+    tier: "flagship",
+    assets: [
+      { id: "a1", kind: "logo", filename: "nia-logo.png", dataUrl: pixel },
+      { id: "a2", kind: "photo", filename: "coastal-living.jpg", dataUrl: pixel },
+      { id: "a3", kind: "photo", filename: "warm-kitchen.jpg", dataUrl: pixel },
+      { id: "evil", kind: "photo", filename: "x", dataUrl: "data:image/svg+xml;base64,PHN2Zz4=" },
+    ],
+  });
+  assert.match(html, /tier-flagship/);
+  assert.match(html, /cursor-glow/);
+  assert.match(html, /brand-mark--asset/);
+  assert.match(html, /class="hero-photo"/);
+  assert.match(html, /id="gallery"/);
+  assert.match(html, /alt="Nia Studio Interiors — coastal living"/);
+  assert.doesNotMatch(html, /data:image\/svg\+xml;base64/);
+  assert.doesNotMatch(html, /PHN2Zz4/);
+  const qa = inspectConceptPreview(html, copy, "editorial_collage", { tier: "flagship", assetCount: 2 });
+  assert.equal(qa.passed, true, JSON.stringify(qa.checks.filter((c) => !c.passed)));
+  assert.ok(qa.checks.some((c) => c.id === "assets" && c.passed));
+  assert.ok(qa.checks.some((c) => c.id === "flagship" && c.passed));
+});
+
 test("concept copy validation rejects invented claims/prices and builder escapes client text", () => {
   const copy = buildFallbackCopy({ business: "Test <script>alert(1)</script> Dental", category: "dental", city: "Nairobi" });
   copy.subheadline = "Award-winning dental clinic with 99% success rate and KES 20,000 whitening.";

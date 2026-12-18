@@ -28,6 +28,15 @@ export interface ConceptCopy {
   closingBody: string;
 }
 
+export interface PreviewAsset {
+  id?: string;
+  kind: string;
+  dataUrl: string;
+  filename?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+
 export interface PreviewInput {
   business: string;
   category?: string | null;
@@ -39,12 +48,23 @@ export interface PreviewInput {
   momentKey: string;
   copy: ConceptCopy;
   conceptLabel?: string;
+  tier?: "signature" | "flagship";
+  assets?: PreviewAsset[];
 }
 
 export interface QaResult {
   passed: boolean;
   checks: Array<{ id: string; label: string; passed: boolean; detail: string }>;
   scores: { structure: number; accessibility: number; performance: number; grounding: number; originality: number };
+}
+
+function validAsset(asset: PreviewAsset): boolean {
+  return typeof asset?.dataUrl === "string" && /^data:image\/(webp|png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/.test(asset.dataUrl);
+}
+
+function assetAlt(asset: PreviewAsset, business: string): string {
+  const raw = String(asset.filename ?? "").replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ").trim();
+  return raw ? `${asset.kind === "logo" ? `${business} logo` : `${business} — ${raw.slice(0, 80)}`}` : `${business} visual`;
 }
 
 function esc(value: unknown): string {
@@ -335,7 +355,35 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
   const title = `${business} — ${copy.headline} ${copy.headlineAccent}`.replace(/\s+/g, " ").trim();
   const description = copy.subheadline.slice(0, 160);
   const momentKey = SIGNATURE_MOMENTS[input.momentKey] ? input.momentKey : "spatial_orbit";
+  const tier = input.tier === "flagship" ? "flagship" : "signature";
+  const safeAssets = (Array.isArray(input.assets) ? input.assets : []).filter(validAsset).slice(0, 8);
+  const logoAsset = safeAssets.find((a) => a.kind === "logo") ?? safeAssets.find((a) => a.kind === "brand");
+  const photoAssets = safeAssets.filter((a) => a !== logoAsset && a.kind !== "logo").slice(0, 6);
   const momentMarkup = momentKey === "kinetic_type" ? kineticMarkup(copy) : momentKey === "editorial_collage" ? collageMarkup(copy) : orbitMarkup();
+  const heroPhoto = photoAssets[0]
+    ? `<figure class="hero-photo"><img src="${esc(photoAssets[0]!.dataUrl)}" alt="${esc(assetAlt(photoAssets[0]!, business))}" decoding="async"></figure>`
+    : "";
+  const brandMark = logoAsset
+    ? `<span class="brand-mark brand-mark--asset"><img src="${esc(logoAsset.dataUrl)}" alt="${esc(business)} logo"></span>`
+    : `<span class="brand-mark">${esc(business.slice(0, 1).toUpperCase())}</span>`;
+  const galleryAssets = photoAssets.length >= 2 ? photoAssets : [];
+  const closingIndex = galleryAssets.length ? "05" : "04";
+  const galleryMarkup = galleryAssets.length
+    ? `
+  <section class="section section-rule" id="gallery" aria-labelledby="gallery-title">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div>
+          <div class="kicker-row"><span class="mono index">04</span><span class="mono">A closer look</span></div>
+          <h2 id="gallery-title">A closer look.</h2>
+        </div>
+        <p>Real moments and details shared by ${esc(business)}.</p>
+      </div>
+      <div class="gallery-grid">
+        ${galleryAssets.map((asset, i) => `<figure class="gallery-item gallery-item--${i % 4} reveal" style="--delay:${i * 60}ms"><img src="${esc(asset.dataUrl)}" alt="${esc(assetAlt(asset, business))}" loading="lazy" decoding="async"></figure>`).join("")}
+      </div>
+    </div>
+  </section>` : "";
   const email = String(input.email ?? "").trim();
   const phone = String(input.phone ?? "").trim();
   const website = String(input.website ?? "").trim();
@@ -391,7 +439,9 @@ button{font:inherit}
 .site-header.scrolled{background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(18px);border-color:var(--line)}
 .nav{display:flex;align-items:center;justify-content:space-between;gap:24px}
 .brand{display:flex;align-items:center;gap:12px;font-weight:800;letter-spacing:-.02em;font-family:var(--display)}
-.brand-mark{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--accent-ink);font-weight:800;font-size:.9rem}
+.brand-mark{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--accent-ink);font-weight:800;font-size:.9rem;overflow:hidden;flex:0 0 auto}
+.brand-mark--asset{background:color-mix(in srgb,var(--surface) 85%,transparent);border:1px solid var(--line);border-radius:10px;padding:3px}
+.brand-mark--asset img{width:100%;height:100%;object-fit:contain;border-radius:7px}
 .nav-links{display:flex;align-items:center;gap:28px;font-size:.86rem;letter-spacing:.01em}
 .nav-links a{opacity:.72;transition:opacity .2s}
 .nav-links a:hover{opacity:1}
@@ -486,6 +536,29 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
 .reveal{opacity:0;transform:translateY(28px);transition:opacity .9s var(--ease),transform .9s var(--ease);transition-delay:var(--delay,0ms)}
 .reveal.in{opacity:1;transform:none}
 .preview-badge{position:fixed;right:18px;bottom:18px;z-index:60;background:var(--ink);color:var(--bg);font:600 .68rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;padding:10px 14px;border-radius:999px;box-shadow:0 12px 30px -14px rgba(0,0,0,.5)}
+.hero-visual.has-photo{transform-style:preserve-3d}
+.hero-photo{position:absolute;margin:0;overflow:hidden;border-radius:var(--card-radius);border:1px solid var(--line);background:var(--surface);box-shadow:0 38px 90px -42px rgba(0,0,0,.55);z-index:3;will-change:transform}
+.hero-photo img{width:100%;height:100%;object-fit:cover}
+.direction-monochrome_precision .hero-photo{width:47%;aspect-ratio:4/5;left:-2%;bottom:1%;transform:rotate(-3deg)}
+.direction-editorial_luxury .hero-photo{width:57%;aspect-ratio:4/5;left:-1%;top:2%;transform:rotate(-2deg);z-index:5;border:6px solid var(--bg);box-shadow:0 42px 95px -44px rgba(0,0,0,.5)}
+.direction-bold_pioneer .hero-photo{width:48%;aspect-ratio:1;right:-2%;bottom:0;transform:rotate(3deg);z-index:5;border:5px solid var(--bg)}
+.gallery-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px;margin-top:48px}
+.gallery-item{margin:0;overflow:hidden;border-radius:var(--card-radius);background:var(--surface);border:1px solid var(--line);aspect-ratio:4/3}
+.gallery-item img{width:100%;height:100%;object-fit:cover;transition:transform .9s var(--ease)}
+.gallery-item:hover img{transform:scale(1.04)}
+.gallery-item--0{grid-column:span 7;aspect-ratio:16/11}
+.gallery-item--1{grid-column:span 5;aspect-ratio:4/3}
+.gallery-item--2{grid-column:span 4}
+.gallery-item--3{grid-column:span 4}
+.gallery-item--4{grid-column:span 4}
+.gallery-item--5{grid-column:span 12;aspect-ratio:21/9}
+.tier-flagship .hero-visual{will-change:transform;transition:transform .35s cubic-bezier(.16,1,.3,1)}
+.tier-flagship .service-card{position:relative;overflow:hidden}
+.tier-flagship .service-card::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .4s;background:radial-gradient(460px circle at var(--mx,50%) var(--my,50%),var(--glow),transparent 45%)}
+.tier-flagship .service-card:hover::after{opacity:.85}
+.cursor-glow{display:none}
+.tier-flagship .cursor-glow{display:block;position:fixed;left:0;top:0;width:460px;height:460px;margin:-230px 0 0 -230px;border-radius:50%;pointer-events:none;z-index:12;background:radial-gradient(circle,color-mix(in srgb,var(--accent) 22%,transparent),transparent 62%);mix-blend-mode:soft-light;opacity:.75;will-change:transform}
+.tier-flagship .editorial-band .big{background:linear-gradient(100deg,var(--ink) 15%,var(--accent) 55%,var(--ink) 95%);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
 :focus-visible{outline:2px solid var(--accent);outline-offset:4px}
 /* Direction-specific composition */
 .direction-monochrome_precision .hero-grid{grid-template-columns:minmax(0,1.08fr) minmax(340px,.92fr)}
@@ -526,6 +599,10 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
   .nav-links{display:none}
   .approach-row{grid-template-columns:54px minmax(0,1fr);gap:12px}
   .closing-inner{align-items:flex-start}
+  .hero-photo{width:44%}
+  .direction-editorial_luxury .hero-photo{width:48%}
+  .gallery-item--0,.gallery-item--1,.gallery-item--2,.gallery-item--3,.gallery-item--4{grid-column:span 6}
+  .gallery-item--5{grid-column:span 12}
 }
 @media (max-width:560px){
   .wrap{width:min(100% - 32px,1240px)}
@@ -541,23 +618,30 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
   .service-card{min-height:auto;padding:22px}
   .collage-frame--front{width:62%}
   .preview-badge{right:10px;bottom:10px;font-size:.58rem;padding:8px 10px}
+  .gallery-item--0,.gallery-item--1,.gallery-item--2,.gallery-item--3,.gallery-item--4,.gallery-item--5{grid-column:span 12;aspect-ratio:4/3}
+  .hero-photo{width:40%}
+  .direction-editorial_luxury .hero-photo{width:44%}
 }
 @media (prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
   .reveal{opacity:1;transform:none}
+  .tier-flagship .cursor-glow{display:none}
+  .tier-flagship .hero-visual{transform:none!important}
 }
 </style>
 </head>
-<body class="direction-${esc(d.key)} moment-${esc(momentKey)}">
+<body class="direction-${esc(d.key)} moment-${esc(momentKey)} tier-${tier}">
 <a class="skip-link" href="#main">Skip to content</a>
+${tier === "flagship" ? '<div class="cursor-glow" aria-hidden="true"></div>' : ""}
 <header class="site-header" id="top">
   <div class="wrap nav">
-    <a class="brand" href="#top" aria-label="${esc(business)} home"><span class="brand-mark">${esc(business.slice(0, 1).toUpperCase())}</span><span>${esc(business)}</span></a>
+    <a class="brand" href="#top" aria-label="${esc(business)} home">${brandMark}<span>${esc(business)}</span></a>
     <nav class="nav-links" aria-label="Primary">
       <a href="#story">Story</a>
       <a href="#services">Services</a>
       <a href="#approach">Approach</a>
+      ${galleryAssets.length ? '<a href="#gallery">Gallery</a>' : ""}
       <a href="#contact">Contact</a>
     </nav>
     <a class="nav-cta" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">↗</span></a>
@@ -576,7 +660,8 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
         </div>
         <div class="hero-meta">${metaBits.map((b) => `<span>${b}</span>`).join("")}</div>
       </div>
-      <div class="hero-visual" aria-label="Signature visual">
+      <div class="hero-visual${heroPhoto ? " has-photo" : ""}" aria-label="Signature visual">
+        ${heroPhoto}
         ${momentMarkup}
       </div>
     </div>
@@ -622,6 +707,7 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
       </div>
     </div>
   </section>
+${galleryMarkup}
 
   <section class="editorial-band" aria-label="Brand statement">
     <div class="wrap">
@@ -633,7 +719,7 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
   <section class="closing" id="contact" aria-labelledby="closing-title">
     <div class="wrap closing-inner">
       <div class="reveal">
-        <div class="kicker-row"><span class="mono index">04</span><span class="mono">Next step</span></div>
+        <div class="kicker-row"><span class="mono index">${closingIndex}</span><span class="mono">Next step</span></div>
         <h2 id="closing-title">${esc(copy.closingTitle)}</h2>
       </div>
       <div class="reveal" style="--delay:110ms">
@@ -672,6 +758,21 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
   }
 
   const stages = document.querySelectorAll('[data-parallax]');
+  if (!reduce && document.body.classList.contains('tier-flagship')) {
+    const glow = document.querySelector('.cursor-glow');
+    const visual = document.querySelector('.hero-visual');
+    window.addEventListener('pointermove', (e) => {
+      const x = e.clientX, y = e.clientY;
+      document.documentElement.style.setProperty('--mx', x + 'px');
+      document.documentElement.style.setProperty('--my', y + 'px');
+      if (glow) glow.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+      if (visual && window.innerWidth > 960) {
+        const nx = (x / window.innerWidth - 0.5) * 2;
+        const ny = (y / window.innerHeight - 0.5) * 2;
+        visual.style.transform = 'perspective(1200px) rotateY(' + (nx * 4.5).toFixed(2) + 'deg) rotateX(' + (-ny * 3.5).toFixed(2) + 'deg)';
+      }
+    }, { passive: true });
+  }
   if (!reduce && stages.length) {
     let px = 0, py = 0, tx = 0, ty = 0;
     const hero = document.querySelector('.hero');
@@ -750,7 +851,12 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
 }
 
 /** Deterministic QA checks on the generated preview. */
-export function inspectConceptPreview(html: string, copy: ConceptCopy, momentKey: string): QaResult {
+export function inspectConceptPreview(
+  html: string,
+  copy: ConceptCopy,
+  momentKey: string,
+  opts: { tier?: "signature" | "flagship"; assetCount?: number } = {},
+): QaResult {
   const checks: Array<{ id: string; label: string; passed: boolean; detail: string }> = [];
   const add = (id: string, label: string, passed: boolean, detail: string) => checks.push({ id, label, passed, detail });
   const has = (re: RegExp) => re.test(html);
@@ -763,6 +869,15 @@ export function inspectConceptPreview(html: string, copy: ConceptCopy, momentKey
   add("copy", "Approved copy checks", validateConceptCopy(copy).ok, "Copy passed risky-claim, price, placeholder and length checks.");
   add("no_ext_js", "Performance hygiene", !/<script[^>]+src=/i.test(html), "No external JavaScript runtime dependencies.");
   add("escaped", "Content safety", !/<script>alert\(/i.test(html), "Generated text is escaped before rendering.");
+  if ((opts.assetCount ?? 0) > 0) {
+    const imgTags = (html.match(/<img\b/g) ?? []).length;
+    const assetOk = imgTags >= Math.min(1, opts.assetCount ?? 0) && has(/alt="[^"]+"/) && !/data:image\/svg\+xml;base64/i.test(html);
+    add("assets", "Client assets used safely", assetOk, `${imgTags} validated raster image element(s) with alt text.`);
+  }
+  if (opts.tier === "flagship") {
+    const flagshipOk = has(/tier-flagship/) && has(/cursor-glow/) && has(/tier-flagship \.service-card/);
+    add("flagship", "Flagship layer", flagshipOk, "Pointer light, 3D hero tilt and card sheen enabled with reduced-motion fallback.");
+  }
   const passedCount = checks.filter((c) => c.passed).length;
   const passed = checks.every((c) => c.passed);
   const scores = {

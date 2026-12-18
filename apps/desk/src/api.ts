@@ -927,6 +927,54 @@ export async function approveConceptProject(id: string, approved: boolean, notes
   }
 }
 
+export interface ConceptAsset {
+  id: string;
+  leadId?: string | null;
+  projectId?: string | null;
+  kind: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  width?: number | null;
+  height?: number | null;
+  validationJson?: { warnings?: string[] } | null;
+  createdAt?: string;
+}
+
+export async function listConceptAssets(leadId?: string | null): Promise<ConceptAsset[] | null> {
+  const query = leadId ? `&leadId=${encodeURIComponent(leadId)}` : "";
+  const data = await request<{ assets: ConceptAsset[] }>(`/v1/concepts/assets?workspaceId=${encodeURIComponent(ws())}${query}`);
+  return data?.assets ?? null;
+}
+
+export async function uploadConceptAsset(input: { leadId?: string | null; kind: string; filename: string; base64: string }): Promise<{ asset?: ConceptAsset; error?: string; detail?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/assets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), ...input }),
+    });
+    const data = (await res.json().catch(() => null)) as { asset?: ConceptAsset; error?: string; detail?: string; hint?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}`, detail: data?.detail ?? data?.hint };
+    return data ?? { error: "upload_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function deleteConceptAsset(id: string): Promise<boolean> {
+  const data = await request<{ ok: boolean }>(`/v1/concepts/assets/${encodeURIComponent(id)}?workspaceId=${encodeURIComponent(ws())}`, { method: "DELETE" });
+  return Boolean(data?.ok);
+}
+
+export function conceptAssetUrl(assetId: string): string | null {
+  if (!API_URL) return null;
+  const token = getToken();
+  if (!token) return null;
+  return `${API_URL}/v1/concepts/assets/${encodeURIComponent(assetId)}/content?workspaceId=${encodeURIComponent(ws())}&token=${encodeURIComponent(token)}`;
+}
+
 /** Authenticated owner-only preview URL; raw HTML opens in a new tab. */
 export function conceptPreviewUrl(projectId: string): string | null {
   if (!API_URL) return null;
