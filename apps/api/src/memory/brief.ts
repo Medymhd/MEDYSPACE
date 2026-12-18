@@ -32,7 +32,7 @@ export async function buildBrief(db: PrismaClient, workspaceId: string): Promise
 
   const suggestion =
     pendingDrafts > 0
-      ? "Review the drafts in Approvals; nothing sends without a human."
+      ? "Review the pending drafts in Approvals — autopilot may already be handling eligible sends."
       : awaitingPosts > 0
         ? "Approve or reject the queued social posts."
         : failedPosts > 0

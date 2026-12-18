@@ -23,8 +23,9 @@ export default {
             body: "{}",
           });
         }
-        // Hourly pipeline: score leads and draft follow-ups for approval.
-        if (event.cron === "7 * * * *" && env.CRON_SECRET) {
+        // Every 15 minutes (and at :07 hourly): score leads, draft replies and
+        // let policy-governed autopilot send eligible messages within limits.
+        if ((event.cron === "7 * * * *" || event.cron === "*/15 * * * *") && env.CRON_SECRET) {
           await ping("/v1/agents/cron-run", {
             method: "POST",
             headers: { "x-cron-key": env.CRON_SECRET, "content-type": "application/json" },

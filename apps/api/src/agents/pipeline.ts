@@ -379,7 +379,7 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     `${stats.followupDrafts} follow-up draft(s) created.`,
     `${stats.skippedOpenDraft} already have an open draft; ${stats.skippedAwaitingReply} contacted and awaiting a reply.`,
     `${stats.skippedOptOut} opted out, ${stats.skippedDemoted} demoted from target accounts, ${stats.skippedEmailBlocked} with blocked email, ${stats.skippedNoContact} with no contact route, ${stats.skippedNoEmailChannel} without an email address on the connected channel.`,
-    "All drafts are pending human approval; nothing was sent.",
+    "Drafts wait for human approval unless the workspace autopilot policy is enabled; concepts never auto-send.",
   ].join(" ");
 
   const run = await db.agentRun.create({

@@ -76,6 +76,11 @@ const DEFAULTS: Array<{ kind: string; title: string; body: string; source?: stri
   },
   {
     kind: "rule",
+    title: "Autopilot & approvals",
+    body: "A workspace autopilot policy may auto-send grounded first-touch outreach, replies and due follow-ups only within target-tier, country, opportunity, confidence, contact-route, daily-cap and quiet-hour limits. Legal, pricing negotiation, complaints, contract edits, procurement, AI-identity questions and closing requests go to a human. Free concepts and non-standard contracts are never auto-sent; the owner approves concept sharing. Opt-outs stop all outreach immediately.",
+  },
+  {
+    kind: "rule",
     title: "What we do not promise",
     body: "No guaranteed search rankings, no guaranteed social reach, and no promises about platform review timelines. Third-party costs are separate and shown as such.",
     source: "https://medyspace.co.ke/services/",

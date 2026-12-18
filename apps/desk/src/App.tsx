@@ -14,6 +14,7 @@ import {
   draftSocialPost,
   generateContract,
   generateQuotation,
+  getAutopilot,
   getBusinessProfile,
   getReconQueue,
   getToken,
@@ -38,6 +39,7 @@ import {
   qualifyLead,
   runHeartbeat,
   runAgentPipeline,
+  saveAutopilot,
   seedMemory,
   sendDraft,
   signIn,
@@ -45,6 +47,8 @@ import {
   updateDraft,
   updateLead,
   type AgentRun,
+  type AutopilotActivity,
+  type AutopilotPolicy,
   type BusinessProfile,
   type Draft,
   type Lead,
@@ -157,6 +161,17 @@ function ScoreBar({ label, value, hint }: { label: string; value: number; hint?:
       {hint && <span className="small muted" style={{ fontSize: 11 }}>{hint}</span>}
     </div>
   );
+}
+
+function numberOrZero(raw: string): number {
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.round(n) : 0;
+}
+
+function modeLabel(mode: string): string {
+  if (mode === "autopilot") return "Autopilot · within daily caps";
+  if (mode === "canary") return "Canary · small auto batch only";
+  return "Manual · every draft waits";
 }
 
 function profileToForm(p: BusinessProfile) {
@@ -496,6 +511,10 @@ export default function App() {
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Array<{ id: string; direction: string; body: string; sentAt?: string }> | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
+  const [autopilot, setAutopilot] = useState<AutopilotActivity | null>(null);
+  const [autopilotForm, setAutopilotForm] = useState<AutopilotPolicy | null>(null);
+  const [autopilotBusy, setAutopilotBusy] = useState(false);
+  const [resumingLeadId, setResumingLeadId] = useState<string | null>(null);
   const [qualAnswers, setQualAnswers] = useState<Record<string, string>>({});
 
   const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards));
@@ -503,7 +522,7 @@ export default function App() {
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
-    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt] = await Promise.all([
+    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap] = await Promise.all([
       listLeads(),
       listThreads(),
       listDrafts(),
@@ -517,7 +536,10 @@ export default function App() {
       getBusinessProfile(),
       listPlaybooks(),
       listPlaybookTemplates(),
+      getAutopilot(),
     ]);
+    setAutopilot(ap);
+    if (ap) setAutopilotForm(ap.policy);
     setLeads(l);
     setThreads(t);
     setDrafts(d);
@@ -1208,7 +1230,44 @@ export default function App() {
       return;
     }
     await load();
+    const ap = await getAutopilot();
+    if (ap) {
+      setAutopilot(ap);
+      setAutopilotForm(ap.policy);
+    }
     setNotice(result.summary ?? "Pipeline run complete. Review the new drafts in Approvals.");
+  }
+
+  async function onSaveAutopilot() {
+    if (!autopilotForm) return;
+    setAutopilotBusy(true);
+    const saved = await saveAutopilot(autopilotForm);
+    setAutopilotBusy(false);
+    if (!saved) {
+      setNotice("Could not save the autopilot policy. Check the API connection.");
+      return;
+    }
+    setAutopilotForm(saved);
+    const fresh = await getAutopilot();
+    if (fresh) setAutopilot(fresh);
+    setNotice(
+      saved.mode === "manual"
+        ? "Autopilot saved in manual mode. Every draft still waits for your approval."
+        : `Autopilot saved in ${saved.mode} mode. Eligible outreach and replies can now send within the policy limits.`,
+    );
+  }
+
+  async function onResumeAutopilot(lead: Lead) {
+    setResumingLeadId(lead.id);
+    const updated = await updateLead(lead.id, { escalated: false, escalationReason: null });
+    setResumingLeadId(null);
+    if (!updated) {
+      setNotice("Could not resume autopilot for this lead.");
+      return;
+    }
+    const fresh = await listLeads();
+    if (fresh) setLeads(fresh);
+    setNotice(`${lead.business} returned to normal autopilot handling.`);
   }
 
   async function openThread(threadId: string) {
@@ -1301,7 +1360,7 @@ export default function App() {
               <h2 style={{ margin: 0 }}>Your live pipeline, candidates and approvals.</h2>
             </div>
             <span className="small muted">
-              Use your MEDYSPACE account to load live leads, Recon Cards and pending drafts. Nothing is sent without your approval.
+              Use your MEDYSPACE account to load live leads, Recon Cards and drafts. Autopilot and concept approvals are controlled in Settings.
             </span>
             {notice && (
               <div className="notice">
@@ -1499,6 +1558,7 @@ export default function App() {
                             <td>
                               <Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill>
                               {lead.demoted && <Pill tone="warn">Demoted</Pill>}
+                              {lead.escalated && <Pill tone="warn">Needs human</Pill>}
                             </td>
                           </tr>
                         );
@@ -1537,6 +1597,7 @@ export default function App() {
                       <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                         <Pill tone={toneForStatus(lead.stage)}>{lead.stage}</Pill>
                         {lead.demoted && <Pill tone="warn">Demoted - not a target</Pill>}
+                        {lead.escalated && <Pill tone="warn">Autopilot paused · {lead.escalationReason ?? "needs human"}</Pill>}
                         <Pill tone={emailState.tone}>{emailState.label}</Pill>
                       </div>
                     </div>
@@ -1602,6 +1663,16 @@ export default function App() {
                       >
                         {demotingLeadId === lead.id ? "Saving..." : lead.demoted ? "Restore target" : "Demote target"}
                       </button>
+                      {lead.escalated && (
+                        <button
+                          className="ghost"
+                          type="button"
+                          disabled={!live || resumingLeadId === lead.id}
+                          onClick={() => void onResumeAutopilot(lead)}
+                        >
+                          {resumingLeadId === lead.id ? "Resuming..." : "Resume autopilot"}
+                        </button>
+                      )}
                       <button
                         className="ghost"
                         type="button"
@@ -1795,7 +1866,7 @@ export default function App() {
                   </div>
                   <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <span className="small muted">
-                      Each draft is grounded in verified findings and waits in Approvals. Nothing sends automatically.
+                      Each draft is grounded in verified findings and lands in Approvals. Eligible sends can go automatically only when autopilot is enabled in Settings.
                     </span>
                     <button className="ghost" type="button" onClick={() => { batchCancelRef.current = true; }}>
                       Stop after this one
@@ -2159,7 +2230,7 @@ export default function App() {
                 <span className="kicker">How it works</span>
                 <p className="small" style={{ margin: 0, lineHeight: 1.6 }}>
                   Reach finds businesses with a measurable gap. Reception asks one question at a time and remembers the answers.
-                  Follow-up chases on day 3, 7 and 14 with something new to say. Nothing sends without your approval.
+                  Follow-up chases on day 3, 7 and 14 with something new to say. Eligible sends can be automatic only when autopilot is enabled in Settings; otherwise they wait for your approval.
                 </p>
                 {runs?.[0] && (
                   <span className="fd-note">Last run: {runs[0].outputJson?.summary ?? runs[0].status}</span>
@@ -2663,7 +2734,7 @@ export default function App() {
                           <div className="copilot-box">
                             <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                               <span className="kicker">Copilot · rewrite this email</span>
-                              <span className="small muted">Applies to the fields below — nothing sends until you save, approve and confirm.</span>
+                              <span className="small muted">Applies to the fields below — nothing sends until you save, approve and confirm (unless autopilot is enabled and eligible).</span>
                             </div>
                             <textarea
                               value={copilotInstruction}
@@ -2858,7 +2929,9 @@ export default function App() {
               </div>
               <span className="fd-note">
                 {live
-                  ? "Ranked by potential, then gap. Follow-ups are drafted automatically only when due (3, 7, 14 days after our last email) and every draft still waits for your approval and confirmation. Nothing sends automatically."
+                  ? autopilot?.policy.mode === "manual"
+                    ? "Ranked by potential, then gap. Every draft still waits for your approval and confirmation. Nothing sends automatically."
+                    : `Autopilot (${autopilot?.policy.mode === "canary" ? "canary" : "on"}) may auto-send eligible outreach, replies and due follow-ups within the policy limits. Anything escalated or over caps stays here for you; concepts are never auto-sent.`
                   : "Preview only — sign in to use the approval queue."}
               </span>
             </section>
@@ -2999,6 +3072,225 @@ export default function App() {
                   <h2>The voice and the channels.</h2>
                 </div>
               </div>
+
+              {autopilotForm && (
+                <div className="card col" style={{ gap: 12 }}>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
+                    <div className="col" style={{ gap: 3 }}>
+                      <span className="kicker">Autopilot</span>
+                      <b>Policy-governed outreach and replies</b>
+                      <span className="small muted">
+                        Eligible target leads can receive grounded first-touch emails, replies and due follow-ups automatically.
+                        Concepts, legal/contract changes and anything sensitive still need a human. Start in canary or manual until the reply quality is proven.
+                      </span>
+                    </div>
+                    <Pill tone={autopilotForm.mode === "manual" ? "warn" : autopilotForm.mode === "canary" ? "info" : "good"}>
+                      {modeLabel(autopilotForm.mode)}
+                    </Pill>
+                  </div>
+
+                  <div className="row" style={{ gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+                    <label className="col" style={{ gap: 4, minWidth: 220 }}>
+                      <span className="small muted">Mode</span>
+                      <select
+                        value={autopilotForm.mode}
+                        onChange={(event) => setAutopilotForm({ ...autopilotForm, mode: event.target.value as AutopilotPolicy["mode"] })}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      >
+                        <option value="manual">Manual — approve every send</option>
+                        <option value="canary">Canary — auto-send a small daily batch</option>
+                        <option value="autopilot">Autopilot — auto-send within daily caps</option>
+                      </select>
+                    </label>
+                    {([
+                      ["dailyOutreachCap", "New outreach cap / day"],
+                      ["dailyFollowupCap", "Follow-up cap / day"],
+                      ["dailyReplyCap", "Reply cap / day"],
+                      ["minOpportunity", "Min opportunity"],
+                      ["minConfidence", "Min confidence"],
+                      ["minContactQuality", "Min contact quality"],
+                    ] as const).map(([key, label]) => (
+                      <label key={key} className="col" style={{ gap: 4, width: 130 }}>
+                        <span className="small muted">{label}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={Number((autopilotForm as unknown as Record<string, unknown>)[key] ?? 0)}
+                          onChange={(event) => setAutopilotForm({ ...autopilotForm, [key]: numberOrZero(event.target.value) })}
+                          style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+
+                  {autopilotForm.mode === "canary" && (
+                    <div className="row" style={{ gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+                      {([
+                        ["canaryOutreachCap", "Canary new cap / day"],
+                        ["canaryFollowupCap", "Canary follow-up cap / day"],
+                        ["canaryReplyCap", "Canary reply cap / day"],
+                      ] as const).map(([key, label]) => (
+                        <label key={key} className="col" style={{ gap: 4, width: 160 }}>
+                          <span className="small muted">{label}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={50}
+                            value={Number((autopilotForm as unknown as Record<string, unknown>)[key] ?? 0)}
+                            onChange={(event) => setAutopilotForm({ ...autopilotForm, [key]: numberOrZero(event.target.value) })}
+                            style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="row" style={{ gap: 14, flexWrap: "wrap", alignItems: "flex-end" }}>
+                    <div className="col" style={{ gap: 4 }}>
+                      <span className="small muted">Auto-send tiers</span>
+                      <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
+                        {([
+                          ["core", "Core mid-market"],
+                          ["high_ticket_local", "High-ticket local"],
+                          ["enterprise", "Enterprise"],
+                          ["small", "Small"],
+                          ["micro", "Micro"],
+                        ] as const).map(([tier, label]) => (
+                          <label key={tier} className="row" style={{ gap: 4, alignItems: "center" }}>
+                            <input
+                              type="checkbox"
+                              checked={autopilotForm.allowedTiers.includes(tier)}
+                              onChange={(event) => setAutopilotForm({
+                                ...autopilotForm,
+                                allowedTiers: event.target.checked
+                                  ? [...new Set([...autopilotForm.allowedTiers, tier])]
+                                  : autopilotForm.allowedTiers.filter((t) => t !== tier),
+                              })}
+                            />
+                            <span className="small">{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                    <label className="col" style={{ gap: 4, minWidth: 170 }}>
+                      <span className="small muted">Allowed countries (ISO, comma-separated)</span>
+                      <input
+                        value={autopilotForm.allowedCountries.join(", ")}
+                        onChange={(event) => setAutopilotForm({
+                          ...autopilotForm,
+                          allowedCountries: event.target.value.split(/[\s,]+/).map((v) => v.trim().toUpperCase()).filter(Boolean),
+                        })}
+                        placeholder="KE"
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      />
+                    </label>
+                    <label className="col" style={{ gap: 4, width: 120 }}>
+                      <span className="small muted">Quiet from (0–23)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={autopilotForm.quietStartHour}
+                        onChange={(event) => setAutopilotForm({ ...autopilotForm, quietStartHour: numberOrZero(event.target.value) })}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      />
+                    </label>
+                    <label className="col" style={{ gap: 4, width: 120 }}>
+                      <span className="small muted">Quiet to (0–23)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={autopilotForm.quietEndHour}
+                        onChange={(event) => setAutopilotForm({ ...autopilotForm, quietEndHour: numberOrZero(event.target.value) })}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      />
+                    </label>
+                    <label className="row" style={{ gap: 4, alignItems: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={autopilotForm.autoFollowUps}
+                        onChange={(event) => setAutopilotForm({ ...autopilotForm, autoFollowUps: event.target.checked })}
+                      />
+                      <span className="small">Auto follow-ups (3/7/14 days)</span>
+                    </label>
+                    <label className="row" style={{ gap: 4, alignItems: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={autopilotForm.weekdaysOnly}
+                        onChange={(event) => setAutopilotForm({ ...autopilotForm, weekdaysOnly: event.target.checked })}
+                      />
+                      <span className="small">Weekdays only</span>
+                    </label>
+                  </div>
+
+                  <span className="small muted">
+                    Quiet hours use the workspace offset (UTC+{Math.round(autopilotForm.timezoneOffsetMinutes / 60)}). Enterprise, small and micro tiers stay human-reviewed by default.
+                    Safety rules: opt-outs, demotions and suppressed emails stop at once; legal, negotiation, complaints, AI-identity questions, contract edits, procurement and closing requests escalate to you.
+                    Concepts and non-standard contracts are never auto-sent.
+                  </span>
+
+                  {autopilot && (
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <Pill tone="info">Today · {autopilot.activity.date}</Pill>
+                      <Pill tone="neutral">{autopilot.activity.sentToday.new} new auto-sent</Pill>
+                      <Pill tone="neutral">{autopilot.activity.sentToday.reply} replies auto-sent</Pill>
+                      <Pill tone="neutral">{autopilot.activity.sentToday.follow_up} follow-ups auto-sent</Pill>
+                    </div>
+                  )}
+
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <button className="primary" type="button" disabled={!live || autopilotBusy} onClick={() => void onSaveAutopilot()}>
+                      {autopilotBusy ? "Saving…" : "Save autopilot policy"}
+                    </button>
+                    <button className="ghost" type="button" disabled={!live || agentBusy} onClick={() => void onRunPipeline()}>
+                      {agentBusy ? "Running…" : "Run pipeline + autopilot now"}
+                    </button>
+                    <span className="small muted">
+                      {autopilotForm.mode === "manual"
+                        ? "Manual mode: no automatic send."
+                        : `Caps: ${autopilotForm.mode === "canary" ? Math.min(autopilotForm.dailyOutreachCap, autopilotForm.canaryOutreachCap) : autopilotForm.dailyOutreachCap} new, ${autopilotForm.mode === "canary" ? Math.min(autopilotForm.dailyFollowupCap, autopilotForm.canaryFollowupCap) : autopilotForm.dailyFollowupCap} follow-ups, ${autopilotForm.mode === "canary" ? Math.min(autopilotForm.dailyReplyCap, autopilotForm.canaryReplyCap) : autopilotForm.dailyReplyCap} replies per local day.`}
+                    </span>
+                  </div>
+
+                  {live && (leads ?? []).filter((lead) => lead.escalated).length > 0 && (
+                    <div className="col" style={{ gap: 6 }}>
+                      <span className="kicker">Escalated · waiting for you</span>
+                      {(leads ?? []).filter((lead) => lead.escalated).slice(0, 8).map((lead) => (
+                        <div className="row" key={lead.id} style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <span className="small">
+                            <b>{lead.business}</b> · {lead.escalationReason ?? "needs human review"}
+                          </span>
+                          <button
+                            className="ghost"
+                            type="button"
+                            disabled={resumingLeadId === lead.id}
+                            onClick={() => void onResumeAutopilot(lead)}
+                            style={{ minHeight: 34, padding: "4px 10px", fontSize: 12 }}
+                          >
+                            {resumingLeadId === lead.id ? "Resuming…" : "Resume autopilot"}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {autopilot && autopilot.activity.recentDrafts.length > 0 && (
+                    <div className="col" style={{ gap: 6 }}>
+                      <span className="kicker">Recent auto-sent</span>
+                      {autopilot.activity.recentDrafts.slice(0, 6).map((item) => (
+                        <div className="row" key={item.id} style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                          <span className="small">
+                            <b>{item.business ?? "Lead"}</b> · {item.kind === "reply" ? "reply" : item.kind === "follow_up" ? "follow-up" : "new outreach"} · {item.subject ?? "(no subject)"}
+                          </span>
+                          <span className="small muted">{item.reviewedAt ? shortDate(item.reviewedAt) : ""} · {item.deliveryStatus ?? item.status}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="fd-split">
                 <div className="card col">
