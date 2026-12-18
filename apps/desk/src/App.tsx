@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { APP_NAME } from "brand";
 import {
   apiEnabled,
+  approveConceptProject,
   approveSocialPost,
   clearSession,
   createSocialAccount,
@@ -12,10 +13,13 @@ import {
   draftLeadEmail,
   draftProfileFromWebsite,
   draftSocialPost,
+  generateConceptProject,
   generateContract,
   generateQuotation,
   getAutopilot,
   getBusinessProfile,
+  getConceptModels,
+  getConceptSystem,
   getReconQueue,
   getToken,
   reviseDraftWithCopilot,
@@ -24,6 +28,7 @@ import {
   listMemoryFacts,
   listMemoryNotes,
   listAgentRuns,
+  listConceptProjects,
   listReconCards,
   listPlaybookTemplates,
   listPlaybooks,
@@ -40,16 +45,22 @@ import {
   runHeartbeat,
   runAgentPipeline,
   saveAutopilot,
+  saveConceptModelScores,
   seedMemory,
   sendDraft,
   signIn,
   submitSocialPost,
   updateDraft,
+  conceptPreviewUrl,
   updateLead,
   type AgentRun,
   type AutopilotActivity,
   type AutopilotPolicy,
   type BusinessProfile,
+  type ConceptModelScore,
+  type ConceptModelsInfo,
+  type ConceptProject,
+  type ConceptSystemInfo,
   type Draft,
   type Lead,
   type PlaybookSummary,
@@ -64,13 +75,14 @@ import {
   type WorkspaceNote,
 } from "./api";
 
-type Screen = "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "brand" | "settings";
+type Screen = "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "concepts" | "brand" | "settings";
 
 const NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
   { id: "candidates", label: "Candidates", hint: "Screened Recon Cards" },
   { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
   { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
+  { id: "concepts", label: "Concepts", hint: "Previews, memory & approval" },
   { id: "brand", label: "Brand", hint: "Business profile and playbooks" },
   { id: "agents", label: "Agents", hint: "Autonomous follow-up" },
   { id: "social", label: "Social", hint: "Post and approve" },
@@ -515,6 +527,30 @@ export default function App() {
   const [autopilotForm, setAutopilotForm] = useState<AutopilotPolicy | null>(null);
   const [autopilotBusy, setAutopilotBusy] = useState(false);
   const [resumingLeadId, setResumingLeadId] = useState<string | null>(null);
+  const [conceptModels, setConceptModels] = useState<ConceptModelsInfo | null>(null);
+  const [conceptSystem, setConceptSystem] = useState<ConceptSystemInfo | null>(null);
+  const [conceptProjects, setConceptProjects] = useState<ConceptProject[] | null>(null);
+  const [conceptLeadId, setConceptLeadId] = useState("");
+  const [conceptTier, setConceptTier] = useState<"signature" | "flagship">("signature");
+  const [conceptDirection, setConceptDirection] = useState("auto");
+  const [conceptMoment, setConceptMoment] = useState("auto");
+  const [conceptTags, setConceptTags] = useState("");
+  const [conceptBriefNotes, setConceptBriefNotes] = useState("");
+  const [conceptBusy, setConceptBusy] = useState(false);
+  const [conceptApprovingId, setConceptApprovingId] = useState<string | null>(null);
+  const [scoreForm, setScoreForm] = useState({
+    task: "concept.copy",
+    provider: "groq",
+    model: "",
+    uiUxScore: 90,
+    reliabilityScore: 80,
+    accessibilityScore: 80,
+    performanceScore: 80,
+    responsivenessScore: 80,
+    sampleCount: 1,
+    notes: "",
+  });
+  const [scoreBusy, setScoreBusy] = useState(false);
   const [qualAnswers, setQualAnswers] = useState<Record<string, string>>({});
 
   const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards));
@@ -522,7 +558,7 @@ export default function App() {
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
-    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap] = await Promise.all([
+    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp] = await Promise.all([
       listLeads(),
       listThreads(),
       listDrafts(),
@@ -537,9 +573,22 @@ export default function App() {
       listPlaybooks(),
       listPlaybookTemplates(),
       getAutopilot(),
+      getConceptModels(),
+      getConceptSystem(),
+      listConceptProjects(),
     ]);
     setAutopilot(ap);
     if (ap) setAutopilotForm(ap.policy);
+    setConceptModels(cm);
+    setConceptSystem(cs);
+    setConceptProjects(cp);
+    if (cm?.providers?.length) {
+      setScoreForm((prev) => ({
+        ...prev,
+        provider: cm.providers.some((p) => p.provider === prev.provider) ? prev.provider : cm.providers[0]!.provider,
+        model: prev.model || cm.providers[0]!.defaultModel,
+      }));
+    }
     setLeads(l);
     setThreads(t);
     setDrafts(d);
@@ -1268,6 +1317,105 @@ export default function App() {
     const fresh = await listLeads();
     if (fresh) setLeads(fresh);
     setNotice(`${lead.business} returned to normal autopilot handling.`);
+  }
+
+  async function refreshConcepts() {
+    const [models, projects] = await Promise.all([getConceptModels(), listConceptProjects()]);
+    if (models) setConceptModels(models);
+    if (projects) setConceptProjects(projects);
+  }
+
+  async function onGenerateConcept() {
+    if (!conceptLeadId) {
+      setNotice("Choose a lead before building a concept.");
+      return;
+    }
+    setConceptBusy(true);
+    const tags = conceptTags.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
+    const result = await generateConceptProject({
+      leadId: conceptLeadId,
+      tier: conceptTier,
+      artDirection: conceptDirection === "auto" ? null : conceptDirection,
+      signatureMoment: conceptMoment === "auto" ? null : conceptMoment,
+      brief: {
+        ...(tags.length ? { tags } : {}),
+        ...(conceptBriefNotes.trim() ? { notes: conceptBriefNotes.trim() } : {}),
+      },
+    });
+    setConceptBusy(false);
+    if (!result.project) {
+      setNotice(result.error === "lead_not_found" ? "That lead no longer exists." : `Concept generation failed (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    await refreshConcepts();
+    setNotice(`Concept preview ready for ${result.project.business}. Open preview, review the QA and approve before sharing — nothing was sent.`);
+  }
+
+  async function onApproveConcept(project: ConceptProject, approved: boolean) {
+    setConceptApprovingId(project.id);
+    const result = await approveConceptProject(project.id, approved);
+    setConceptApprovingId(null);
+    if (!result.project) {
+      setNotice(`Could not update concept approval (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    await refreshConcepts();
+    setNotice(approved
+      ? `${project.business} concept approved to share. Nothing was sent automatically — share it yourself when ready.`
+      : `${project.business} concept marked rejected.`);
+  }
+
+  function onOpenConceptPreview(project: ConceptProject) {
+    const url = conceptPreviewUrl(project.id);
+    if (!url) {
+      setNotice("Preview is unavailable. Check the API connection and your session.");
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  async function onSaveConceptScore(event: FormEvent) {
+    event.preventDefault();
+    if (!scoreForm.model.trim()) {
+      setNotice("Enter a model id before saving a benchmark score.");
+      return;
+    }
+    setScoreBusy(true);
+    const result = await saveConceptModelScores([{
+      task: scoreForm.task,
+      provider: scoreForm.provider,
+      model: scoreForm.model.trim(),
+      uiUxScore: scoreForm.uiUxScore,
+      reliabilityScore: scoreForm.reliabilityScore,
+      accessibilityScore: scoreForm.accessibilityScore,
+      performanceScore: scoreForm.performanceScore,
+      responsivenessScore: scoreForm.responsivenessScore,
+      sampleCount: scoreForm.sampleCount,
+      notes: scoreForm.notes.trim() || null,
+      active: true,
+    }]);
+    setScoreBusy(false);
+    if (result.error) {
+      setNotice(`Could not save score (${result.error}).`);
+      return;
+    }
+    await refreshConcepts();
+    setNotice(`Scoreboard saved for ${scoreForm.task} · ${scoreForm.provider}/${scoreForm.model}.`);
+  }
+
+  function onEditConceptScore(score: ConceptModelScore) {
+    setScoreForm({
+      task: score.task,
+      provider: score.provider,
+      model: score.model,
+      uiUxScore: score.uiUxScore,
+      reliabilityScore: score.reliabilityScore,
+      accessibilityScore: score.accessibilityScore,
+      performanceScore: score.performanceScore,
+      responsivenessScore: score.responsivenessScore,
+      sampleCount: score.sampleCount,
+      notes: score.notes ?? "",
+    });
   }
 
   async function openThread(threadId: string) {
@@ -2934,6 +3082,323 @@ export default function App() {
                     : `Autopilot (${autopilot?.policy.mode === "canary" ? "canary" : "on"}) may auto-send eligible outreach, replies and due follow-ups within the policy limits. Anything escalated or over caps stays here for you; concepts are never auto-sent.`
                   : "Preview only — sign in to use the approval queue."}
               </span>
+            </section>
+          )}
+
+          {screen === "concepts" && (
+            <section className="col">
+              <div className="page-header">
+                <div className="titles">
+                  <span className="kicker">Concept Studio</span>
+                  <h2>System-driven bespoke previews, built custom and owner-approved.</h2>
+                </div>
+                <span className="small muted">Concepts never auto-send or auto-share</span>
+              </div>
+
+              <div className="fd-split">
+                <div className="card col" style={{ gap: 10 }}>
+                  <span className="kicker">Build a concept preview</span>
+                  <b>Lead → project memory → best UI/UX model → real interactive preview</b>
+                  <span className="small muted">
+                    The studio retrieves similar past projects, avoids repeating the same art direction + signature moment,
+                    routes copy through the highest measured UI/UX score available, and runs deterministic QA before you review it.
+                  </span>
+                  <label className="col" style={{ gap: 4 }}>
+                    <span className="small muted">Lead</span>
+                    <select
+                      value={conceptLeadId}
+                      onChange={(event) => setConceptLeadId(event.target.value)}
+                      disabled={!live || conceptBusy}
+                      style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                    >
+                      <option value="">Choose a lead…</option>
+                      {[...(leads ?? [])].sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).map((lead) => (
+                        <option key={lead.id} value={lead.id}>
+                          {lead.business} · {lead.category ?? "—"} · {lead.area ?? "—"} · {lead.stage}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <label className="col" style={{ gap: 4, minWidth: 130 }}>
+                      <span className="small muted">Tier</span>
+                      <select
+                        value={conceptTier}
+                        onChange={(event) => setConceptTier(event.target.value as "signature" | "flagship")}
+                        disabled={!live || conceptBusy}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      >
+                        <option value="signature">Signature concept</option>
+                        <option value="flagship">Bespoke flagship</option>
+                      </select>
+                    </label>
+                    <label className="col" style={{ gap: 4, minWidth: 190, flex: 1 }}>
+                      <span className="small muted">Art direction</span>
+                      <select
+                        value={conceptDirection}
+                        onChange={(event) => setConceptDirection(event.target.value)}
+                        disabled={!live || conceptBusy}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      >
+                        <option value="auto">Auto · memory-aware</option>
+                        {(conceptSystem?.directions ?? []).map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+                      </select>
+                    </label>
+                    <label className="col" style={{ gap: 4, minWidth: 170 }}>
+                      <span className="small muted">Signature moment</span>
+                      <select
+                        value={conceptMoment}
+                        onChange={(event) => setConceptMoment(event.target.value)}
+                        disabled={!live || conceptBusy}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      >
+                        <option value="auto">Auto · differ from past</option>
+                        {(conceptSystem?.moments ?? []).map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <label className="col" style={{ gap: 4, flex: 1, minWidth: 200 }}>
+                      <span className="small muted">Brief tags (comma or newline separated — used for project memory)</span>
+                      <input
+                        value={conceptTags}
+                        onChange={(event) => setConceptTags(event.target.value)}
+                        placeholder="family dental, implants, calm care"
+                        disabled={!live || conceptBusy}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      />
+                    </label>
+                    <label className="col" style={{ gap: 4, flex: 1, minWidth: 220 }}>
+                      <span className="small muted">Brief notes (optional)</span>
+                      <textarea
+                        rows={2}
+                        value={conceptBriefNotes}
+                        onChange={(event) => setConceptBriefNotes(event.target.value)}
+                        placeholder="Positioning, audience, must-include services, preferences…"
+                        disabled={!live || conceptBusy}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", resize: "vertical" }}
+                      />
+                    </label>
+                  </div>
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <button className="primary" type="button" disabled={!live || conceptBusy || !conceptLeadId} onClick={() => void onGenerateConcept()}>
+                      {conceptBusy ? "Directing concept…" : "Build interactive concept preview"}
+                    </button>
+                    <span className="small muted">Draft preview → QA → your approval. Nothing is sent to the lead.</span>
+                  </div>
+                </div>
+
+                <div className="card col" style={{ gap: 10 }}>
+                  <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "flex-start" }}>
+                    <div className="col" style={{ gap: 3 }}>
+                      <span className="kicker">UI/UX model scoreboard</span>
+                      <b>Best measured model per task</b>
+                    </div>
+                    <Pill tone={(conceptModels?.health?.configuredProviders?.length ?? 0) > 0 ? "good" : "warn"}>
+                      {conceptModels?.configuredProviderCount ?? 0} provider{(conceptModels?.configuredProviderCount ?? 0) === 1 ? "" : "s"} connected
+                    </Pill>
+                  </div>
+                  <span className="small muted">
+                    Ranking uses measured UI/UX score, then reliability and sample count, above reliability ≥ 60 and accessibility ≥ 65 floors.
+                    Unscored tasks fall back to a configured provider unranked.
+                  </span>
+                  <div className="col" style={{ gap: 4 }}>
+                    {Object.entries(conceptModels?.selections ?? {}).map(([task, sel]) => (
+                      <div className="row" key={task} style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                        <span className="small mono">{task}</span>
+                        <span className="small">
+                          {sel.provider && sel.model ? `${sel.provider} / ${sel.model}` : "no provider"}
+                          {" · "}
+                          <span className="muted">{sel.reason === "scoreboard" ? `UI/UX ${sel.uiUxScore}` : sel.reason.replace(/_/g, " ")}</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <form className="col" style={{ gap: 8 }} onSubmit={(event) => void onSaveConceptScore(event)}>
+                    <span className="kicker">Add / update benchmark score</span>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <label className="col" style={{ gap: 3, flex: 1, minWidth: 150 }}>
+                        <span className="small muted">Task</span>
+                        <select
+                          value={scoreForm.task}
+                          onChange={(event) => setScoreForm({ ...scoreForm, task: event.target.value })}
+                          style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                        >
+                          {(conceptModels?.tasks ?? conceptSystem?.tasks ?? []).map((task) => <option key={task} value={task}>{task}</option>)}
+                        </select>
+                      </label>
+                      <label className="col" style={{ gap: 3, minWidth: 110 }}>
+                        <span className="small muted">Provider</span>
+                        <select
+                          value={scoreForm.provider}
+                          onChange={(event) => {
+                            const provider = event.target.value;
+                            const configured = (conceptModels?.providers ?? []).find((p) => p.provider === provider);
+                            setScoreForm({ ...scoreForm, provider, model: configured?.defaultModel ?? scoreForm.model });
+                          }}
+                          style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                        >
+                          {["groq", "gemini", "openrouter"].map((p) => <option key={p} value={p}>{p}</option>)}
+                        </select>
+                      </label>
+                      <label className="col" style={{ gap: 3, flex: 1, minWidth: 170 }}>
+                        <span className="small muted">Model id</span>
+                        <input
+                          value={scoreForm.model}
+                          onChange={(event) => setScoreForm({ ...scoreForm, model: event.target.value })}
+                          placeholder="provider model id"
+                          style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                        />
+                      </label>
+                    </div>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      {([
+                        ["uiUxScore", "UI/UX"],
+                        ["reliabilityScore", "Reliability"],
+                        ["accessibilityScore", "A11y"],
+                        ["performanceScore", "Perf"],
+                        ["responsivenessScore", "Mobile"],
+                        ["sampleCount", "Samples"],
+                      ] as const).map(([key, label]) => (
+                        <label key={key} className="col" style={{ gap: 3, width: 86 }}>
+                          <span className="small muted">{label}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={key === "sampleCount" ? 1000 : 100}
+                            value={scoreForm[key]}
+                            onChange={(event) => setScoreForm({ ...scoreForm, [key]: numberOrZero(event.target.value) })}
+                            style={{ padding: "7px 8px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      <input
+                        value={scoreForm.notes}
+                        onChange={(event) => setScoreForm({ ...scoreForm, notes: event.target.value })}
+                        placeholder="Evaluator version or rationale (optional)"
+                        style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", flex: 1, minWidth: 180 }}
+                      />
+                      <button className="primary" type="submit" disabled={!live || scoreBusy}>
+                        {scoreBusy ? "Saving…" : "Save score"}
+                      </button>
+                    </div>
+                  </form>
+                  {(conceptModels?.scores ?? []).length > 0 && (
+                    <details>
+                      <summary className="small muted">Saved scores ({conceptModels?.scores?.length})</summary>
+                      <div className="col" style={{ gap: 4, marginTop: 8 }}>
+                        {(conceptModels?.scores ?? []).slice(0, 12).map((score) => (
+                          <div className="row" key={score.id ?? `${score.task}-${score.provider}-${score.model}`} style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                            <span className="small">
+                              <span className="mono">{score.task}</span> · {score.provider}/{score.model} · UI/UX {score.uiUxScore} · {score.sampleCount} sample{score.sampleCount === 1 ? "" : "s"}
+                            </span>
+                            <button className="ghost" type="button" onClick={() => onEditConceptScore(score)} style={{ minHeight: 30, padding: "3px 9px", fontSize: 11 }}>
+                              Edit
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </div>
+              </div>
+
+              <div className="col" style={{ gap: 10 }}>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-end", gap: 8, flexWrap: "wrap" }}>
+                  <div className="col" style={{ gap: 2 }}>
+                    <span className="kicker">Concept memory & approval</span>
+                    <b>Every preview, its routing, similarity checks and QA in one place</b>
+                  </div>
+                  <span className="small muted">{(conceptProjects ?? []).length} concept{(conceptProjects ?? []).length === 1 ? "" : "s"}</span>
+                </div>
+                {!live && <div className="empty">Sign in to generate and review concept previews.</div>}
+                {live && (conceptProjects ?? []).length === 0 && (
+                  <div className="empty">No concepts yet. Choose a lead above and build the first interactive preview.</div>
+                )}
+                <div className="fd-grid fd-grid--2">
+                  {(conceptProjects ?? []).map((project) => {
+                    const modelJson = (project.modelRoutingJson ?? {}) as Record<string, unknown>;
+                    const tasks = (modelJson.tasks ?? {}) as Record<string, { provider?: string; model?: string; uiUxScore?: number | null; reason?: string }>;
+                    const copyRoute = tasks["concept.copy"];
+                    const memory = (project.memoryJson ?? {}) as Record<string, unknown>;
+                    const diff = (memory.differentiation ?? {}) as Record<string, unknown>;
+                    const qaChecks = project.qaJson?.checks ?? [];
+                    const failedChecks = qaChecks.filter((c) => !c.passed);
+                    const approved = project.status === "approved";
+                    const rejected = project.status === "rejected";
+                    return (
+                      <article className="card col" key={project.id} style={{ gap: 10 }}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                          <div className="col" style={{ gap: 2, minWidth: 0 }}>
+                            <span className="kicker">{project.tier === "flagship" ? "Bespoke flagship concept" : "Signature concept"} · {project.business}</span>
+                            <b>{project.title}</b>
+                            <span className="small muted">
+                              {[project.category, project.city].filter(Boolean).join(" · ") || "No category/city"} · {project.createdAt ? shortDate(project.createdAt) : ""}
+                            </span>
+                          </div>
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            <Pill tone={approved ? "good" : rejected ? "warn" : "info"}>
+                              {approved ? "Approved to share" : rejected ? "Rejected" : "Draft · needs review"}
+                            </Pill>
+                            <Pill tone={project.qaJson?.passed ? "good" : "warn"}>
+                              QA {project.qaJson?.passed ? "passed" : `${failedChecks.length} issue${failedChecks.length === 1 ? "" : "s"}`}
+                            </Pill>
+                          </div>
+                        </div>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                          <Pill tone="neutral">{project.artDirectionLabel ?? project.artDirection}</Pill>
+                          <Pill tone="neutral">{project.signatureMomentLabel ?? project.signatureMoment}</Pill>
+                        </div>
+                        <span className="small">
+                          Copy model: {copyRoute?.provider && copyRoute?.model
+                            ? `${copyRoute.provider}/${copyRoute.model}${copyRoute.uiUxScore != null ? ` · UI/UX ${copyRoute.uiUxScore}` : " · unranked fallback"}`
+                            : "deterministic fallback"}
+                        </span>
+                        {diff.nearestBusiness ? (
+                          <span className="small muted">
+                            Nearest memory: {String(diff.nearestBusiness)} ({String(diff.nearestSimilarity ?? "?")}% similar) · separated from its direction/moment pair.
+                          </span>
+                        ) : null}
+                        {failedChecks.length > 0 && (
+                          <span className="small" style={{ color: "#ffb340" }}>
+                            QA notes: {failedChecks.map((c) => c.label).join(", ")}
+                          </span>
+                        )}
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                          <button className="primary" type="button" disabled={!live || !project.hasPreview} onClick={() => onOpenConceptPreview(project)}>
+                            Open interactive preview ↗
+                          </button>
+                          <button
+                            className="ghost"
+                            type="button"
+                            disabled={!live || conceptApprovingId === project.id || approved}
+                            onClick={() => void onApproveConcept(project, true)}
+                          >
+                            {conceptApprovingId === project.id ? "Saving…" : approved ? "Approved" : "Approve concept"}
+                          </button>
+                          {!rejected && (
+                            <button
+                              className="ghost"
+                              type="button"
+                              disabled={!live || conceptApprovingId === project.id}
+                              onClick={() => void onApproveConcept(project, false)}
+                            >
+                              {approved ? "Revoke approval" : "Reject"}
+                            </button>
+                          )}
+                        </div>
+                        <span className="small muted">
+                          {approved
+                            ? "Approved for sharing only — nothing was sent. Share the preview link manually with the lead when ready."
+                            : "Review the preview; approve before sharing. Concepts never auto-send."}
+                        </span>
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
             </section>
           )}
 

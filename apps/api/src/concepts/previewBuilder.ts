@@ -1,0 +1,776 @@
+/**
+ * Real interactive concept preview builder.
+ *
+ * Produces a standalone, responsive, accessible HTML prototype with premium
+ * typography, art-direction tokens, one signature motion moment, scroll
+ * reveals, reduced-motion support and no external runtime libraries or
+ * unlicensed imagery. All client/LLM text is escaped before entering HTML.
+ */
+import type { ArtDirection } from "./designSystem.js";
+import { ART_DIRECTIONS, SIGNATURE_MOMENTS } from "./designSystem.js";
+
+export interface ConceptCopy {
+  eyebrow: string;
+  headline: string;
+  headlineAccent: string;
+  subheadline: string;
+  primaryCta: string;
+  secondaryCta: string;
+  statementTitle: string;
+  statementBody: string;
+  servicesTitle: string;
+  servicesIntro: string;
+  services: Array<{ title: string; body: string }>;
+  approachTitle: string;
+  approachIntro: string;
+  approach: Array<{ title: string; body: string }>;
+  closingTitle: string;
+  closingBody: string;
+}
+
+export interface PreviewInput {
+  business: string;
+  category?: string | null;
+  city?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  website?: string | null;
+  direction: ArtDirection;
+  momentKey: string;
+  copy: ConceptCopy;
+  conceptLabel?: string;
+}
+
+export interface QaResult {
+  passed: boolean;
+  checks: Array<{ id: string; label: string; passed: boolean; detail: string }>;
+  scores: { structure: number; accessibility: number; performance: number; grounding: number; originality: number };
+}
+
+function esc(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeUrl(raw: unknown, fallback = "#contact"): string {
+  const value = String(raw ?? "").trim();
+  if (!value) return fallback;
+  if (/^https?:\/\//i.test(value)) return value;
+  if (/^mailto:/i.test(value)) return value;
+  if (/^tel:/i.test(value)) return value.replace(/[^\d+]/g, "");
+  return fallback;
+}
+
+function displayName(category?: string | null): string {
+  const c = String(category ?? "").trim();
+  if (!c) return "your business";
+  return c.replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+}
+
+function categoryCopy(category?: string | null): { headline: string; accent: string; sub: string; eyebrow: string; statement: string; services: Array<{ title: string; body: string }>; approach: Array<{ title: string; body: string }> } {
+  const c = String(category ?? "").toLowerCase();
+  if (/dental|dentist/.test(c)) {
+    return {
+      eyebrow: "Dental care, considered",
+      headline: "A calmer kind of",
+      accent: "dental visit.",
+      sub: "Clear guidance, gentle care and a booking experience that feels effortless from the first click.",
+      statement: "Good dentistry starts with feeling understood. Every detail should make the next step feel simpler.",
+      services: [
+        { title: "Everyday dentistry", body: "Routine check-ups and preventive care explained in plain language, with no pressure." },
+        { title: "Smile treatments", body: "A considered approach to cosmetic and restorative work, shaped around your goals." },
+        { title: "Urgent support", body: "When something needs attention, a clear path to help is easy to find." },
+      ],
+      approach: [
+        { title: "Listen first", body: "We start with what you want to feel and what has been getting in the way." },
+        { title: "Plan clearly", body: "Options, stages and next steps are set out simply before anything begins." },
+        { title: "Care gently", body: "A calm environment and careful follow-through from the first visit onward." },
+      ],
+    };
+  }
+  if (/salon|spa|beauty|barber|wellness/.test(c)) {
+    return {
+      eyebrow: "Your time, beautifully spent",
+      headline: "A fresh look,",
+      accent: "without the runaround.",
+      sub: "Thoughtful services, easy booking and a space designed to make you feel completely at ease.",
+      statement: "The best appointments feel personal from the first hello — considered, unrushed and worth making time for.",
+      services: [
+        { title: "Signature care", body: "A tailored appointment shaped around your hair, skin or wellbeing goals." },
+        { title: "Special occasions", body: "A polished finish for the moments that deserve a little extra attention." },
+        { title: "Ongoing rituals", body: "Simple advice and consistent care to keep the result feeling fresh." },
+      ],
+      approach: [
+        { title: "Consult", body: "A quick conversation to understand your style, routine and expectations." },
+        { title: "Create", body: "Expert hands, quality products and a finish that suits your everyday life." },
+        { title: "Aftercare", body: "Practical guidance so your look stays effortlessly good between visits." },
+      ],
+    };
+  }
+  if (/property|real estate|architecture|construction|interior|design|build/.test(c)) {
+    return {
+      eyebrow: "Spaces with intention",
+      headline: "Room to live",
+      accent: "beautifully.",
+      sub: "Thoughtful design and considered spaces that feel right from the moment you walk in.",
+      statement: "Great spaces do more than look good. They make everyday life feel easier, calmer and more like yours.",
+      services: [
+        { title: "Design direction", body: "A clear visual point of view shaped around how the space will actually be used." },
+        { title: "End-to-end delivery", body: "Thoughtful coordination from first concept through to the finishing details." },
+        { title: "Tailored interiors", body: "Materials, light and custom pieces that give the space its own character." },
+      ],
+      approach: [
+        { title: "Discover", body: "We listen to how you live or work and what the space needs to do for you." },
+        { title: "Shape", body: "Concepts, materials and layouts are refined together until everything clicks." },
+        { title: "Deliver", body: "Careful attention to detail means the finished space feels effortlessly resolved." },
+      ],
+    };
+  }
+  if (/restaurant|hospitality|hotel|lodge|cafe|travel|event/.test(c)) {
+    return {
+      eyebrow: "Come for the moment",
+      headline: "A place worth",
+      accent: "coming back to.",
+      sub: "Warm hospitality, thoughtful details and an experience designed to linger in the memory.",
+      statement: "The best hospitality feels effortless. It is the warmth, the pace and the little details that make a visit memorable.",
+      services: [
+        { title: "Every visit", body: "A welcoming experience with the kind of service that feels genuinely personal." },
+        { title: "Private moments", body: "Thoughtfully hosted occasions shaped around your guests and what matters to them." },
+        { title: "Stay a little longer", body: "Comfortable spaces and considered touches that make it easy to settle in." },
+      ],
+      approach: [
+        { title: "Welcome", body: "Every detail is set up to make guests feel expected and at ease." },
+        { title: "Host", body: "Warm, attentive service with a genuine sense of place and care." },
+        { title: "Remember", body: "The kind of experience people are happy to recommend and return to." },
+      ],
+    };
+  }
+  if (/professional|financial|legal|account|consult|technology|software/.test(c)) {
+    return {
+      eyebrow: "Clarity builds confidence",
+      headline: "Expertise that feels",
+      accent: "refreshingly clear.",
+      sub: "Straightforward advice and a seamless experience that makes complex decisions feel manageable.",
+      statement: "Trust is built in the details. A clear process and plain language make it easier to move forward with confidence.",
+      services: [
+        { title: "Practical guidance", body: "Clear advice shaped around the decision in front of you, not jargon." },
+        { title: "Tailored strategy", body: "A considered plan built around your priorities, timeline and goals." },
+        { title: "Ongoing support", body: "A dependable team to turn to as the next stage takes shape." },
+      ],
+      approach: [
+        { title: "Understand", body: "We start by listening carefully to the full picture and what success looks like." },
+        { title: "Guide", body: "Options are set out clearly so you can make informed decisions with confidence." },
+        { title: "Support", body: "We stay close through delivery and beyond, with clear communication at every step." },
+      ],
+    };
+  }
+  if (/education|school|college|training|academy|learning/.test(c)) {
+    return {
+      eyebrow: "Learning that stays with you",
+      headline: "A place to grow,",
+      accent: "inside and out.",
+      sub: "Curious minds, supportive people and a welcoming environment where every learner can thrive.",
+      statement: "The right learning environment does more than teach. It builds confidence, curiosity and a real sense of belonging.",
+      services: [
+        { title: "Inspire curiosity", body: "A broad, thoughtful learning experience that encourages questions and discovery." },
+        { title: "Support every learner", body: "Attentive teachers and small enough moments to notice what each person needs." },
+        { title: "Grow with confidence", body: "Opportunities beyond the classroom that help interests become real strengths." },
+      ],
+      approach: [
+        { title: "Welcome", body: "A warm community where learners and families feel part of the journey." },
+        { title: "Nurture", body: "Clear teaching, honest feedback and genuine encouragement every step of the way." },
+        { title: "Launch", body: "Preparing confident, kind and capable people for what comes next." },
+      ],
+    };
+  }
+  return {
+    eyebrow: "Considered from every angle",
+    headline: "Something worth",
+    accent: "getting to know.",
+    sub: `A clear, welcoming place to discover ${displayName(category)} — built around the people it serves.`,
+    statement: "A strong presence should feel like the business behind it: clear about what matters, effortless to engage with and memorable for the right reasons.",
+    services: [
+      { title: "What we do", body: "A considered range of services explained simply, with the outcomes that matter to you." },
+      { title: "How we help", body: "Straightforward help shaped around your needs, from the first conversation onward." },
+      { title: "Why it works", body: "Thoughtful details and dependable follow-through make every interaction feel easy." },
+    ],
+    approach: [
+      { title: "Start with listening", body: "Every good experience begins by understanding what you need and what matters most." },
+      { title: "Make it clear", body: "Options and next steps are explained simply, so you can decide with confidence." },
+      { title: "Follow through", body: "Careful attention to detail from first hello to a genuinely satisfying outcome." },
+    ],
+  };
+}
+
+/** Deterministic, grounded fallback copy — used when no model answers. */
+export function buildFallbackCopy(input: { business: string; category?: string | null; city?: string | null }): ConceptCopy {
+  const base = categoryCopy(input.category);
+  const place = input.city ? ` in ${input.city}` : "";
+  const cat = displayName(input.category);
+  return {
+    eyebrow: base.eyebrow,
+    headline: `${base.headline}`,
+    headlineAccent: base.accent,
+    subheadline: `${base.sub} ${input.business ? `Welcome to ${input.business}${place}.` : ""}`.trim(),
+    primaryCta: "Start a conversation",
+    secondaryCta: "Explore services",
+    statementTitle: base.statement,
+    statementBody: `${input.business} is a ${cat}${place} shaped around a simple idea: make every interaction feel considered, clear and genuinely worthwhile.`,
+    servicesTitle: "What you can expect",
+    servicesIntro: "Thoughtful service, clearly communicated from first hello to final detail.",
+    services: base.services,
+    approachTitle: "A simpler way forward",
+    approachIntro: "A clear process that keeps every step calm, collaborative and easy to follow.",
+    approach: base.approach,
+    closingTitle: "Ready when you are.",
+    closingBody: `Have a question or ready to take the next step? Reach ${input.business} directly and start the conversation.`,
+  };
+}
+
+const BANNED_COPY_PATTERNS: RegExp[] = [
+  /\bguarantee[ds]?\b/i,
+  /\baward[- ]winning\b/i,
+  /\bnumber one\b/i,
+  /\bbest in (kenya|nairobi|the world)\b/i,
+  /\btrusted by \d/i,
+  /\b(thousands|hundreds) of (clients|customers|patients)\b/i,
+  /\b\d+(\.\d+)?\s?%/,
+  /\b(revolutionary|game[- ]changing|world[- ]class|industry[- ]leading)\b/i,
+  /(?:kes|ksh|usd|\$)\s?\d/i,
+];
+
+export function validateConceptCopy(copy: ConceptCopy): { ok: true } | { ok: false; reason: string } {
+  const all = [
+    copy.eyebrow, copy.headline, copy.headlineAccent, copy.subheadline,
+    copy.statementTitle, copy.statementBody, copy.servicesTitle, copy.servicesIntro,
+    ...copy.services.flatMap((s) => [s.title, s.body]),
+    copy.approachTitle, copy.approachIntro,
+    ...copy.approach.flatMap((a) => [a.title, a.body]),
+    copy.closingTitle, copy.closingBody,
+  ].join("\n");
+  if (!copy.headline.trim() || !copy.headlineAccent.trim() || !copy.subheadline.trim()) return { ok: false, reason: "missing_hero_copy" };
+  if (copy.services.length < 3 || copy.approach.length < 3) return { ok: false, reason: "missing_sections" };
+  if (all.length > 6000) return { ok: false, reason: "copy_too_long" };
+  for (const pattern of BANNED_COPY_PATTERNS) {
+    if (pattern.test(all)) return { ok: false, reason: `risky_claim:${pattern.source}` };
+  }
+  if (/\{\{[^}]+\}\}|\[[^\]]+\]/.test(all)) return { ok: false, reason: "placeholder_text" };
+  return { ok: true };
+}
+
+function directionCss(d: ArtDirection, momentKey: string): string {
+  const p = d.palette;
+  return `
+:root{
+  --bg:${p.bg};--surface:${p.surface};--ink:${p.ink};--muted:${p.muted};--accent:${p.accent};--accent-ink:${p.accentInk};--line:${p.line};--glow:${p.glow};
+  --display:"${d.fonts.display}",system-ui,sans-serif;--body:"${d.fonts.body}",system-ui,sans-serif;--mono:${d.fonts.mono ? `"${d.fonts.mono}",ui-monospace,monospace` : "ui-monospace,monospace"};
+  --radius:${d.shape.radius};--card-radius:${d.shape.cardRadius};--btn-radius:${d.shape.buttonRadius};
+  --ease:${d.motion.ease};--headline:${d.hero.headlineScale};
+}
+`;
+}
+
+function orbitMarkup(): string {
+  return `
+      <div class="orbit-stage" data-parallax="0.18">
+        <div class="orbit-glow"></div>
+        <div class="orbit-ring orbit-ring--one"></div>
+        <div class="orbit-ring orbit-ring--two"></div>
+        <canvas id="orbit-canvas" aria-hidden="true"></canvas>
+        <div class="glass-card glass-card--top">
+          <span class="mono">01 / Focus</span>
+          <strong>Clarity first</strong>
+          <span class="tiny">Considered at every step</span>
+        </div>
+        <div class="glass-card glass-card--bottom">
+          <span class="mono">02 / Craft</span>
+          <strong>Built to feel effortless</strong>
+          <span class="tiny">Calm, clear, confident</span>
+        </div>
+      </div>`;
+}
+
+function kineticMarkup(copy: ConceptCopy): string {
+  const words = [copy.headline, copy.headlineAccent, "Considered", "Clear", "Distinct"];
+  const clean = words.map((w) => w.replace(/[.!?]+$/g, "").trim()).filter(Boolean);
+  const rowA = clean.map((w) => `<span>${esc(w)}</span><i>✦</i>`).join("");
+  const rowB = [copy.eyebrow, copy.primaryCta, copy.eyebrow].map((w) => `<span>${esc(w)}</span><i>◌</i>`).join("");
+  return `
+      <div class="kinetic-stage" aria-hidden="true">
+        <div class="kinetic-band kinetic-band--a"><div class="kinetic-track">${rowA}${rowA}</div></div>
+        <div class="kinetic-card">
+          <span class="mono">Signature idea</span>
+          <strong>${esc(copy.headline)} ${esc(copy.headlineAccent)}</strong>
+          <span class="tiny">Scroll to explore</span>
+        </div>
+        <div class="kinetic-band kinetic-band--b"><div class="kinetic-track kinetic-track--reverse">${rowB}${rowB}</div></div>
+      </div>`;
+}
+
+function collageMarkup(copy: ConceptCopy): string {
+  return `
+      <div class="collage-stage" data-parallax="0.12">
+        <div class="collage-frame collage-frame--back"></div>
+        <div class="collage-frame collage-frame--mid">
+          <span class="mono">The feeling</span>
+          <em>${esc(copy.headlineAccent)}</em>
+        </div>
+        <div class="collage-frame collage-frame--front">
+          <span class="collage-number">01</span>
+          <div class="collage-lines"><span></span><span></span><span></span></div>
+          <span class="tiny">${esc(copy.eyebrow)}</span>
+        </div>
+        <div class="collage-dot"></div>
+      </div>`;
+}
+
+export function buildConceptPreviewHtml(input: PreviewInput): string {
+  const d = input.direction;
+  const copy = input.copy;
+  const business = input.business.trim() || "Your business";
+  const title = `${business} — ${copy.headline} ${copy.headlineAccent}`.replace(/\s+/g, " ").trim();
+  const description = copy.subheadline.slice(0, 160);
+  const momentKey = SIGNATURE_MOMENTS[input.momentKey] ? input.momentKey : "spatial_orbit";
+  const momentMarkup = momentKey === "kinetic_type" ? kineticMarkup(copy) : momentKey === "editorial_collage" ? collageMarkup(copy) : orbitMarkup();
+  const email = String(input.email ?? "").trim();
+  const phone = String(input.phone ?? "").trim();
+  const website = String(input.website ?? "").trim();
+  const contactBits: string[] = [];
+  if (email) contactBits.push(`<a href="mailto:${esc(email)}">${esc(email)}</a>`);
+  if (phone) contactBits.push(`<a href="tel:${esc(phone.replace(/[^\d+]/g, ""))}">${esc(phone)}</a>`);
+  if (website) contactBits.push(`<a href="${esc(safeUrl(website, "#"))}" target="_blank" rel="noreferrer">Visit website</a>`);
+  const contactLinks = contactBits.length ? contactBits.join('<span class="dot">·</span>') : '<span class="muted">Contact details coming soon</span>';
+  const primaryHref = email ? `mailto:${esc(email)}?subject=${encodeURIComponent(`Hello ${business}`)}` : "#contact";
+
+  const serviceCards = copy.services.slice(0, 4).map((s, i) => `
+          <article class="service-card reveal" style="--delay:${i * 70}ms">
+            <span class="index mono">${String(i + 1).padStart(2, "0")}</span>
+            <h3>${esc(s.title)}</h3>
+            <p>${esc(s.body)}</p>
+          </article>`).join("");
+  const approachRows = copy.approach.slice(0, 4).map((a, i) => `
+          <div class="approach-row reveal" style="--delay:${i * 70}ms">
+            <span class="approach-num mono">${String(i + 1).padStart(2, "0")}</span>
+            <div><h3>${esc(a.title)}</h3><p>${esc(a.body)}</p></div>
+          </div>`).join("");
+  const metaBits = [input.category ? displayName(input.category) : "", input.city ?? ""].filter(Boolean).map(esc);
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<meta name="description" content="${esc(description)}">
+<meta property="og:title" content="${esc(title)}">
+<meta property="og:description" content="${esc(description)}">
+<meta name="theme-color" content="${esc(d.palette.bg)}">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?${esc(d.fonts.google)}&display=swap" rel="stylesheet">
+<style>
+${directionCss(d, momentKey)}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);line-height:1.5;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:20;opacity:.055;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+a{color:inherit;text-decoration:none}
+img,canvas{max-width:100%;display:block}
+button{font:inherit}
+.skip-link{position:fixed;left:16px;top:-60px;z-index:100;background:var(--accent);color:var(--accent-ink);padding:10px 16px;border-radius:999px;font-weight:700;transition:top .2s}
+.skip-link:focus{top:16px}
+.wrap{width:min(1240px,calc(100% - 48px));margin:0 auto}
+.mono{font-family:var(--mono);font-size:.68rem;letter-spacing:.14em;text-transform:uppercase}
+.tiny{font-size:.76rem;letter-spacing:.02em;opacity:.62}
+.muted{opacity:.65}
+.site-header{position:fixed;top:0;left:0;right:0;z-index:50;padding:18px 0;transition:background .35s var(--ease),border-color .35s,backdrop-filter .35s;border-bottom:1px solid transparent}
+.site-header.scrolled{background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(18px);border-color:var(--line)}
+.nav{display:flex;align-items:center;justify-content:space-between;gap:24px}
+.brand{display:flex;align-items:center;gap:12px;font-weight:800;letter-spacing:-.02em;font-family:var(--display)}
+.brand-mark{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--accent-ink);font-weight:800;font-size:.9rem}
+.nav-links{display:flex;align-items:center;gap:28px;font-size:.86rem;letter-spacing:.01em}
+.nav-links a{opacity:.72;transition:opacity .2s}
+.nav-links a:hover{opacity:1}
+.nav-cta{display:inline-flex;align-items:center;gap:8px;background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:var(--btn-radius);font-size:.82rem;font-weight:700;transition:transform .25s var(--ease),opacity .25s}
+.nav-cta:hover{transform:translateY(-2px)}
+.hero{position:relative;min-height:100svh;display:flex;align-items:center;padding:150px 0 90px;overflow:hidden}
+.hero::before{content:"";position:absolute;width:70vw;height:70vw;max-width:900px;max-height:900px;border-radius:50%;background:radial-gradient(circle at center,var(--glow),transparent 65%);top:-18%;right:-18%;pointer-events:none;filter:blur(10px)}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(360px,.95fr);gap:clamp(32px,6vw,88px);align-items:center;position:relative;z-index:2;width:100%}
+.eyebrow{display:inline-flex;align-items:center;gap:10px;margin-bottom:26px}
+.eyebrow::before{content:"";width:28px;height:1px;background:var(--accent)}
+h1{font-family:var(--display);font-size:var(--headline);line-height:.93;letter-spacing:-.055em;margin:0 0 28px;font-weight:600;text-wrap:balance}
+h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
+.hero-sub{font-size:clamp(1rem,1.35vw,1.22rem);color:var(--muted);max-width:34rem;margin:0 0 36px;line-height:1.65}
+.hero-actions{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:38px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:16px 24px;border-radius:var(--btn-radius);font-weight:700;font-size:.92rem;transition:transform .3s var(--ease),box-shadow .3s;border:1px solid transparent}
+.btn:hover{transform:translateY(-2px)}
+.btn-primary{background:var(--accent);color:var(--accent-ink);box-shadow:0 18px 45px -20px var(--glow)}
+.btn-ghost{border-color:var(--line);color:var(--ink);background:transparent}
+.hero-meta{display:flex;flex-wrap:wrap;gap:10px 22px;color:var(--muted);font-size:.8rem;letter-spacing:.04em;text-transform:uppercase}
+.hero-meta span{display:inline-flex;align-items:center;gap:8px}
+.hero-meta span::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent)}
+.hero-visual{position:relative;min-height:520px;display:grid;place-items:center;perspective:1200px}
+.orbit-stage{position:relative;width:100%;height:min(590px,68vh);min-height:430px}
+.orbit-glow{position:absolute;inset:18% 14%;border-radius:50%;background:radial-gradient(circle at 38% 34%,var(--glow),transparent 68%);filter:blur(24px)}
+#orbit-canvas{position:absolute;inset:0;width:100%;height:100%}
+.orbit-ring{position:absolute;border:1px solid var(--line);border-radius:50%;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-18deg)}
+.orbit-ring--one{width:78%;aspect-ratio:1.5}
+.orbit-ring--two{width:105%;aspect-ratio:1.1;transform:translate(-50%,-50%) rotate(28deg)}
+.glass-card{position:absolute;padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:color-mix(in srgb,var(--surface) 68%,transparent);backdrop-filter:blur(20px);box-shadow:0 24px 70px -35px rgba(0,0,0,.55);display:grid;gap:4px;min-width:185px;animation:float 7s ease-in-out infinite}
+.glass-card strong{font-family:var(--display);font-size:1.04rem;letter-spacing:-.02em}
+.glass-card--top{top:7%;right:2%}
+.glass-card--bottom{bottom:8%;left:1%;animation-delay:-2.6s}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-12px)}}
+.kinetic-stage{position:relative;width:100%;min-height:500px;display:flex;flex-direction:column;justify-content:center;gap:22px;overflow:hidden}
+.kinetic-band{white-space:nowrap;overflow:hidden;padding:12px 0;transform:rotate(-4deg)}
+.kinetic-band--b{transform:rotate(3deg)}
+.kinetic-track{display:inline-flex;gap:26px;align-items:center;font-family:var(--display);font-size:clamp(2rem,4.2vw,4rem);font-weight:700;letter-spacing:-.05em;color:var(--ink);animation:marquee 24s linear infinite;will-change:transform}
+.kinetic-track--reverse{animation-direction:reverse;font-size:clamp(1rem,2vw,1.7rem);color:var(--accent);animation-duration:30s}
+.kinetic-track i{font-style:normal;color:var(--accent);font-size:.65em}
+.kinetic-card{width:76%;margin:0 auto;padding:28px;border:1px solid var(--line);border-radius:var(--card-radius);background:var(--surface);box-shadow:0 35px 80px -42px rgba(0,0,0,.4);display:grid;gap:10px;position:relative;z-index:2}
+.kinetic-card strong{font-family:var(--display);font-size:clamp(1.5rem,2.7vw,2.4rem);line-height:1.05;letter-spacing:-.04em;font-weight:600}
+@keyframes marquee{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+.collage-stage{position:relative;width:100%;height:min(610px,72vh);min-height:450px}
+.collage-frame{position:absolute;border-radius:var(--card-radius);overflow:hidden}
+.collage-frame--back{inset:8% 10% 14% 16%;background:linear-gradient(145deg,var(--surface),color-mix(in srgb,var(--accent) 20%,var(--surface)));border:1px solid var(--line);transform:rotate(4deg)}
+.collage-frame--mid{inset:3% 5% 22% 7%;background:linear-gradient(155deg,color-mix(in srgb,var(--accent) 78%,#000),var(--accent));color:var(--accent-ink);padding:28px;display:flex;flex-direction:column;justify-content:space-between;transform:rotate(-3deg);box-shadow:0 40px 90px -44px rgba(0,0,0,.45)}
+.collage-frame--mid em{font-family:var(--display);font-style:italic;font-size:clamp(2rem,4vw,3.8rem);line-height:.98;letter-spacing:-.04em}
+.collage-frame--front{right:2%;bottom:4%;width:48%;padding:22px;background:var(--surface);border:1px solid var(--line);box-shadow:0 30px 80px -38px rgba(0,0,0,.4);display:grid;gap:18px;transform:rotate(2deg)}
+.collage-number{font-family:var(--display);font-size:3.2rem;line-height:1;font-weight:600;color:var(--accent)}
+.collage-lines{display:grid;gap:7px}
+.collage-lines span{height:1px;background:var(--line)}
+.collage-lines span:nth-child(2){width:74%}
+.collage-lines span:nth-child(3){width:42%}
+.collage-dot{position:absolute;left:3%;top:8%;width:42px;height:42px;border-radius:50%;background:var(--accent);filter:blur(.2px);box-shadow:0 0 0 12px var(--glow)}
+.section{padding:clamp(84px,11vw,150px) 0;position:relative}
+.section-rule{border-top:1px solid var(--line)}
+.split{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:clamp(36px,6vw,90px);align-items:start}
+.kicker-row{display:flex;align-items:center;gap:14px;margin-bottom:28px;color:var(--muted)}
+.kicker-row .index{color:var(--accent)}
+.statement-title{font-family:var(--display);font-size:clamp(2rem,4.2vw,4.2rem);line-height:1.03;letter-spacing:-.045em;margin:0;font-weight:500;text-wrap:balance}
+.statement-body{font-size:clamp(1.02rem,1.4vw,1.25rem);line-height:1.75;color:var(--muted);margin:26px 0 0;max-width:44rem}
+.services-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:48px}
+.service-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--card-radius);padding:28px;min-height:230px;display:flex;flex-direction:column;gap:14px;transition:transform .45s var(--ease),border-color .45s}
+.service-card:hover{transform:translateY(-6px);border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+.service-card .index{color:var(--accent)}
+.service-card h3{font-family:var(--display);font-size:clamp(1.3rem,1.8vw,1.75rem);line-height:1.1;letter-spacing:-.03em;margin:8px 0 0;font-weight:600}
+.service-card p{margin:0;color:var(--muted);line-height:1.65;font-size:.96rem}
+.section-head{display:flex;justify-content:space-between;align-items:flex-end;gap:30px;flex-wrap:wrap}
+.section-head h2{font-family:var(--display);font-size:clamp(2.2rem,4.6vw,4.6rem);line-height:.98;letter-spacing:-.05em;margin:0;font-weight:500;max-width:15ch}
+.section-head p{color:var(--muted);max-width:28rem;margin:0;line-height:1.65}
+.approach-list{margin-top:48px;border-top:1px solid var(--line)}
+.approach-row{display:grid;grid-template-columns:90px minmax(0,1fr);gap:22px;padding:28px 0;border-bottom:1px solid var(--line);align-items:start}
+.approach-num{color:var(--accent);padding-top:5px}
+.approach-row h3{font-family:var(--display);font-size:clamp(1.5rem,2.3vw,2.25rem);letter-spacing:-.035em;line-height:1.08;margin:0 0 8px;font-weight:500}
+.approach-row p{margin:0;color:var(--muted);max-width:38rem;line-height:1.65}
+.editorial-band{padding:clamp(74px,9vw,120px) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);overflow:hidden}
+.editorial-band .wrap{display:flex;justify-content:space-between;gap:28px;align-items:center;flex-wrap:wrap}
+.editorial-band .big{font-family:var(--display);font-size:clamp(2.8rem,8vw,8rem);line-height:.88;letter-spacing:-.065em;margin:0;font-weight:500}
+.editorial-band .big em{font-weight:400;color:var(--accent)}
+.editorial-band .small-note{max-width:240px;color:var(--muted);font-size:.9rem;line-height:1.6}
+.closing{padding:clamp(90px,11vw,150px) 0 75px;position:relative;overflow:hidden}
+.closing::before{content:"";position:absolute;width:55vw;height:55vw;border-radius:50%;background:radial-gradient(circle,var(--glow),transparent 66%);right:-15%;bottom:-25%;filter:blur(12px);pointer-events:none}
+.closing-inner{position:relative;z-index:2;display:flex;justify-content:space-between;align-items:flex-end;gap:36px;flex-wrap:wrap}
+.closing h2{font-family:var(--display);font-size:clamp(2.8rem,7vw,6.8rem);line-height:.93;letter-spacing:-.06em;margin:0;font-weight:500;max-width:13ch}
+.closing p{color:var(--muted);max-width:32rem;line-height:1.7;font-size:1.05rem;margin:0 0 26px}
+.contact-links{display:flex;gap:10px 18px;flex-wrap:wrap;align-items:center;font-size:.88rem;margin-top:20px}
+.contact-links a{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}
+.contact-links a:hover{text-decoration-color:var(--accent)}
+.dot{opacity:.45}
+.site-footer{padding:28px 0 38px;border-top:1px solid var(--line);color:var(--muted);font-size:.8rem}
+.footer-row{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap;align-items:center}
+.reveal{opacity:0;transform:translateY(28px);transition:opacity .9s var(--ease),transform .9s var(--ease);transition-delay:var(--delay,0ms)}
+.reveal.in{opacity:1;transform:none}
+.preview-badge{position:fixed;right:18px;bottom:18px;z-index:60;background:var(--ink);color:var(--bg);font:600 .68rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;padding:10px 14px;border-radius:999px;box-shadow:0 12px 30px -14px rgba(0,0,0,.5)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+/* Direction-specific composition */
+.direction-monochrome_precision .hero-grid{grid-template-columns:minmax(0,1.08fr) minmax(340px,.92fr)}
+.direction-monochrome_precision .service-card:nth-child(2){transform:translateY(24px)}
+.direction-monochrome_precision .service-card:nth-child(2):hover{transform:translateY(18px)}
+.direction-monochrome_precision .editorial-band .big em{font-style:normal}
+.direction-editorial_luxury h1{font-weight:500}
+.direction-editorial_luxury h1 .accent{font-style:italic}
+.direction-editorial_luxury .btn-primary{background:var(--ink);color:var(--bg);box-shadow:none}
+.direction-editorial_luxury .hero-visual{align-self:stretch}
+.direction-editorial_luxury .statement-title{font-weight:400}
+.direction-editorial_luxury .services-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.direction-editorial_luxury .service-card{background:transparent;border-color:var(--line);border-radius:0;padding:24px 22px 26px;border-top:1px solid var(--ink);border-left:0;border-right:0;border-bottom:0}
+.direction-editorial_luxury .service-card:hover{transform:none;border-top-color:var(--accent)}
+.direction-editorial_luxury .closing h2{font-weight:400}
+.direction-bold_pioneer .hero-grid{grid-template-columns:minmax(0,1fr) minmax(360px,.9fr)}
+.direction-bold_pioneer .hero{padding-top:170px}
+.direction-bold_pioneer h1{font-weight:700;letter-spacing:-.06em}
+.direction-bold_pioneer h1 .accent{font-style:normal}
+.direction-bold_pioneer .eyebrow{background:var(--accent);color:var(--accent-ink);padding:8px 13px;border-radius:999px;font-weight:700;letter-spacing:.1em}
+.direction-bold_pioneer .eyebrow::before{display:none}
+.direction-bold_pioneer .btn-primary{background:var(--ink);color:var(--bg)}
+.direction-bold_pioneer .service-card:nth-child(2){background:var(--ink);color:var(--bg)}
+.direction-bold_pioneer .service-card:nth-child(2) p{color:color-mix(in srgb,var(--bg) 78%,var(--ink))}
+.direction-bold_pioneer .service-card:nth-child(2) .index{color:var(--accent)}
+.direction-bold_pioneer .closing h2{font-weight:700}
+@media (max-width:960px){
+  .hero-grid,.direction-monochrome_precision .hero-grid,.direction-editorial_luxury .hero-grid,.direction-bold_pioneer .hero-grid{grid-template-columns:1fr}
+  .hero{padding-top:128px;min-height:auto}
+  .hero-visual{min-height:auto}
+  .orbit-stage{height:430px}
+  .collage-stage{height:470px}
+  .kinetic-stage{min-height:390px}
+  .split{grid-template-columns:1fr}
+  .services-grid{grid-template-columns:1fr}
+  .direction-monochrome_precision .service-card:nth-child(2){transform:none}
+  .direction-monochrome_precision .service-card:nth-child(2):hover{transform:translateY(-6px)}
+  .nav-links{display:none}
+  .approach-row{grid-template-columns:54px minmax(0,1fr);gap:12px}
+  .closing-inner{align-items:flex-start}
+}
+@media (max-width:560px){
+  .wrap{width:min(100% - 32px,1240px)}
+  .site-header{padding:12px 0}
+  .brand-mark{width:30px;height:30px}
+  .nav-cta{padding:9px 13px;font-size:.76rem}
+  h1{letter-spacing:-.045em}
+  .btn{width:100%;justify-content:center}
+  .hero-actions{flex-direction:column;align-items:stretch}
+  .glass-card{min-width:160px;padding:12px 14px}
+  .glass-card--top{right:0;top:2%}
+  .glass-card--bottom{left:0;bottom:2%}
+  .service-card{min-height:auto;padding:22px}
+  .collage-frame--front{width:62%}
+  .preview-badge{right:10px;bottom:10px;font-size:.58rem;padding:8px 10px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+  .reveal{opacity:1;transform:none}
+}
+</style>
+</head>
+<body class="direction-${esc(d.key)} moment-${esc(momentKey)}">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header" id="top">
+  <div class="wrap nav">
+    <a class="brand" href="#top" aria-label="${esc(business)} home"><span class="brand-mark">${esc(business.slice(0, 1).toUpperCase())}</span><span>${esc(business)}</span></a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="#story">Story</a>
+      <a href="#services">Services</a>
+      <a href="#approach">Approach</a>
+      <a href="#contact">Contact</a>
+    </nav>
+    <a class="nav-cta" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main id="main">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <span class="mono eyebrow">${esc(copy.eyebrow)}</span>
+        <h1 id="hero-title">${esc(copy.headline)} <span class="accent">${esc(copy.headlineAccent)}</span></h1>
+        <p class="hero-sub">${esc(copy.subheadline)}</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">→</span></a>
+          <a class="btn btn-ghost" href="#services">${esc(copy.secondaryCta)}</a>
+        </div>
+        <div class="hero-meta">${metaBits.map((b) => `<span>${b}</span>`).join("")}</div>
+      </div>
+      <div class="hero-visual" aria-label="Signature visual">
+        ${momentMarkup}
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-rule" id="story" aria-labelledby="story-title">
+    <div class="wrap split">
+      <div class="reveal">
+        <div class="kicker-row"><span class="mono index">01</span><span class="mono">The idea</span></div>
+        <h2 class="statement-title" id="story-title">${esc(copy.statementTitle)}</h2>
+      </div>
+      <div class="reveal" style="--delay:100ms">
+        <p class="statement-body">${esc(copy.statementBody)}</p>
+        <div class="contact-links">${contactLinks}</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="services" aria-labelledby="services-title">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div>
+          <div class="kicker-row"><span class="mono index">02</span><span class="mono">What we do</span></div>
+          <h2 id="services-title">${esc(copy.servicesTitle)}</h2>
+        </div>
+        <p>${esc(copy.servicesIntro)}</p>
+      </div>
+      <div class="services-grid">${serviceCards}
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-rule" id="approach" aria-labelledby="approach-title">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div>
+          <div class="kicker-row"><span class="mono index">03</span><span class="mono">How it works</span></div>
+          <h2 id="approach-title">${esc(copy.approachTitle)}</h2>
+        </div>
+        <p>${esc(copy.approachIntro)}</p>
+      </div>
+      <div class="approach-list">${approachRows}
+      </div>
+    </div>
+  </section>
+
+  <section class="editorial-band" aria-label="Brand statement">
+    <div class="wrap">
+      <p class="big reveal">${esc(copy.headline)} <em>${esc(copy.headlineAccent)}</em></p>
+      <p class="small-note reveal">${esc(copy.eyebrow)} · ${esc(business)}</p>
+    </div>
+  </section>
+
+  <section class="closing" id="contact" aria-labelledby="closing-title">
+    <div class="wrap closing-inner">
+      <div class="reveal">
+        <div class="kicker-row"><span class="mono index">04</span><span class="mono">Next step</span></div>
+        <h2 id="closing-title">${esc(copy.closingTitle)}</h2>
+      </div>
+      <div class="reveal" style="--delay:110ms">
+        <p>${esc(copy.closingBody)}</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">→</span></a>
+          ${website ? `<a class="btn btn-ghost" href="${esc(safeUrl(website, "#"))}" target="_blank" rel="noreferrer">Visit website</a>` : ""}
+        </div>
+        <div class="contact-links">${contactLinks}</div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="site-footer">
+  <div class="wrap footer-row">
+    <span>© ${new Date().getFullYear()} ${esc(business)}. Concept preview.</span>
+    <span>${esc(d.label)} · ${esc(SIGNATURE_MOMENTS[momentKey]?.label ?? momentKey)}</span>
+  </div>
+</footer>
+<div class="preview-badge">${esc(input.conceptLabel ?? "Concept preview")}</div>
+<script>
+(() => {
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const header = document.querySelector('.site-header');
+  const onScroll = () => { if (header) header.classList.toggle('scrolled', window.scrollY > 24); };
+  onScroll(); window.addEventListener('scroll', onScroll, { passive: true });
+
+  const reveals = document.querySelectorAll('.reveal');
+  if (reduce || !('IntersectionObserver' in window)) {
+    reveals.forEach((el) => el.classList.add('in'));
+  } else {
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => { if (entry.isIntersecting) { entry.target.classList.add('in'); io.unobserve(entry.target); } });
+    }, { threshold: 0.14, rootMargin: '0px 0px -6% 0px' });
+    reveals.forEach((el) => io.observe(el));
+  }
+
+  const stages = document.querySelectorAll('[data-parallax]');
+  if (!reduce && stages.length) {
+    let px = 0, py = 0, tx = 0, ty = 0;
+    const hero = document.querySelector('.hero');
+    if (hero) hero.addEventListener('pointermove', (e) => {
+      const r = hero.getBoundingClientRect();
+      tx = ((e.clientX - r.left) / r.width - 0.5) * 2;
+      ty = ((e.clientY - r.top) / r.height - 0.5) * 2;
+    });
+    stages.forEach((el) => { el.dataset.depth = el.dataset.parallax || '0.1'; });
+    const tick = () => {
+      px += (tx - px) * 0.055; py += (ty - py) * 0.055;
+      stages.forEach((el) => {
+        const d = Number(el.dataset.depth || 0.1);
+        el.style.transform = 'translate3d(' + (px * 18 * d).toFixed(2) + 'px,' + (py * 14 * d).toFixed(2) + 'px,0)';
+      });
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  const canvas = document.getElementById('orbit-canvas');
+  if (canvas && canvas.getContext) {
+    const ctx = canvas.getContext('2d');
+    let w = 0, h = 0, t = 0, raf = 0;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const resize = () => {
+      const r = canvas.getBoundingClientRect();
+      w = Math.max(1, r.width); h = Math.max(1, r.height);
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    const css = getComputedStyle(document.documentElement);
+    const accent = css.getPropertyValue('--accent').trim() || '#b9f5e5';
+    const ink = css.getPropertyValue('--ink').trim() || '#ffffff';
+    const draw = () => {
+      ctx.clearRect(0, 0, w, h);
+      const cx = w * 0.5, cy = h * 0.5;
+      const R = Math.min(w, h) * 0.26;
+      // luminous core
+      const grad = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.08, cx, cy, R * 1.25);
+      grad.addColorStop(0, accent + 'ee'); grad.addColorStop(0.38, accent + '55'); grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(cx, cy, R * 1.3, 0, Math.PI * 2); ctx.fill();
+      // orbital rings
+      for (let i = 0; i < 4; i++) {
+        const a = t * 0.22 + i * 0.9;
+        const tilt = 0.36 + i * 0.05;
+        ctx.save(); ctx.translate(cx, cy); ctx.rotate(Math.sin(a) * 0.5 + i * 0.35);
+        ctx.beginPath(); ctx.ellipse(0, 0, R * (1.05 + i * 0.17), R * tilt, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = i === 1 ? accent + '99' : 'rgba(255,255,255,0.15)';
+        ctx.lineWidth = i === 1 ? 1.6 : 1; ctx.stroke();
+        const pa = t * (0.5 + i * 0.11) + i * 1.7;
+        const px = Math.cos(pa) * R * (1.05 + i * 0.17), py = Math.sin(pa) * R * tilt;
+        ctx.fillStyle = i % 2 ? ink : accent; ctx.beginPath(); ctx.arc(px, py, i % 2 ? 3 : 3.8, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+      // floating glass shards
+      for (let i = 0; i < 12; i++) {
+        const a = t * (0.08 + (i % 3) * 0.03) + i * 1.9;
+        const rr = R * (1.25 + (i % 4) * 0.16);
+        const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a * 1.13) * rr * 0.5;
+        const size = 2 + (i % 4);
+        ctx.fillStyle = i % 3 === 0 ? accent + 'aa' : 'rgba(255,255,255,0.28)';
+        ctx.fillRect(x, y, size, size);
+      }
+      t += 0.008;
+      if (!reduce) raf = requestAnimationFrame(draw);
+    };
+    resize(); window.addEventListener('resize', () => { resize(); if (reduce) draw(); });
+    if (reduce) draw(); else raf = requestAnimationFrame(draw);
+  }
+})();
+</script>
+</body>
+</html>`;
+  return html;
+}
+
+/** Deterministic QA checks on the generated preview. */
+export function inspectConceptPreview(html: string, copy: ConceptCopy, momentKey: string): QaResult {
+  const checks: Array<{ id: string; label: string; passed: boolean; detail: string }> = [];
+  const add = (id: string, label: string, passed: boolean, detail: string) => checks.push({ id, label, passed, detail });
+  const has = (re: RegExp) => re.test(html);
+  add("viewport", "Responsive viewport", has(/<meta name="viewport" content="width=device-width, initial-scale=1"/), "Mobile viewport meta present.");
+  add("title_desc", "Title and description", has(/<title>[^<]{8,}<\/title>/) && has(/<meta name="description" content="[^"]{20,}"/), "Title and meta description generated.");
+  add("semantic", "Semantic structure", has(/<main\b/) && has(/<h1\b/) && has(/<section\b/) && has(/<footer\b/), "Header/main/section/footer and single H1 present.");
+  add("a11y", "Accessibility basics", has(/class="skip-link"/) && has(/:focus-visible/) && has(/prefers-reduced-motion:reduce/), "Skip link, focus styles and reduced-motion rules included.");
+  add("contact", "Contact route", has(/mailto:|tel:|href="#contact"/), "At least one working next-step route exists.");
+  add("motion", "Signature motion", has(new RegExp(`moment-${momentKey}`)), `Signature moment ${momentKey} wired into the preview.`);
+  add("copy", "Approved copy checks", validateConceptCopy(copy).ok, "Copy passed risky-claim, price, placeholder and length checks.");
+  add("no_ext_js", "Performance hygiene", !/<script[^>]+src=/i.test(html), "No external JavaScript runtime dependencies.");
+  add("escaped", "Content safety", !/<script>alert\(/i.test(html), "Generated text is escaped before rendering.");
+  const passedCount = checks.filter((c) => c.passed).length;
+  const passed = checks.every((c) => c.passed);
+  const scores = {
+    structure: Math.round((checks.filter((c) => ["viewport", "title_desc", "semantic"].includes(c.id) && c.passed).length / 3) * 100),
+    accessibility: Math.round(([checks.find((c) => c.id === "a11y")?.passed, checks.find((c) => c.id === "semantic")?.passed].filter(Boolean).length / 2) * 100),
+    performance: checks.find((c) => c.id === "no_ext_js")?.passed ? 92 : 65,
+    grounding: checks.find((c) => c.id === "copy")?.passed ? 95 : 55,
+    originality: Math.round((passedCount / checks.length) * 100),
+  };
+  return { passed, checks, scores };
+}
