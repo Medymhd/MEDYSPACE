@@ -2,11 +2,19 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { constantTimeEqual } from "@app/security";
 import { env } from "../env.js";
-import { channelFor, missingFields, qualificationDraft, receptionReplyDraft, runPipeline, scoreLead, type Qualification } from "../agents/pipeline.js";
+import { channelFor, missingFields, qualificationDraft, runPipeline, scoreLead, type Qualification } from "../agents/pipeline.js";
 import { draftFollowUp, draftOutreach, reviseOutreach } from "../agents/outreach.js";
 import { detectPersona } from "../agents/persona.js";
 import { loadActivePlaybook, loadProfile } from "../agents/profile.js";
 import { isEmailSuppressed } from "../agents/suppression.js";
+import { classifyReply, draftConversationReply } from "../agents/conversation.js";
+import {
+  loadAutopilotPolicy,
+  policyDayBounds,
+  runAutopilot,
+  saveAutopilotPolicy,
+} from "../agents/autopilot.js";
+import { resendSender } from "../integrations/resend.js";
 import {
   dueFollowUpStep,
   loadConversationState,
@@ -57,7 +65,14 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!workspaceId) return reply.status(409).send({ error: "no_workspace_configured" });
 
     const result = await runPipeline(db, workspaceId);
-    return reply.send({ stats: result.stats, summary: result.summary });
+    const sender = env.resendApiKey ? resendSender(env.resendApiKey, env.emailFrom, env.emailReplyTo) : null;
+    const autopilot = await runAutopilot(db, workspaceId, sender);
+    const sentAnything = autopilot.stats.mode !== "manual";
+    return reply.send({
+      stats: { ...result.stats, autopilot: autopilot.stats },
+      summary: sentAnything ? `${result.summary} ${autopilot.summary}` : result.summary,
+      autopilot: { mode: autopilot.policy.mode, stats: autopilot.stats, summary: autopilot.summary },
+    });
   });
 
   /**
@@ -215,21 +230,59 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
     let kind: DraftKind;
     let agentId: string;
     let threadId: string | null;
+    let replyClassification: ReturnType<typeof classifyReply> | null = null;
     if (state.needsReply) {
       kind = "reply";
       agentId = "reception";
       threadId = state.lastInboundThreadId;
       const field = missingFields(lead)[0] ?? null;
-      drafted = {
-        ...receptionReplyDraft({
-          business: lead.business,
-          subject: state.lastInboundSubject ?? "",
-          field,
-          identity: { companyName: profile.companyName, signature: profile.signature, offers: profile.offers },
-        }),
-        provider: "template",
-        model: "reply-template",
-      };
+      const inboundBody = latestInbound?.body ?? (typeof qualification.lastMessage === "string" ? qualification.lastMessage : "");
+      replyClassification = classifyReply(inboundBody);
+      if (replyClassification.suppress) {
+        await db.deskLead.update({
+          where: { id: lead.id },
+          data: { optOut: true, escalated: false, escalationReason: null },
+        });
+        await rejectOpenEmailDrafts(db, workspaceId, lead.id);
+        return reply.status(409).send({ error: "lead_opted_out", hint: "The lead asked not to be contacted. All open drafts were rejected." });
+      }
+      if (replyClassification.stop) {
+        await db.deskLead.update({
+          where: { id: lead.id },
+          data: { stage: "Lost", escalated: false, escalationReason: null },
+        });
+        await rejectOpenEmailDrafts(db, workspaceId, lead.id);
+        return reply.status(409).send({ error: "lead_not_interested", hint: "The lead declined. Open drafts were rejected." });
+      }
+      drafted = await draftConversationReply({
+        business: lead.business,
+        contactName: lead.contactName ?? null,
+        category: lead.category ?? null,
+        area: lead.area ?? null,
+        website: lead.website ?? null,
+        inboundSubject: state.lastInboundSubject ?? null,
+        inboundBody,
+        classification: replyClassification,
+        nextQuestion: field?.question ?? null,
+        profile: {
+          companyName: profile.companyName,
+          description: profile.description,
+          offers: profile.offers,
+          website: profile.website,
+          signature: profile.signature,
+          bookingLink: profile.bookingLink,
+        },
+        facts: outreachInput.facts,
+        evidence: outreachInput.evidence,
+        findings: outreachInput.findings ?? [],
+        offer: outreachInput.offer,
+        rationale: outreachInput.rationale,
+        summary: outreachInput.summary,
+        persona: effectivePersona,
+        opportunityScore: outreachInput.opportunityScore,
+        websiteScore: outreachInput.websiteScore,
+        accountTier: outreachInput.accountTier,
+      });
     } else if (state.awaitingReply) {
       kind = "follow_up";
       agentId = "follow-up";
@@ -250,7 +303,13 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
 
     await db.deskLead.update({
       where: { id: lead.id },
-      data: { qualificationJson: { ...qualification, persona: effectivePersona } as never, ownerAgent: agentId },
+      data: {
+        qualificationJson: { ...qualification, persona: effectivePersona } as never,
+        ownerAgent: agentId,
+        ...(replyClassification?.escalate
+          ? { escalated: true, escalationReason: replyClassification.reason ?? "needs_human" }
+          : {}),
+      },
     });
 
     const targetThreadId = threadId ?? existingUnsent?.threadId ?? null;
@@ -424,13 +483,83 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
     }
   });
 
-  /** Run the deterministic pipeline once: score, ask the next question, chase due follow-ups. */
+  /** Run pipeline + policy-governed autopilot once (manual approval while mode is "manual"). */
   app.post("/v1/agents/run", async (req, reply) => {
     const body = bodyOf(req);
     const workspaceId = workspaceOf(req, body);
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
     const result = await runPipeline(db, workspaceId);
-    return reply.send({ run: result.run, stats: result.stats, summary: result.summary });
+    const sender = env.resendApiKey ? resendSender(env.resendApiKey, env.emailFrom, env.emailReplyTo) : null;
+    const autopilot = await runAutopilot(db, workspaceId, sender);
+    const sentAnything = autopilot.stats.mode !== "manual";
+    return reply.send({
+      run: result.run,
+      stats: { ...result.stats, autopilot: autopilot.stats },
+      summary: sentAnything ? `${result.summary} ${autopilot.summary}` : result.summary,
+      autopilot: { mode: autopilot.policy.mode, stats: autopilot.stats, summary: autopilot.summary },
+    });
+  });
+
+  /** Read the workspace autopilot policy plus today's auto-send activity. */
+  app.get("/v1/agents/autopilot", async (req, reply) => {
+    const workspaceId = workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const policy = await loadAutopilotPolicy(db, workspaceId);
+    const now = new Date();
+    const day = policyDayBounds(policy, now);
+    const todayRows = await db.deskDraft.findMany({
+      where: { workspaceId, autoSent: true, status: "sent", reviewedAt: { gte: day.start, lt: day.end } },
+      select: { id: true, kind: true },
+    });
+    const sent = { new: 0, follow_up: 0, reply: 0 };
+    for (const row of todayRows) {
+      if (row.kind === "reply") sent.reply += 1;
+      else if (row.kind === "follow_up") sent.follow_up += 1;
+      else sent.new += 1;
+    }
+    const recent = await db.deskDraft.findMany({
+      where: { workspaceId, autoSent: true },
+      orderBy: { updatedAt: "desc" },
+      take: 20,
+      select: {
+        id: true,
+        leadId: true,
+        kind: true,
+        subject: true,
+        status: true,
+        deliveryStatus: true,
+        reviewedAt: true,
+        updatedAt: true,
+        providerMessageId: true,
+      },
+    });
+    const leadIds = [...new Set(recent.map((d) => d.leadId).filter((id): id is string => Boolean(id)))];
+    const leads = leadIds.length
+      ? await db.deskLead.findMany({ where: { workspaceId, id: { in: leadIds } }, select: { id: true, business: true } })
+      : [];
+    const names = new Map(leads.map((l) => [l.id, l.business]));
+    return reply.send({
+      policy,
+      activity: {
+        date: day.localDay,
+        sentToday: sent,
+        recentDrafts: recent.map((d) => ({
+          ...d,
+          business: d.leadId ? names.get(d.leadId) ?? null : null,
+          reviewedAt: d.reviewedAt ? d.reviewedAt.toISOString() : null,
+          updatedAt: d.updatedAt.toISOString(),
+        })),
+      },
+    });
+  });
+
+  /** Save workspace autopilot policy (manual | canary | autopilot). */
+  app.put("/v1/agents/autopilot", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const policy = await saveAutopilotPolicy(db, workspaceId, body);
+    return reply.send({ policy });
   });
 
   app.get("/v1/agents/runs", async (req, reply) => {

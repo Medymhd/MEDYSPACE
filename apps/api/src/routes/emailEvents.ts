@@ -20,6 +20,7 @@ import { missingFields, receptionReplyDraft, scoreLead, type Qualification, type
 import { detectPersona } from "../agents/persona.js";
 import { loadProfile } from "../agents/profile.js";
 import { isEmailSuppressed, suppressEmail } from "../agents/suppression.js";
+import { classifyReply } from "../agents/conversation.js";
 
 const log = logger({ svc: "email-events" });
 
@@ -172,6 +173,7 @@ async function handleReceivedEvent(
   // Read the sender's technical fluency from the reply so later drafts adapt:
   // owners get plain language, technical contacts can get specifics.
   const persona = detectPersona({ text: `${subject}\n${body}`, email: from.email, source: "Email inbound" });
+  const replyClass = classifyReply(body);
 
   let lead = await db.deskLead.findFirst({
     where: { workspaceId, email: { equals: from.email, mode: "insensitive" } },
@@ -189,9 +191,12 @@ async function handleReceivedEvent(
         workspaceId,
         business,
         source: "Email inbound",
-        stage: "Replied",
+        stage: replyClass.stop ? "Lost" : "Replied",
         contactName: from.name || null,
         email: from.email,
+        optOut: replyClass.suppress,
+        escalated: replyClass.escalate,
+        escalationReason: replyClass.escalate ? replyClass.reason ?? "needs_human" : null,
         ownerAgent: "reception",
         qualificationJson: qualification as never,
         score: scoreLead({ qualificationJson: qualification, email: from.email, stage: "Replied" }),
@@ -206,7 +211,11 @@ async function handleReceivedEvent(
       lastMessage: body.slice(0, 500),
       persona,
     };
-    const stage = ["Won", "Call booked"].includes(lead.stage) ? lead.stage : "Replied";
+    const stage = replyClass.stop
+      ? "Lost"
+      : ["Won", "Call booked"].includes(lead.stage)
+        ? lead.stage
+        : "Replied";
     lead = await db.deskLead.update({
       where: { id: lead.id },
       data: {
@@ -214,6 +223,11 @@ async function handleReceivedEvent(
         stage,
         lastContactAt: now,
         emailStatus: null,
+        ...(replyClass.suppress
+          ? { optOut: true, escalated: false, escalationReason: null }
+          : replyClass.escalate
+            ? { escalated: true, escalationReason: replyClass.reason ?? "needs_human" }
+            : {}),
         score: scoreLead({ ...lead, qualificationJson: qualification, stage, email: lead.email ?? from.email }),
       },
     });
@@ -264,7 +278,7 @@ async function handleReceivedEvent(
 
   let draft: { id: string } | null = null;
   const suppressed = lead.email ? await isEmailSuppressed(db, workspaceId, lead.email) : false;
-  if (!lead.optOut && !lead.demoted && !suppressed && lead.emailStatus !== "bounced" && lead.emailStatus !== "complained") {
+  if (!lead.optOut && !lead.demoted && !suppressed && lead.emailStatus !== "bounced" && lead.emailStatus !== "complained" && !replyClass.stop && !replyClass.suppress) {
     const field = missingFields(lead)[0] ?? null;
     const profile = await loadProfile(db, workspaceId);
     const reply = receptionReplyDraft({

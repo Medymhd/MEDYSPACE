@@ -85,9 +85,31 @@ NEIGHBORHOOD_AREAS = [
     "Nakuru Town", "Section 58", "Kiamunyi", "Lanet", "Naivasha Town", "Gilgil",
     "Narok Town", "Nyeri Town", "Karatina", "Nanyuki", "Meru Town", "Maua",
     "Embu Town", "Machakos Town", "Athi River Town", "Kitui Town", "Mwingi",
+    # Nairobi metro estates, suburbs and markets seen in Overture addresses
+    "Starehe", "Gikomba", "Western Heights", "Thindigua", "Fedha", "Lucky Summer",
+    "Gachie", "Viwandani", "Mountain View", "Pumwani", "Makadara", "Kangemi",
+    "Marurui", "Ngando", "Saika", "Muchatha", "Ziwani", "Upper Savanna",
+    "Chokaa", "Kariokor", "Mwiki", "Bahati", "Nyamakima", "Kariobangi South",
+    "Thogoto", "Gikambura", "Gitaru", "Kihunguro", "Mwihoko", "Membley", "Kimbo",
+    "Karura", "Mukuru Kwa Njenga", "Nyayo Estate",
     # Northern & eastern
     "Garissa Town", "Isiolo Town", "Wajir Town", "Mandera Town", "Marsabit Town",
     "Lodwar Town", "Moyale", "Habaswein",
+    # Additional coast, western, rift and central estates/towns from address parsing
+    "Ganjoni", "Majengo", "Kizingo", "Mikindani", "Kiembeni", "Magongo", "Shimanzi",
+    "Buxton", "Tononoka", "Kongowea", "Mwembe Tayari", "Miritini", "Liwatoni",
+    "Makupa", "Duruma", "Mji wa Kale", "Migadini", "Kingorani", "Bondeni", "Mtopanga",
+    "Mishomoroni", "Kilindini", "Maweni", "Bakarani", "Mtongwe", "Utange", "Mkomani",
+    "Junda", "Kisimani", "Mapembeni", "Kwamwanzia", "Leisure Estate", "Shelly Beach",
+    "Kanamai", "Majaoni", "Chaani",
+    "Nyamasaria", "Obwolo", "Migosi", "Rabuor", "Kajulu", "Mambo Leo", "Chango",
+    "Dunga", "USAID Estate", "Tom Mboya Estate", "Kima-Majengo", "Mowlem",
+    "Shabab", "Barnabas", "Kiamaina", "Kiratina", "Ngata", "Kaptembwo",
+    "Heshima", "Menengai", "Kivumbini", "Flamingo", "Rhoda", "Lake View",
+    "Kipkenyo", "Kapseret", "Teleview", "Kimumu", "Chepkoilel", "Kesses", "Sergoit",
+    "Maili Nne", "Oloo", "Annex", "West Indies", "Kipkaren", "Eldoville",
+    "Township", "Ngoingwa", "Makongeni", "Jomoko", "Witeithie", "Gatuanyaga", "Sabka",
+    "Landless", "Kamenu", "Mangu", "Gachororo", "Gatitu", "Ngoliba",
 ]
 # Cities, towns and counties usable as a city-level area fallback.
 CITY_AREAS = [
@@ -103,11 +125,31 @@ CITY_AREAS = [
     "Lodwar", "Kakuma", "Lokichogio", "Kitui", "Mwingi", "Wote", "Makindu", "Kibwezi",
     "Mtito Andei", "Voi", "Taveta", "Wundanyi", "Malindi", "Kilifi", "Watamu",
     "Mtwapa", "Diani", "Ukunda", "Lamu", "Hola", "Garsen",
+    # Additional towns seen in Overture localities/addresses
+    "Kiserian", "Kamakis", "Kenol", "Kabati", "Kikambala", "Njoro", "Elburgon",
+    "Molo", "Rongai", "Ngong", "Kitengela", "Athi River", "Syokimau", "Mlolongo",
 ]
+AREA_ALIASES: dict[str, tuple[str, str]] = {
+    "upperhill": ("Upper Hill", "neighborhood"),
+    "westland": ("Westlands", "neighborhood"),
+    "kitusuru": ("Kitisuru", "neighborhood"),
+    "lavingtone": ("Lavington", "neighborhood"),
+    "eastliegh": ("Eastleigh", "neighborhood"),
+    "dagoreti north": ("Dagoretti", "neighborhood"),
+    "dagoreti": ("Dagoretti", "neighborhood"),
+    "bombululu": ("Bombolulu", "neighborhood"),
+    "mshomoroni": ("Mishomoroni", "neighborhood"),
+    "mamboloe": ("Mamboleo", "neighborhood"),
+    "riat": ("Riat Hills", "neighborhood"),
+    "thika town": ("Thika Town", "city"),
+    "kaptembwa": ("Kaptembwo", "neighborhood"),
+    "kariobagi south": ("Kariobangi South", "neighborhood"),
+}
 KNOWN_AREAS = NEIGHBORHOOD_AREAS + CITY_AREAS
 AREA_GAZETTEER: list[tuple[str, str, str]] = sorted(
     [(a.lower(), a, "neighborhood") for a in NEIGHBORHOOD_AREAS]
-    + [(a.lower(), a, "city") for a in CITY_AREAS],
+    + [(a.lower(), a, "city") for a in CITY_AREAS]
+    + [(alias, display, precision) for alias, (display, precision) in AREA_ALIASES.items()],
     key=lambda item: (-len(item[0]), item[0]),
 )
 AREA_NEEDLES = [entry[0] for entry in AREA_GAZETTEER]

@@ -90,6 +90,13 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(bc.infer_area_detail("Nyali, Mombasa", "Mombasa"), ("Nyali", "neighborhood"))
         self.assertEqual(bc.infer_area_detail("Nairobi, Donholm, NTC Centre, Off Outer Ring Road", "Nairobi"), ("Donholm", "neighborhood"))
         self.assertEqual(bc.infer_area_detail("Kisumu CBD", "Kisumu"), ("Kisumu", "city"))
+        self.assertEqual(bc.infer_area_detail("Upperhill, Nairobi", "Nairobi"), ("Upper Hill", "neighborhood"))
+        self.assertEqual(bc.infer_area_detail("Ganjoni, Mombasa", "Mombasa"), ("Ganjoni", "neighborhood"))
+        self.assertEqual(bc.infer_area_detail("Shabab, Nakuru", "Nakuru"), ("Shabab", "neighborhood"))
+        self.assertEqual(bc.infer_area_detail("Ngoingwa, Thika", "Kiambu"), ("Ngoingwa", "neighborhood"))
+        self.assertEqual(bc.infer_area_detail("Kipkenyo, Eldoret", "Uasin Gishu"), ("Kipkenyo", "neighborhood"))
+        self.assertEqual(bc.infer_area_detail("Waiyaki Wy, Nairobi", "Nairobi"), ("Nairobi", "city"))
+        self.assertEqual(bc.infer_area_detail("Mfangano Street, Nairobi", "Nairobi"), ("Nairobi", "city"))
         self.assertEqual(bc.infer_area_detail(None, "Machakos"), ("Machakos", "city"))
         self.assertEqual(bc.infer_area_detail(None, None), (None, "unknown"))
 

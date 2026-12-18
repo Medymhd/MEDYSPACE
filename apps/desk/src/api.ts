@@ -27,6 +27,8 @@ export interface Lead {
   optOut?: boolean;
   demoted?: boolean;
   emailStatus?: string | null;
+  escalated?: boolean;
+  escalationReason?: string | null;
   score?: number;
   qualificationJson?: Record<string, unknown>;
   nextActionAt?: string | null;
@@ -55,6 +57,8 @@ export interface Draft {
   status: string;
   deliveryStatus?: string | null;
   providerMessageId?: string | null;
+  autoSent?: boolean;
+  reviewedBy?: string | null;
   reviewedAt?: string | null;
   createdAt?: string;
   updatedAt?: string;
@@ -381,6 +385,58 @@ export interface AgentRun {
 
 export async function runAgentPipeline(): Promise<{ summary?: string } | null> {
   return request(`/v1/agents/run`, { method: "POST", body: JSON.stringify({ workspaceId: ws() }) });
+}
+
+export interface AutopilotPolicy {
+  mode: "manual" | "canary" | "autopilot";
+  persisted?: boolean;
+  dailyOutreachCap: number;
+  dailyFollowupCap: number;
+  dailyReplyCap: number;
+  canaryOutreachCap: number;
+  canaryFollowupCap: number;
+  canaryReplyCap: number;
+  minOpportunity: number;
+  minConfidence: number;
+  minContactQuality: number;
+  allowedTiers: string[];
+  allowedCountries: string[];
+  autoFollowUps: boolean;
+  quietStartHour: number;
+  quietEndHour: number;
+  timezoneOffsetMinutes: number;
+  weekdaysOnly: boolean;
+}
+
+export interface AutopilotActivity {
+  policy: AutopilotPolicy;
+  activity: {
+    date: string;
+    sentToday: { new: number; follow_up: number; reply: number };
+    recentDrafts: Array<{
+      id: string;
+      leadId?: string | null;
+      business?: string | null;
+      kind?: string | null;
+      subject?: string | null;
+      status: string;
+      deliveryStatus?: string | null;
+      reviewedAt?: string | null;
+      updatedAt?: string;
+    }>;
+  };
+}
+
+export async function getAutopilot(): Promise<AutopilotActivity | null> {
+  return request<AutopilotActivity>(`/v1/agents/autopilot?workspaceId=${encodeURIComponent(ws())}`);
+}
+
+export async function saveAutopilot(policy: Partial<AutopilotPolicy>): Promise<AutopilotPolicy | null> {
+  const data = await request<{ policy: AutopilotPolicy }>("/v1/agents/autopilot", {
+    method: "PUT",
+    body: JSON.stringify({ workspaceId: ws(), ...policy }),
+  });
+  return data?.policy ?? null;
 }
 
 export async function listAgentRuns(): Promise<AgentRun[] | null> {

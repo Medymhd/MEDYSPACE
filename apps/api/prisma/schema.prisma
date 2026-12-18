@@ -411,6 +411,10 @@ model DeskLead {
   // Outbound email health from Resend delivery webhooks: bounced | complained.
   // Both stop further email drafts; complaint also sets optOut.
   emailStatus String?  @map("email_status")
+  // Autopilot pause flag: set when a reply needs human judgment (legal,
+  // negotiation, angry, AI question, closing) or cleared by a human.
+  escalated        Boolean @default(false)
+  escalationReason String? @map("escalation_reason")
   // Agent working state. score is 0-100 fit + readiness; qualification holds
   // structured answers (need, timeline, budgetBand, decisionMaker, ...).
   score             Int       @default(0)
@@ -476,6 +480,9 @@ model DeskDraft {
   status            String    @default("pending") // pending | approved | sent | rejected
   providerMessageId String?   @map("provider_message_id") // Resend email id from send
   deliveryStatus    String?   @map("delivery_status") // sent | delivered | delayed | bounced | complained | failed | suppressed
+  // True only when the workspace autopilot policy sent this draft without a
+  // manual approval click. Used for daily caps and the audit trail.
+  autoSent          Boolean   @default(false) @map("auto_sent")
   reviewedBy        String?   @map("reviewed_by")
   reviewedAt        DateTime? @map("reviewed_at") @db.Timestamptz
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
@@ -667,6 +674,35 @@ model EmailSuppression {
   @@unique([workspaceId, email])
   @@index([workspaceId])
   @@map("email_suppressions")
+}
+
+/// Workspace-scoped autopilot policy for Desk outreach and replies.
+/// Nothing auto-sends while mode is "manual" (the default). In "canary" only
+/// the small canary caps auto-send; in "autopilot" the daily caps apply.
+model DeskAutopilotPolicy {
+  id                   String   @id @default(uuid())
+  workspaceId          String   @unique @map("workspace_id")
+  mode                 String   @default("manual") // manual | canary | autopilot
+  dailyOutreachCap     Int      @default(10) @map("daily_outreach_cap")
+  dailyFollowupCap     Int      @default(5) @map("daily_followup_cap")
+  dailyReplyCap        Int      @default(20) @map("daily_reply_cap")
+  canaryOutreachCap    Int      @default(3) @map("canary_outreach_cap")
+  canaryFollowupCap    Int      @default(2) @map("canary_followup_cap")
+  canaryReplyCap       Int      @default(5) @map("canary_reply_cap")
+  minOpportunity       Int      @default(85) @map("min_opportunity")
+  minConfidence        Int      @default(50) @map("min_confidence")
+  minContactQuality    Int      @default(55) @map("min_contact_quality")
+  allowedTiers         String[] @default(["core", "high_ticket_local"]) @map("allowed_tiers")
+  allowedCountries     String[] @default(["KE"]) @map("allowed_countries")
+  autoFollowUps        Boolean  @default(true) @map("auto_follow_ups")
+  quietStartHour       Int      @default(21) @map("quiet_start_hour")
+  quietEndHour         Int      @default(7) @map("quiet_end_hour")
+  timezoneOffsetMinutes Int     @default(180) @map("timezone_offset_minutes")
+  weekdaysOnly         Boolean  @default(false) @map("weekdays_only")
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("desk_autopilot_policies")
 }
 
 /// Progress of the daily screening queue shown in the Desk.

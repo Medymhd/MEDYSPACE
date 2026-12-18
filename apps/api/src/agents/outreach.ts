@@ -386,6 +386,22 @@ export function validateOutreach(subject: string, body: string, input: OutreachI
   return null;
 }
 
+/**
+ * Validation for an in-thread reply. Same truth/price/tone rules as cold
+ * outreach, but a reply does not need to re-introduce the business name.
+ */
+export function validateReply(subject: string, body: string, input: OutreachInput): string | null {
+  if (subject.length < 2 || subject.length > 180 || /[\r\n]/.test(subject)) return "bad_subject";
+  if (body.length < 20 || body.length > 1800) return "bad_body_length";
+  const all = `${subject}\n${body}`;
+  for (const pattern of BANNED_PHRASES) if (pattern.test(all)) return `banned_phrase:${pattern.source}`;
+  for (const pattern of RISKY_CLAIM_PATTERNS) if (pattern.test(all)) return `risky_claim:${pattern.source}`;
+  if (hasUnverifiedPrice(all, input)) return "risky_claim:unverified_price";
+  const persona = input.persona?.type ?? "non_technical";
+  if (persona !== "technical" && PLAIN_JARGON.test(all)) return "jargon_for_non_technical_reader";
+  return null;
+}
+
 function personaInstruction(type: PersonaType): string {
   if (type === "technical") {
     return "READER: a technical contact. Be direct and specific; you may name concrete technical issues from the evidence, but still explain impact briefly and avoid jargon soup.";

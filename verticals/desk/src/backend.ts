@@ -281,6 +281,8 @@ export const vertical: VerticalRegistration = {
           ownerAgent: AGENT_IDS.has(str(body.ownerAgent)) ? str(body.ownerAgent) : null,
           optOut: body.optOut === true,
           demoted: body.demoted === true,
+          escalated: body.escalated === true,
+          escalationReason: body.escalated === true ? optional(body.escalationReason) : null,
         },
       });
       reply.status(201).send({ lead: serialize(lead) });
@@ -301,6 +303,10 @@ export const vertical: VerticalRegistration = {
       }
       if ("optOut" in body) data.optOut = body.optOut === true;
       if ("demoted" in body) data.demoted = body.demoted === true;
+      if ("escalated" in body) {
+        data.escalated = body.escalated === true;
+        data.escalationReason = data.escalated ? optional(body.escalationReason) : null;
+      }
       if ("email" in body && String(data.email ?? "").toLowerCase() !== String(lead.email ?? "").toLowerCase()) {
         data.emailStatus = null;
       }
@@ -658,7 +664,7 @@ export const vertical: VerticalRegistration = {
             const stage = ["New", ""].includes(String(lead.stage ?? "")) ? "Contacted" : lead.stage;
             await db.deskLead.update({
               where: { id: lead.id },
-              data: { stage, lastContactAt: now },
+              data: { stage, lastContactAt: now, escalated: false, escalationReason: null },
             });
             // Sending closes any other queued email draft for the same lead.
             await rejectOpenEmailDrafts(db, workspaceId, lead.id, draft.id);
