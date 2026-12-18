@@ -50,6 +50,7 @@ export interface Draft {
   subject?: string | null;
   body: string;
   agentId?: string | null;
+  kind?: string | null;
   status: string;
   deliveryStatus?: string | null;
   providerMessageId?: string | null;

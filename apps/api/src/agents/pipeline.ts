@@ -8,6 +8,14 @@
  */
 import type { PrismaClient } from "@prisma/client";
 import { loadProfile } from "./profile.js";
+import {
+  dueFollowUpStep,
+  loadConversationState,
+  rejectOpenEmailDrafts,
+  singleOpenEmailDraft,
+} from "./lifecycle.js";
+import { followUpTemplate, type OutreachFinding } from "./outreach.js";
+import type { Persona } from "./persona.js";
 
 export interface SenderIdentity {
   companyName: string;
@@ -57,13 +65,19 @@ export function scoreLead(lead: {
 }): number {
   const q = (lead.qualificationJson ?? {}) as Qualification;
   const recon = (q.recon ?? {}) as Record<string, unknown>;
+  const reconOpportunity = Number(recon.opportunity);
+  if (recon.opportunity != null && Number.isFinite(reconOpportunity)) {
+    // Promoted Recon leads keep the candidate Opportunity score exactly so
+    // Pipeline, Approvals, Inbox and the candidate queue never disagree.
+    return Math.max(0, Math.min(100, Math.round(reconOpportunity)));
+  }
   const reconPriority = Number(recon.priority);
   const reconFit = Number(recon.fit);
   const hasRecon =
     (Number.isFinite(reconPriority) && reconPriority > 0) || (Number.isFinite(reconFit) && reconFit > 0);
   if (hasRecon) {
-    // Promoted Recon leads keep their opportunity score and gain credit for
-    // qualification progress, contact routes and engagement.
+    // Legacy promoted leads without an opportunity score fall back to the
+    // previous readiness formula.
     const base = Math.round(0.65 * (reconPriority > 0 ? reconPriority : reconFit));
     let bonus = 0;
     if (String(q.need ?? "").trim()) bonus += 8;
@@ -135,59 +149,6 @@ export function qualificationDraft(input: {
   };
 }
 
-const FOLLOWUPS: Array<{ day: number; subject: string; body: (business: string, identity?: Partial<SenderIdentity>) => string }> = [
-  {
-    day: 3,
-    subject: "following up",
-    body: (b, identity) =>
-      [
-        `Hi ${b} team,`,
-        "",
-        "Following up with one useful thing: we can put together a small, no-obligation outline or example before any commitment, so you can judge the work first.",
-        "",
-        "Worth a look?",
-        "",
-        ...signOffLines(identity),
-      ].join("\n"),
-  },
-  {
-    day: 7,
-    subject: "a different angle",
-    body: (b, identity) =>
-      [
-        `Hi ${b} team,`,
-        "",
-        "A different angle: the gap is rarely the product itself — it is how easy it is for a customer to see the value and take the next step. We start there.",
-        "",
-        "Want me to send a short example of what that looks like?",
-        "",
-        ...signOffLines(identity),
-      ].join("\n"),
-  },
-  {
-    day: 14,
-    subject: "closing the loop",
-    body: (b, identity) =>
-      [
-        `Hi ${b} team,`,
-        "",
-        "Closing the loop so I do not keep nudging: if something like this is on your list this quarter, reply \"later\" and I will check back then. If not, no reply needed and I will leave it there.",
-        "",
-        ...signOffLines(identity),
-      ].join("\n"),
-  },
-];
-
-/** Which follow-up (if any) is due for a lead last contacted N days ago. */
-export function dueFollowup(lastContactAt: Date | null, createdAt: Date, now = new Date()) {
-  const base = lastContactAt ?? createdAt;
-  const ageDays = Math.floor((now.getTime() - base.getTime()) / 86_400_000);
-  for (const step of FOLLOWUPS) {
-    if (ageDays >= step.day) return { ...step, ageDays };
-  }
-  return null;
-}
-
 export function channelFor(lead: { email?: string | null; phone?: string | null }): string {
   if (lead.email) return "email";
   if (lead.phone) return "whatsapp";
@@ -222,12 +183,14 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
   const stats = {
     leadsScanned: 0,
     scored: 0,
-    qualifyDrafts: 0,
+    replyDrafts: 0,
     followupDrafts: 0,
     skippedOptOut: 0,
     skippedEmailBlocked: 0,
     skippedNoContact: 0,
     skippedNoEmailChannel: 0,
+    skippedOpenDraft: 0,
+    skippedAwaitingReply: 0,
   };
 
   const profile = await loadProfile(db, workspaceId);
@@ -277,51 +240,124 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
       continue;
     }
     const channel = "email";
+    const closedStage = ["Call booked", "Won", "Lost", "Not now"].includes(String(lead.stage ?? ""));
+    if (closedStage) {
+      if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
+      continue;
+    }
 
-    const openDraft = await db.deskDraft.findFirst({
-      where: { workspaceId, leadId: lead.id, channel: "email", status: { in: ["pending", "approved"] } },
-      select: { id: true },
-    });
+    const state = await loadConversationState(db, workspaceId, lead.id);
+    // One open draft per lead. Reject duplicates and drafts made stale by a
+    // later reply or newer outbound message.
+    let openDraft = await singleOpenEmailDraft(db, workspaceId, lead.id);
+    if (openDraft) {
+      const created = openDraft.createdAt instanceof Date ? openDraft.createdAt : new Date(String(openDraft.createdAt));
+      const kind = String(openDraft.kind ?? "new");
+      const staleReply = Boolean(state.lastInboundAt && state.lastInboundAt.getTime() > created.getTime());
+      const staleOutbound = Boolean(state.lastOutboundAt && state.lastOutboundAt.getTime() > created.getTime());
+      const wrongKind = (state.needsReply && kind !== "reply") || (state.awaitingReply && kind === "new");
+      if (staleReply || staleOutbound || wrongKind) {
+        await rejectOpenEmailDrafts(db, workspaceId, lead.id, { onlyIds: [openDraft.id] });
+        openDraft = null;
+      }
+    }
 
-    if (!openDraft) {
+    if (openDraft) {
+      stats.skippedOpenDraft += 1;
+      if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
+      continue;
+    }
+
+    // Never create cold first-touch drafts here: new outreach is grounded and
+    // created on purpose. The pipeline only answers replies and follows up.
+    if (state.needsReply) {
       const field = nextQuestion(lead);
-      const isNew =
-        lead.stage === "New" &&
-        (!lead.lastContactAt) &&
-        Math.floor((now.getTime() - lead.createdAt.getTime()) / dayMs) < 1;
-
-      if (field && (isNew || lead.stage === "Replied" || lead.stage === "Contacted")) {
-        const draft = qualificationDraft({ business: lead.business, field, channel, identity });
+      const reply = receptionReplyDraft({
+        business: lead.business,
+        subject: state.lastInboundSubject ?? "",
+        field,
+        identity,
+      });
+      await db.deskDraft.create({
+        data: {
+          workspaceId,
+          leadId: lead.id,
+          threadId: state.lastInboundThreadId,
+          channel,
+          subject: reply.subject,
+          body: reply.body,
+          agentId: "reception",
+          kind: "reply",
+          status: "pending",
+        },
+      });
+      stats.replyDrafts += 1;
+      update.nextActionAt = new Date(now.getTime() + dayMs);
+    } else if (state.awaitingReply) {
+      const due = dueFollowUpStep(state, now);
+      if (due) {
+        const qualification = (lead.qualificationJson ?? {}) as Qualification & { persona?: unknown };
+        const recon = (qualification.recon ?? {}) as Record<string, unknown>;
+        const evidence = Array.isArray(recon.evidenceClaims)
+          ? recon.evidenceClaims.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+          : [];
+        const findings: OutreachFinding[] = Array.isArray(recon.findings)
+          ? recon.findings
+              .filter((f): f is Record<string, unknown> => typeof f === "object" && f !== null)
+              .map((f) => ({
+                code: typeof f.code === "string" ? f.code : undefined,
+                title: typeof f.title === "string" ? f.title : undefined,
+                category: typeof f.category === "string" ? f.category : undefined,
+                severity: typeof f.severity === "string" ? f.severity : undefined,
+                plainImpact: typeof f.plainImpact === "string" ? f.plainImpact : undefined,
+                claim: typeof f.claim === "string" ? f.claim : undefined,
+              }))
+          : [];
+        const persona = qualification.persona && typeof qualification.persona === "object"
+          ? (qualification.persona as Persona)
+          : null;
+        const followUp = followUpTemplate({
+          business: lead.business,
+          contactName: lead.contactName ?? null,
+          category: lead.category ?? null,
+          area: lead.area ?? null,
+          website: lead.website ?? null,
+          evidence: evidence.slice(0, 8),
+          findings,
+          offer: typeof recon.offer === "string" ? recon.offer : null,
+          channel,
+          rationale: typeof recon.rationale === "string" ? recon.rationale : null,
+          summary: typeof recon.summary === "string" ? recon.summary : null,
+          persona,
+          previousSubject: state.lastOutboundSubject,
+          previousBody: state.lastOutboundBody,
+          step: due.step,
+          company: {
+            name: profile.companyName,
+            description: profile.description,
+            offers: profile.offers,
+            website: profile.website,
+            signature: profile.signature,
+          },
+          facts: [],
+        });
         await db.deskDraft.create({
           data: {
             workspaceId,
             leadId: lead.id,
+            threadId: state.lastOutboundThreadId,
             channel,
-            subject: draft.subject,
-            body: draft.body,
-            agentId: "reception",
+            subject: followUp.subject,
+            body: followUp.body,
+            agentId: "follow-up",
+            kind: "follow_up",
             status: "pending",
           },
         });
-        stats.qualifyDrafts += 1;
+        stats.followupDrafts += 1;
         update.nextActionAt = new Date(now.getTime() + dayMs);
       } else {
-        const due = dueFollowup(lead.lastContactAt, lead.createdAt, now);
-        if (due && lead.stage !== "Replied" && lead.stage !== "Call booked") {
-          await db.deskDraft.create({
-            data: {
-              workspaceId,
-              leadId: lead.id,
-              channel,
-              subject: due.subject,
-              body: due.body(lead.business, identity),
-              agentId: "follow-up",
-              status: "pending",
-            },
-          });
-          stats.followupDrafts += 1;
-          update.nextActionAt = new Date(now.getTime() + 4 * dayMs);
-        }
+        stats.skippedAwaitingReply += 1;
       }
     }
 
@@ -332,8 +368,9 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
 
   const summary = [
     `Scanned ${stats.leadsScanned} leads.`,
-    `${stats.qualifyDrafts} qualification draft(s) created.`,
+    `${stats.replyDrafts} reply draft(s) created.`,
     `${stats.followupDrafts} follow-up draft(s) created.`,
+    `${stats.skippedOpenDraft} already have an open draft; ${stats.skippedAwaitingReply} contacted and awaiting a reply.`,
     `${stats.skippedOptOut} opted out, ${stats.skippedEmailBlocked} with blocked email, ${stats.skippedNoContact} with no contact route, ${stats.skippedNoEmailChannel} without an email address on the connected channel.`,
     "All drafts are pending human approval; nothing was sent.",
   ].join(" ");

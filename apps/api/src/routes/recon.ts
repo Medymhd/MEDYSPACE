@@ -447,7 +447,7 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
           website: existing.website || website,
           notes: existing.notes ? existing.notes : noteLines.join("\n"),
           qualificationJson: qualification as never,
-          score: Math.max(Number(existing.score) || 0, leadScore),
+          score: leadScore,
         },
       });
     } else {

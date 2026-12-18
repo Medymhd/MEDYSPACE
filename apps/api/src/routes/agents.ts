@@ -2,10 +2,17 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { constantTimeEqual } from "@app/security";
 import { env } from "../env.js";
-import { channelFor, missingFields, qualificationDraft, runPipeline, scoreLead, type Qualification } from "../agents/pipeline.js";
-import { draftOutreach, reviseOutreach } from "../agents/outreach.js";
+import { channelFor, missingFields, qualificationDraft, receptionReplyDraft, runPipeline, scoreLead, type Qualification } from "../agents/pipeline.js";
+import { draftFollowUp, draftOutreach, reviseOutreach } from "../agents/outreach.js";
 import { detectPersona } from "../agents/persona.js";
 import { loadActivePlaybook, loadProfile } from "../agents/profile.js";
+import {
+  dueFollowUpStep,
+  loadConversationState,
+  rejectOpenEmailDrafts,
+  singleOpenEmailDraft,
+  type DraftKind,
+} from "../agents/lifecycle.js";
 
 function bodyOf(req: FastifyRequest): Record<string, unknown> {
   const body = (req.body ?? {}) as unknown;
@@ -58,6 +65,37 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (lead.optOut === true) return reply.status(409).send({ error: "lead_opted_out" });
     if (!lead.email) {
       return reply.status(409).send({ error: "no_email", hint: "Add an email address to the lead before drafting an email." });
+    }
+
+    // Lifecycle guard: one open draft per lead; contacted leads awaiting a
+    // reply are never re-drafted with fresh outreach; follow-ups only when due;
+    // replies only when the latest inbound is newer than our last outbound.
+    const state = await loadConversationState(db, workspaceId, lead.id);
+    let existingUnsent = await singleOpenEmailDraft(db, workspaceId, lead.id);
+    if (existingUnsent) {
+      const created = existingUnsent.createdAt instanceof Date
+        ? existingUnsent.createdAt
+        : new Date(String(existingUnsent.createdAt ?? Date.now()));
+      const existingKind = String(existingUnsent.kind ?? "new");
+      const stale =
+        Boolean(state.lastInboundAt && state.lastInboundAt.getTime() > created.getTime()) ||
+        Boolean(state.lastOutboundAt && state.lastOutboundAt.getTime() > created.getTime()) ||
+        (state.needsReply && existingKind !== "reply") ||
+        (state.awaitingReply && existingKind === "new");
+      if (stale) {
+        await rejectOpenEmailDrafts(db, workspaceId, lead.id, { onlyIds: [existingUnsent.id] });
+        existingUnsent = null;
+      }
+    }
+    let followUpDue: ReturnType<typeof dueFollowUpStep> = null;
+    if (!state.needsReply && state.awaitingReply && !existingUnsent) {
+      followUpDue = dueFollowUpStep(state);
+      if (!followUpDue) {
+        return reply.status(409).send({
+          error: "awaiting_reply",
+          hint: "This lead is already contacted and waiting for a reply. No new draft was created; a follow-up only becomes due after the timed wait.",
+        });
+      }
     }
 
     const qualification = (lead.qualificationJson ?? {}) as Record<string, unknown>;
@@ -132,7 +170,7 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       signature: profile.signature,
     };
 
-    const drafted = await draftOutreach({
+    const outreachInput = {
       business: lead.business,
       contactName: lead.contactName ?? null,
       category: lead.category ?? null,
@@ -141,36 +179,80 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       evidence: evidenceClaims.slice(0, 8),
       findings,
       offer,
-      channel: typeof recon.channel === "string" ? recon.channel : "email",
+      channel: "email",
       rationale,
       summary: typeof recon.summary === "string" ? recon.summary : null,
       persona: effectivePersona,
       company,
       facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
-    });
+    };
+
+    let drafted: { subject: string; body: string; provider: string; model: string; fallbackReason?: string };
+    let kind: DraftKind;
+    let agentId: string;
+    let threadId: string | null;
+    if (state.needsReply) {
+      kind = "reply";
+      agentId = "reception";
+      threadId = state.lastInboundThreadId;
+      const field = missingFields(lead)[0] ?? null;
+      drafted = {
+        ...receptionReplyDraft({
+          business: lead.business,
+          subject: state.lastInboundSubject ?? "",
+          field,
+          identity: { companyName: profile.companyName, signature: profile.signature, offers: profile.offers },
+        }),
+        provider: "template",
+        model: "reply-template",
+      };
+    } else if (state.awaitingReply) {
+      kind = "follow_up";
+      agentId = "follow-up";
+      threadId = state.lastOutboundThreadId;
+      const step = (followUpDue?.step ?? Math.max(0, Math.min(2, state.outboundSinceInbound - 1))) as 0 | 1 | 2;
+      drafted = await draftFollowUp({
+        ...outreachInput,
+        previousSubject: state.lastOutboundSubject,
+        previousBody: state.lastOutboundBody,
+        step,
+      });
+    } else {
+      kind = "new";
+      agentId = "reach";
+      threadId = null;
+      drafted = await draftOutreach(outreachInput);
+    }
 
     await db.deskLead.update({
       where: { id: lead.id },
-      data: { qualificationJson: { ...qualification, persona: effectivePersona } as never, ownerAgent: "reach" },
+      data: { qualificationJson: { ...qualification, persona: effectivePersona } as never, ownerAgent: agentId },
     });
 
-    const existingUnsent = await db.deskDraft.findFirst({
-      where: { workspaceId, leadId: lead.id, channel: "email", status: { in: ["pending", "approved"] } },
-      orderBy: { createdAt: "desc" },
-    });
+    const targetThreadId = threadId ?? existingUnsent?.threadId ?? null;
     const draft = existingUnsent
       ? await db.deskDraft.update({
           where: { id: existingUnsent.id },
-          data: { subject: drafted.subject, body: drafted.body, agentId: "reach", status: "pending", reviewedAt: null },
+          data: {
+            subject: drafted.subject,
+            body: drafted.body,
+            agentId,
+            kind,
+            status: "pending",
+            reviewedAt: null,
+            threadId: targetThreadId,
+          },
         })
       : await db.deskDraft.create({
           data: {
             workspaceId,
             leadId: lead.id,
             channel: "email",
+            threadId: targetThreadId,
             subject: drafted.subject,
             body: drafted.body,
-            agentId: "reach",
+            agentId,
+            kind,
             status: "pending",
           },
         });
@@ -181,6 +263,7 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       model: drafted.model,
       fallbackReason: drafted.fallbackReason ?? null,
       persona: effectivePersona,
+      kind,
       updatedExisting: Boolean(existingUnsent),
     });
   });
@@ -363,20 +446,24 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
 
     let draft = null;
     const field = missing[0];
-    if (field && !lead.optOut) {
-      const channel = channelFor(updated);
-      draft = qualificationDraft({ business: updated.business, field, channel });
-      await db.deskDraft.create({
-        data: {
-          workspaceId,
-          leadId: id,
-          channel,
-          subject: draft.subject,
-          body: draft.body,
-          agentId: "reception",
-          status: "pending",
-        },
-      });
+    if (field && !updated.optOut && updated.email) {
+      const channel = "email";
+      const drafted = qualificationDraft({ business: updated.business, field, channel });
+      const state = await loadConversationState(db, workspaceId, id);
+      const existingOpen = await singleOpenEmailDraft(db, workspaceId, id);
+      const draftData = {
+        channel,
+        subject: drafted.subject,
+        body: drafted.body,
+        agentId: "reception",
+        kind: "reply",
+        status: "pending",
+        reviewedAt: null,
+        threadId: state.lastInboundThreadId,
+      };
+      draft = existingOpen
+        ? await db.deskDraft.update({ where: { id: existingOpen.id }, data: draftData })
+        : await db.deskDraft.create({ data: { workspaceId, leadId: id, ...draftData } });
     }
 
     return reply.send({ lead: updated, missing: missing.map((f) => f.key), draft });
@@ -442,17 +529,18 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
     // First reception draft asks the next missing question. It waits for approval.
     const field = missingFields(lead)[0];
     let draft = null;
-    if (field) {
-      const drafted = qualificationDraft({ business: lead.business, field, channel });
+    if (field && !lead.optOut && lead.email) {
+      const drafted = qualificationDraft({ business: lead.business, field, channel: "email" });
       draft = await db.deskDraft.create({
         data: {
           workspaceId: env.intakeWorkspace,
           leadId: lead.id,
           threadId: thread.id,
-          channel,
+          channel: "email",
           subject: drafted.subject,
           body: drafted.body,
           agentId: "reception",
+          kind: "reply",
           status: "pending",
         },
       });

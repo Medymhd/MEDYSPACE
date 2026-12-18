@@ -469,6 +469,7 @@ model DeskDraft {
   subject     String?
   body        String
   agentId           String?   @map("agent_id") // authoring role: reach | follow-up | reception
+  kind              String    @default("new") // new | follow_up | reply
   status            String    @default("pending") // pending | approved | sent | rejected
   providerMessageId String?   @map("provider_message_id") // Resend email id from send
   deliveryStatus    String?   @map("delivery_status") // sent | delivered | delayed | bounced | complained | failed | suppressed

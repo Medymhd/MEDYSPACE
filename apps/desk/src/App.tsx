@@ -272,6 +272,40 @@ function leadEmailState(lead: Lead, drafts: Draft[]): { label: string; tone: Ton
   return { label: lead.email ? "Not emailed" : "No email", tone: "neutral" };
 }
 
+type DraftKind = "new" | "follow_up" | "reply";
+
+function draftKindOf(draft: Draft): DraftKind {
+  const kind = String(draft.kind ?? "").toLowerCase();
+  if (kind === "follow_up" || kind === "reply") return kind;
+  if (String(draft.agentId ?? "").toLowerCase() === "follow-up") return "follow_up";
+  return "new";
+}
+
+function draftKindLabel(kind: DraftKind): string {
+  if (kind === "follow_up") return "Follow-up";
+  if (kind === "reply") return "Reply";
+  return "New outreach";
+}
+
+/** Potential = Opportunity score (aligns with candidate ranking); Gap = measured need. */
+function draftLeadScores(lead: Lead | undefined): { potential: number; gap: number | null } {
+  const q = (lead?.qualificationJson ?? {}) as Record<string, unknown>;
+  const recon = (q.recon && typeof q.recon === "object" ? q.recon : {}) as Record<string, unknown>;
+  const clamp = (value: number) => Math.max(0, Math.min(100, Math.round(value)));
+  const opp = Number(recon.opportunity);
+  const potential = recon.opportunity != null && Number.isFinite(opp) ? clamp(opp) : clamp(Number(lead?.score) || 0);
+  const gapRaw = Number(recon.gap);
+  const gap = recon.gap != null && Number.isFinite(gapRaw) ? clamp(gapRaw) : null;
+  return { potential, gap };
+}
+
+function draftFailureText(result: { error?: string; hint?: string }, fallback: string): string {
+  if (result.error === "awaiting_reply") {
+    return result.hint ?? "This lead is already contacted and waiting for a reply. No new draft was created.";
+  }
+  return result.hint ? `${fallback} ${result.hint}` : fallback;
+}
+
 type Theme = "light" | "dark";
 const THEME_KEY = "medyspace.theme";
 
@@ -339,6 +373,7 @@ export default function App() {
   const [copilotBusyId, setCopilotBusyId] = useState<string | null>(null);
   const [confirmSendDraftId, setConfirmSendDraftId] = useState<string | null>(null);
   const [draftFilter, setDraftFilter] = useState<"action" | "pending" | "approved" | "sent" | "hold" | "all">("action");
+  const [draftKindFilter, setDraftKindFilter] = useState<"all" | DraftKind>("all");
   const [threads, setThreads] = useState<Thread[] | null>(null);
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -648,7 +683,10 @@ export default function App() {
       setNotice(
         result.error === "no_email"
           ? `${card.name} is in the Pipeline, but has no email address on file yet. Add one before drafting.`
-          : `Promoted ${card.name}, but the custom draft could not be generated. You can retry from the Pipeline.`,
+          : draftFailureText(
+              result,
+              `Promoted ${card.name}, but the draft could not be generated. You can retry from the Pipeline.`,
+            ),
       );
       return;
     }
@@ -691,6 +729,7 @@ export default function App() {
     setBatchBusy({ done: 0, total: pool.length, current: pool[0]?.name ?? "" });
     let created = 0;
     let failed = 0;
+    let waitingReply = 0;
     let stopped = false;
     for (let i = 0; i < pool.length; i += 1) {
       if (batchCancelRef.current) {
@@ -709,6 +748,7 @@ export default function App() {
       markCardPromoted(card.status);
       const result = await draftLeadEmail(promoted.lead.id);
       if (result.draft) created += 1;
+      else if (result.error === "awaiting_reply") waitingReply += 1;
       else failed += 1;
       setBatchBusy({ done: i + 1, total: pool.length, current: card.name });
     }
@@ -718,8 +758,8 @@ export default function App() {
     setBatchBusy(null);
     setNotice(
       stopped
-        ? `Stopped after ${created} draft(s). ${created ? "Review them in Approvals. " : ""}Nothing has been sent.`
-        : `${created} draft(s) ready for review in Approvals.${failed ? ` ${failed} could not be drafted.` : ""} Nothing has been sent.`,
+        ? `Stopped after ${created} draft(s). ${created ? "Review them in Approvals. " : ""}${waitingReply ? `${waitingReply} skipped (already contacted, awaiting reply). ` : ""}Nothing has been sent.`
+        : `${created} draft(s) ready for review in Approvals.${waitingReply ? ` ${waitingReply} skipped because already contacted and awaiting a reply.` : ""}${failed ? ` ${failed} could not be drafted.` : ""} Nothing has been sent.`,
     );
     if (created > 0) {
       setDraftFilter("action");
@@ -742,7 +782,7 @@ export default function App() {
       setNotice(
         result.error === "no_email"
           ? "This lead has no email address on file."
-          : "Could not draft an email. Check the API connection and try again.",
+          : draftFailureText(result, "Could not draft an email. Check the API connection and try again."),
       );
       return;
     }
@@ -948,7 +988,9 @@ export default function App() {
         ? `Nothing sent: ${draft.channel} is not connected yet.`
         : result.error === "missing_recipient"
           ? "Nothing sent: this lead has no email address."
-          : `Nothing sent (${result.error}). The draft is approved but still waiting.`,
+          : result.hint
+            ? `Nothing sent — ${result.hint}`
+            : `Nothing sent (${result.error}). The draft is approved but still waiting.`,
     );
   }
 
@@ -971,7 +1013,9 @@ export default function App() {
           ? "Nothing sent: this lead has no email address."
           : result.error === "not_approved"
             ? "Nothing sent: approve the draft first."
-            : `Nothing sent (${result.error}). The draft is still here.`,
+            : result.hint
+              ? `Nothing sent — ${result.hint}`
+              : `Nothing sent (${result.error}). The draft is still here.`,
     );
   }
 
@@ -1163,17 +1207,29 @@ export default function App() {
   const approvedNotSentCount = actionableApproved.length;
   const sentCount = shownDrafts.filter((d) => d.status === "sent").length;
   const onHoldCount = shownDrafts.filter((d) => d.status !== "sent" && d.status !== "rejected" && !draftContext(d).actionable).length;
-  const filteredDrafts = shownDrafts
-    .filter((d) => {
-      const ctx = draftContext(d);
-      if (draftFilter === "action") return (d.status === "pending" || d.status === "approved") && ctx.actionable;
-      if (draftFilter === "pending") return d.status === "pending" && ctx.actionable;
-      if (draftFilter === "approved") return d.status === "approved" && ctx.actionable;
-      if (draftFilter === "sent") return d.status === "sent";
-      if (draftFilter === "hold") return d.status !== "sent" && d.status !== "rejected" && !ctx.actionable;
-      return true;
-    })
-    .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
+  const statusFilteredDrafts = shownDrafts.filter((d) => {
+    const ctx = draftContext(d);
+    if (draftFilter === "action") return (d.status === "pending" || d.status === "approved") && ctx.actionable;
+    if (draftFilter === "pending") return d.status === "pending" && ctx.actionable;
+    if (draftFilter === "approved") return d.status === "approved" && ctx.actionable;
+    if (draftFilter === "sent") return d.status === "sent";
+    if (draftFilter === "hold") return d.status !== "sent" && d.status !== "rejected" && !ctx.actionable;
+    return true;
+  });
+  const draftKindCounts = { new: 0, follow_up: 0, reply: 0 } as Record<DraftKind, number>;
+  for (const draft of statusFilteredDrafts) draftKindCounts[draftKindOf(draft)] += 1;
+  const filteredDrafts = statusFilteredDrafts
+    .filter((d) => draftKindFilter === "all" || draftKindOf(d) === draftKindFilter)
+    .sort((a, b) => {
+      const aScores = draftLeadScores(a.leadId ? leadLookup.get(a.leadId) : undefined);
+      const bScores = draftLeadScores(b.leadId ? leadLookup.get(b.leadId) : undefined);
+      // Most potential first, then largest measured gap; newest breaks ties.
+      return (
+        bScores.potential - aScores.potential ||
+        (bScores.gap ?? -1) - (aScores.gap ?? -1) ||
+        String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? ""))
+      );
+    });
 
   return (
     <div className="shell">
@@ -2276,21 +2332,58 @@ export default function App() {
                 </button>
               </div>
 
+              <div className="filter-tabs filter-tabs--type" role="tablist" aria-label="Draft types: new outreach vs follow-ups">
+                <button
+                  type="button"
+                  className={draftKindFilter === "all" ? "filter-tab on" : "filter-tab"}
+                  onClick={() => setDraftKindFilter("all")}
+                >
+                  All types <span className="filter-count">{statusFilteredDrafts.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={draftKindFilter === "new" ? "filter-tab on" : "filter-tab"}
+                  onClick={() => setDraftKindFilter("new")}
+                >
+                  New <span className="filter-count">{draftKindCounts.new}</span>
+                </button>
+                <button
+                  type="button"
+                  className={draftKindFilter === "follow_up" ? "filter-tab on" : "filter-tab"}
+                  onClick={() => setDraftKindFilter("follow_up")}
+                >
+                  Follow-ups <span className="filter-count">{draftKindCounts.follow_up}</span>
+                </button>
+                {(draftKindCounts.reply > 0 || draftKindFilter === "reply") && (
+                  <button
+                    type="button"
+                    className={draftKindFilter === "reply" ? "filter-tab on" : "filter-tab"}
+                    onClick={() => setDraftKindFilter("reply")}
+                  >
+                    Replies <span className="filter-count">{draftKindCounts.reply}</span>
+                  </button>
+                )}
+              </div>
+
               <div className="fd-grid fd-grid--2">
                 {filteredDrafts.length === 0 && (
                   <div className="empty">
-                    {draftFilter === "sent"
-                      ? "Nothing has been sent yet."
-                      : draftFilter === "approved"
-                        ? "No drafts are waiting to send."
-                        : draftFilter === "hold"
-                          ? "Nothing on hold."
-                          : "Nothing waiting. New drafts land here before anything can send."}
+                    {draftKindFilter !== "all" && statusFilteredDrafts.length > 0
+                      ? `No ${draftKindFilter === "follow_up" ? "follow-up" : draftKindFilter === "reply" ? "reply" : "new"} drafts in this view.`
+                      : draftFilter === "sent"
+                        ? "Nothing has been sent yet."
+                        : draftFilter === "approved"
+                          ? "No drafts are waiting to send."
+                          : draftFilter === "hold"
+                            ? "Nothing on hold."
+                            : "Nothing waiting. New drafts land here before anything can send."}
                   </div>
                 )}
                 {filteredDrafts.map((draft) => {
                   const ctx = draftContext(draft);
                   const lead = ctx.lead;
+                  const kind = draftKindOf(draft);
+                  const scores = draftLeadScores(lead);
                   const editing = editingDraftId === draft.id;
                   const confirming = confirmSendDraftId === draft.id;
                   const onHold = !ctx.actionable && draft.status !== "sent" && draft.status !== "rejected";
@@ -2306,12 +2399,21 @@ export default function App() {
                     <article className={`card col draft-card draft-card--${state.tone}`} key={draft.id}>
                       <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
                         <div className="col" style={{ gap: 2, minWidth: 0 }}>
-                          <span className="kicker">{roleLabel(draft.agentId)} · {channelLabel(draft.channel)}</span>
+                          <span className="kicker">{draftKindLabel(kind)} · {roleLabel(draft.agentId)} · {channelLabel(draft.channel)}</span>
                           <span className="row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                             <b>{lead?.business ?? "Draft message"}</b>
-                            {lead && (
-                              <span className={`score-chip score-chip--${scoreTone(Number(lead.score) || 0)}`} title="Lead score">
-                                {Number(lead.score) || 0}
+                            <span
+                              className={`score-chip score-chip--${scoreTone(scores.potential)}`}
+                              title="Potential — lead opportunity score (0–100), same ranking as Candidates"
+                            >
+                              Potential {scores.potential}
+                            </span>
+                            {scores.gap != null && (
+                              <span
+                                className={`score-chip score-chip--${scoreTone(scores.gap)}`}
+                                title="Gap score (0–100) — how much measured need was found"
+                              >
+                                Gap {scores.gap}
                               </span>
                             )}
                           </span>
@@ -2488,7 +2590,9 @@ export default function App() {
                 })}
               </div>
               <span className="fd-note">
-                {live ? "Emails send from hello@medyspace.co.ke via Resend only after you approve and confirm; nothing sends automatically." : "Preview only — sign in to use the approval queue."}
+                {live
+                  ? "Ranked by potential, then gap. Follow-ups are drafted automatically only when due (3, 7, 14 days after our last email) and every draft still waits for your approval and confirmation. Nothing sends automatically."
+                  : "Preview only — sign in to use the approval queue."}
               </span>
             </section>
           )}
