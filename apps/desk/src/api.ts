@@ -434,9 +434,40 @@ export interface ReconCardSummary {
   };
 }
 
-export async function listReconCards(): Promise<ReconCardSummary[] | null> {
-  const data = await request<{ cards: ReconCardSummary[] }>(`/v1/recon/cards?workspaceId=${encodeURIComponent(ws())}&limit=100`);
-  return data?.cards ?? null;
+export interface ReconCardStats {
+  total: number;
+  screened: number;
+  promoted: number;
+  highPriority: number;
+  highGap: number;
+}
+
+export interface ReconCardQuery {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  status?: string;
+  sort?: "priority" | "recent" | "gap" | "value" | "fit";
+}
+
+export interface ReconCardPage {
+  cards: ReconCardSummary[];
+  total: number;
+  stats?: ReconCardStats;
+}
+
+export async function listReconCards(query: ReconCardQuery = {}): Promise<ReconCardPage | null> {
+  const params = new URLSearchParams({
+    workspaceId: ws(),
+    limit: String(query.limit ?? 100),
+    offset: String(query.offset ?? 0),
+  });
+  if (query.q?.trim()) params.set("q", query.q.trim());
+  if (query.status) params.set("status", query.status);
+  if (query.sort) params.set("sort", query.sort);
+  const data = await request<{ cards: ReconCardSummary[]; total: number; stats?: ReconCardStats }>(`/v1/recon/cards?${params.toString()}`);
+  if (!data) return null;
+  return { cards: data.cards ?? [], total: data.total ?? 0, stats: data.stats };
 }
 
 export async function promoteReconCard(cardId: string): Promise<{ lead: Lead; card: ReconCardSummary } | null> {

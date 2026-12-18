@@ -847,6 +847,48 @@ a:hover {
   border-left-color: var(--border-strong);
 }
 
+.candidate-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.candidate-toolbar input {
+  flex: 1 1 240px;
+  max-width: 420px;
+}
+
+.candidate-toolbar .ghost {
+  height: 42px;
+}
+
+.candidates-layout {
+  align-items: start;
+}
+
+.candidate-back {
+  display: none;
+  align-self: flex-start;
+}
+
+@media (max-width: 1100px) {
+  .candidates-layout {
+    grid-template-columns: 1fr;
+  }
+  .candidates-layout[data-pane="list"] .candidates-detail {
+    display: none;
+  }
+  .candidates-layout[data-pane="detail"] .candidates-list-card {
+    display: none;
+  }
+  .candidate-back {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+  }
+}
+
 @media (max-width: 900px) {
   .content-inner {
     padding: 20px 18px 56px;

@@ -366,6 +366,13 @@ export default function App() {
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [runs, setRuns] = useState<AgentRun[] | null>(null);
   const [reconCards, setReconCards] = useState<ReconCardSummary[] | null>(null);
+  const [reconTotal, setReconTotal] = useState(0);
+  const [reconStats, setReconStats] = useState<{ total: number; screened: number; promoted: number; highPriority: number; highGap: number } | null>(null);
+  const [cardSearch, setCardSearch] = useState("");
+  const [cardSearchApplied, setCardSearchApplied] = useState("");
+  const [cardsBusy, setCardsBusy] = useState(false);
+  const [loadingMoreCards, setLoadingMoreCards] = useState(false);
+  const [cardPane, setCardPane] = useState<"list" | "detail">("list");
   const [reconQueue, setReconQueue] = useState<ReconQueueInfo | null>(null);
   const [profile, setProfile] = useState<BusinessProfile | null>(null);
   const [playbooks, setPlaybooks] = useState<PlaybookSummary[] | null>(null);
@@ -397,7 +404,7 @@ export default function App() {
       listMemoryFacts(),
       listMemoryNotes(),
       listAgentRuns(),
-      listReconCards(),
+      listReconCards({ limit: 100 }),
       getReconQueue(),
       getBusinessProfile(),
       listPlaybooks(),
@@ -411,7 +418,15 @@ export default function App() {
     setFacts(f);
     setNotes(n);
     setRuns(r);
-    setReconCards(rc);
+    setReconCards(rc?.cards ?? null);
+    setReconTotal(rc?.total ?? 0);
+    setReconStats(rc?.stats ?? null);
+    const firstCard = rc?.cards?.[0];
+    if (rc?.cards?.some((c) => c.id === selectedCardId)) {
+      /* keep current selection */
+    } else if (firstCard) {
+      setSelectedCardId(firstCard.id);
+    }
     setReconQueue(rq);
     setProfile(pr);
     if (pr) setProfileForm(profileToForm(pr));
@@ -488,7 +503,104 @@ export default function App() {
     setNotice(`Playbook “${updated.name}” is now active.`);
   }
 
+  function markCardPromoted(previousStatus: string) {
+    if (previousStatus === "imported") return;
+    setReconStats((current) =>
+      current
+        ? {
+            ...current,
+            promoted: current.promoted + 1,
+            screened: Math.max(0, current.screened - 1),
+          }
+        : current,
+    );
+  }
+
+  function reconCardEmail(c: ReconCardSummary): string | null {
+    return (
+      c.card.identity?.emails?.[0] ??
+      (c.card.contacts ?? []).find((x) => x.type === "email")?.value ??
+      null
+    );
+  }
+
+  function openCard(id: string) {
+    setSelectedCardId(id);
+    setCardPane("detail");
+    if (window.matchMedia("(max-width: 1100px)").matches) {
+      window.requestAnimationFrame(() => {
+        document.querySelector(".content")?.scrollTo({ top: 0, behavior: "smooth" });
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    }
+  }
+
+  function closeCard() {
+    setCardPane("list");
+    window.requestAnimationFrame(() => {
+      document.querySelector(".content")?.scrollTo({ top: 0, behavior: "smooth" });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+
+  async function fetchCardPage(opts: { append?: boolean; q?: string; keepPane?: boolean } = {}) {
+    if (!apiEnabled() || !getToken()) return;
+    const q = opts.q ?? cardSearchApplied;
+    const offset = opts.append ? (reconCards?.length ?? 0) : 0;
+    const page = await listReconCards({ limit: 100, offset, q });
+    if (!page) {
+      setNotice("Could not load candidates. Check the API connection and try again.");
+      return;
+    }
+    setReconTotal(page.total);
+    if (page.stats) setReconStats(page.stats);
+    if (opts.append) {
+      setReconCards((current) => {
+        const base = current ?? [];
+        const seen = new Set(base.map((c) => c.id));
+        return [...base, ...page.cards.filter((c) => !seen.has(c.id))];
+      });
+    } else {
+      setReconCards(page.cards);
+      setSelectedCardId((current) => (current && page.cards.some((c) => c.id === current) ? current : page.cards[0]?.id ?? null));
+      if (!opts.keepPane) setCardPane("list");
+    }
+  }
+
+  async function onSearchCards(event: FormEvent) {
+    event.preventDefault();
+    const q = cardSearch.trim();
+    setCardSearchApplied(q);
+    setCardsBusy(true);
+    await fetchCardPage({ q });
+    setCardsBusy(false);
+  }
+
+  async function onClearCardSearch() {
+    setCardSearch("");
+    setCardSearchApplied("");
+    setCardsBusy(true);
+    await fetchCardPage({ q: "" });
+    setCardsBusy(false);
+  }
+
+  async function onLoadMoreCards() {
+    setLoadingMoreCards(true);
+    await fetchCardPage({ append: true });
+    setLoadingMoreCards(false);
+  }
+
+  async function onRefreshCards() {
+    setCardsBusy(true);
+    await fetchCardPage({ q: cardSearchApplied, keepPane: true });
+    const freshQueue = await getReconQueue();
+    if (freshQueue) setReconQueue(freshQueue);
+    setCardsBusy(false);
+    setNotice("Candidates refreshed.");
+  }
+
   async function onPromoteCard(cardId: string) {
+    const previous = (reconCards ?? []).find((c) => c.cardId === cardId);
     setPromotingId(cardId);
     const result = await promoteReconCard(cardId);
     setPromotingId(null);
@@ -497,6 +609,7 @@ export default function App() {
       return;
     }
     setReconCards((current) => (current ?? []).map((c) => (c.cardId === cardId ? result.card : c)));
+    if (previous) markCardPromoted(previous.status);
     setLeads(await listLeads());
     setNotice(`Promoted ${result.lead.business} into the Pipeline. No message was sent; drafts still need your approval.`);
   }
@@ -510,6 +623,7 @@ export default function App() {
       return;
     }
     setReconCards((current) => (current ?? []).map((c) => (c.cardId === card.cardId ? promoted.card : c)));
+    markCardPromoted(card.status);
     setLeads(await listLeads());
     const result = await draftLeadEmail(promoted.lead.id);
     setDraftingLeadId(promoted.lead.id);
@@ -1217,7 +1331,9 @@ export default function App() {
                   <span className="kicker">Candidates</span>
                   <h2>Recon Cards, screened and scored.</h2>
                 </div>
-                <span className="small muted">{reconCards ? `${reconCards.length} loaded` : "Sign in to load"}</span>
+                <span className="small muted">
+                  {reconCards ? `${reconCards.length} of ${reconTotal || reconCards.length} loaded` : "Sign in to load"}
+                </span>
               </div>
 
               {reconQueue && (
@@ -1240,6 +1356,29 @@ export default function App() {
                 </div>
               )}
 
+              {live && (
+                <form className="candidate-toolbar" onSubmit={onSearchCards}>
+                  <input
+                    type="search"
+                    placeholder="Search candidates by business name"
+                    aria-label="Search candidates by business name"
+                    value={cardSearch}
+                    onChange={(event) => setCardSearch(event.target.value)}
+                  />
+                  <button className="ghost" type="submit" disabled={cardsBusy}>
+                    {cardsBusy ? "Searching…" : "Search"}
+                  </button>
+                  {cardSearchApplied && (
+                    <button className="ghost" type="button" onClick={() => void onClearCardSearch()} disabled={cardsBusy}>
+                      Clear
+                    </button>
+                  )}
+                  <button className="ghost" type="button" onClick={() => void onRefreshCards()} disabled={cardsBusy}>
+                    Refresh
+                  </button>
+                </form>
+              )}
+
               {loading && !reconCards && <div className="loading">Loading candidates…</div>}
               {!loading && !reconCards && (
                 <div className="card"><div className="empty">Sign in with the API connected to load screened Recon Cards.</div></div>
@@ -1247,7 +1386,11 @@ export default function App() {
               {reconCards && reconCards.length === 0 && (
                 <div className="card">
                   <div className="empty">
-                    No Recon Cards imported yet. Run the passive recon worker and import its batch to the API with the cron key.
+                    {cardSearchApplied
+                      ? `No candidates match “${cardSearchApplied}”. Try a different name or clear the search.`
+                      : reconTotal > 0
+                        ? "No candidates on this page."
+                        : "No Recon Cards imported yet. Run the passive recon worker and import its batch to the API with the cron key."}
                   </div>
                 </div>
               )}
@@ -1264,29 +1407,34 @@ export default function App() {
                 const website = chosen.card.identity?.website || site?.finalUrl || site?.url || null;
                 const emails = chosen.card.identity?.emails ?? [];
                 const phone = chosen.card.identity?.phone?.e164 ?? null;
-                const cardEmail = emails[0]
-                  ?? (chosen.card.contacts ?? []).find((c) => c.type === "email")?.value
-                  ?? null;
+                const cardEmail = reconCardEmail(chosen);
                 const idx = measured.slice(0, 8);
+                const statScreened = reconStats?.screened ?? reconCards.filter((c) => c.status === "screened").length;
+                const statHigh = reconStats?.highPriority ?? reconCards.filter((c) => c.scores.priority >= 50).length;
+                const statGap = reconStats?.highGap ?? reconCards.filter((c) => c.scores.gap >= 30).length;
+                const statPromoted = reconStats?.promoted ?? reconCards.filter((c) => c.status === "imported").length;
                 return (
                   <>
                     <div className="fd-grid">
-                      <div className="card stat"><span className="label">Screened</span><span className="value">{reconCards.filter((c) => c.status === "screened").length}</span></div>
-                      <div className="card stat"><span className="label">High priority 50+</span><span className="value">{reconCards.filter((c) => c.scores.priority >= 50).length}</span></div>
-                      <div className="card stat"><span className="label">Gap 30+</span><span className="value">{reconCards.filter((c) => c.scores.gap >= 30).length}</span></div>
-                      <div className="card stat"><span className="label">Promoted</span><span className="value">{reconCards.filter((c) => c.status === "imported").length}</span></div>
+                      <div className="card stat"><span className="label">Screened</span><span className="value">{statScreened}</span></div>
+                      <div className="card stat"><span className="label">High priority 50+</span><span className="value">{statHigh}</span></div>
+                      <div className="card stat"><span className="label">Gap 30+</span><span className="value">{statGap}</span></div>
+                      <div className="card stat"><span className="label">Promoted</span><span className="value">{statPromoted}</span></div>
                     </div>
 
-                    <div className="chat-layout">
-                      <div className="card col">
-                        <span className="kicker">Shortlist · expected value</span>
+                    <div className="chat-layout candidates-layout" data-pane={cardPane}>
+                      <div className="card col candidates-list-card">
+                        <span className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                          <span className="kicker">Shortlist · expected value</span>
+                          <span className="small muted">Tap a business to open its findings</span>
+                        </span>
                         <div className="col" style={{ gap: 6, maxHeight: 620, overflowY: "auto" }}>
                           {reconCards.map((c) => (
                             <button
                               key={c.id}
                               type="button"
                               className={chosen.id === c.id ? "thread-btn on" : "thread-btn"}
-                              onClick={() => setSelectedCardId(c.id)}
+                              onClick={() => openCard(c.id)}
                             >
                               <span className="row" style={{ justifyContent: "space-between" }}>
                                 <b>{c.name}</b>
@@ -1298,15 +1446,24 @@ export default function App() {
                             </button>
                           ))}
                         </div>
+                        {reconCards.length < reconTotal && (
+                          <button className="ghost" type="button" disabled={loadingMoreCards} onClick={() => void onLoadMoreCards()}>
+                            {loadingMoreCards ? "Loading…" : `Load more (${reconCards.length} of ${reconTotal})`}
+                          </button>
+                        )}
                       </div>
 
-                      <div className="card col" style={{ gap: 14 }}>
-                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
+                      <div className="card col candidates-detail" style={{ gap: 14 }}>
+                        <button type="button" className="ghost candidate-back" onClick={() => closeCard()}>
+                          ← All candidates
+                        </button>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
                           <div className="col" style={{ gap: 4 }}>
                             <span className="kicker">{[chosen.categoryGroup, chosen.area].filter(Boolean).join(" · ") || "Recon Card"}</span>
                             <h3 style={{ margin: 0 }}>{chosen.name}</h3>
                           </div>
-                          <div className="row" style={{ gap: 6 }}>
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            <Pill tone={chosen.status === "imported" ? "good" : "neutral"}>{chosen.status === "imported" ? "In Pipeline" : "Screened"}</Pill>
                             {chosen.offer && <Pill tone="info">{chosen.offer}</Pill>}
                             {chosen.channel && <Pill tone="neutral">{chosen.channel}</Pill>}
                           </div>
@@ -1399,7 +1556,7 @@ export default function App() {
                         <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                           <span className="small muted" style={{ flex: "1 1 180px" }}>
                             {cardEmail
-                              ? `Draft a custom email grounded in this evidence, sent to ${cardEmail}. Nothing sends without your approval.`
+                              ? `Draft & review creates a pending draft in Approvals for ${cardEmail}. Nothing sends until you approve it.`
                               : "No email address is on file for this card. Promote it to Pipeline to add one."}
                           </span>
                           <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
