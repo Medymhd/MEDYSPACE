@@ -42,6 +42,14 @@ CATEGORY_FIT = {
     "hardware": 75,
     "pharmacy": 65,
     "restaurant": 60,
+    "professional": 88,
+    "property": 84,
+    "healthcare": 86,
+    "education": 84,
+    "industrial": 84,
+    "hospitality": 80,
+    "automotive": 80,
+    "creative": 78,
     "other": 35,
 }
 PARKED_OPERATING_STATUS = {"permanently_closed", "temporarily_closed", "closed"}

@@ -10,7 +10,11 @@ export const BOT_TOKEN = "medyspace-recon";
 export const DAY_MS = 86_400_000;
 export const OVERTURE_SOURCE_URL = "https://overturemaps.org";
 
-export const CATEGORY_FIT = { salon: 70, dental: 80, hardware: 75, pharmacy: 65, restaurant: 60, other: 35 };
+export const CATEGORY_FIT = {
+  salon: 70, dental: 80, hardware: 75, pharmacy: 65, restaurant: 60, other: 35,
+  professional: 88, property: 84, healthcare: 86, education: 84, industrial: 84,
+  hospitality: 80, automotive: 80, creative: 78,
+};
 export const GAP_LABELS = {
   noWebsiteFound: "no live website found",
   websiteUnreachable: "listed website not verified live",
@@ -680,7 +684,17 @@ export function computeScores(facts) {
 }
 
 // ── deal value + expected-value priority ────────────────────────────────────
-const CATEGORY_VALUE = { dental: 25, hardware: 20, pharmacy: 20, salon: 18, restaurant: 12, other: 8 };
+const CATEGORY_VALUE = {
+  professional: 25, property: 25, healthcare: 25, education: 25, industrial: 24,
+  hospitality: 23, automotive: 22, creative: 21,
+  dental: 25, hardware: 20, pharmacy: 20, salon: 18, restaurant: 12, other: 8,
+};
+const ACCOUNT_CATEGORY_TIER = {
+  professional: 45, property: 42, healthcare: 42, education: 41, industrial: 41,
+  hospitality: 38, automotive: 38, creative: 36, dental: 34, pharmacy: 30,
+  hardware: 28, salon: 20, restaurant: 14, other: 18,
+};
+export const ACCOUNT_TIER_THRESHOLDS = { enterprise: 85, core: 70, high_ticket_local: 55, small: 35 };
 const PREMIUM_AREAS = new Set([
   "westlands", "kilimani", "kileleshwa", "lavington", "gigiri", "riverside", "parklands",
   "upper hill", "nairobi cbd", "cbd", "karen", "runda", "muthaiga", "spring valley",
@@ -772,6 +786,90 @@ export function computeValue(facts = {}) {
   return {
     score, components, signals,
     notes: ["Value is a proxy from public business signals (category ceiling, digital investment, maturity, decision-maker access, location). It is not a verified budget or willingness to pay."],
+  };
+}
+
+/** Account tier from the public-proxy account fit score. */
+export function accountTierFor(score, closed = false) {
+  if (closed) return "closed";
+  const n = clampScore(score);
+  if (n >= ACCOUNT_TIER_THRESHOLDS.enterprise) return "enterprise";
+  if (n >= ACCOUNT_TIER_THRESHOLDS.core) return "core";
+  if (n >= ACCOUNT_TIER_THRESHOLDS.high_ticket_local) return "high_ticket_local";
+  if (n >= ACCOUNT_TIER_THRESHOLDS.small) return "small";
+  return "micro";
+}
+
+/**
+ * Account fit (0–100): public-proxy estimate of whether a business looks
+ * established enough to be a mid-market or high-ticket client. It is NOT a
+ * verified revenue or budget measure; it is a target-tier ordering gate.
+ *   category tier 45, digital investment 25, establishment maturity 18,
+ *   location access 12
+ */
+export function computeAccountFit(facts = {}) {
+  const {
+    group = "other", closed = false, area = null,
+    hasWebsite = false, liveWebsite = false, bookingOrWhatsApp = false,
+    customDomainEmail = false, emails = [], hasPhone = false,
+    phoneCount = 0, emailCount = 0, socialPlatformCount = 0,
+    rdapRegisteredAt = null, archiveFirstSnapshotAt = null,
+  } = facts;
+
+  const zero = { categoryTier: 0, digitalInvestment: 0, establishmentMaturity: 0, locationAccess: 0 };
+  if (closed) {
+    return {
+      score: 0, tier: "closed", components: zero,
+      signals: ["listed as permanently closed"],
+      notes: ["Account fit is zero for permanently closed businesses; do not contact."],
+    };
+  }
+
+  const categoryTier = ACCOUNT_CATEGORY_TIER[group] ?? ACCOUNT_CATEGORY_TIER.other;
+  const websiteSignal = (hasWebsite || liveWebsite) ? 11 : 0;
+  const domainEmailSignal = customDomainEmail ? 8 : 0;
+  const bookingSignal = bookingOrWhatsApp ? 4 : 0;
+  const socialSignal = Number(socialPlatformCount) > 0 ? 2 : 0;
+  const digitalInvestment = websiteSignal + domainEmailSignal + bookingSignal + socialSignal;
+
+  const emailList = (emails ?? []).filter(Boolean).map((e) => String(e));
+  const namedEmail = emailList.some(looksLikeNamedEmail);
+  const domainYears = yearsSince(rdapRegisteredAt);
+  const domainAge = domainYears == null ? 0 : domainYears >= 5 ? 4 : domainYears >= 2 ? 2 : 0;
+  const archiveYears = yearsSince(archiveFirstSnapshotAt);
+  const archiveMaturity = archiveYears == null ? 0 : archiveYears >= 3 ? 2 : 1;
+  const establishmentMaturity =
+    (namedEmail ? 5 : 0)
+    + (hasPhone ? 4 : 0)
+    + (Number(phoneCount) > 1 ? 3 : 0)
+    + (Number(emailCount) > 1 || emailList.length > 1 ? 2 : 0)
+    + domainAge
+    + archiveMaturity;
+
+  const areaKey = String(area ?? "").trim().toLowerCase();
+  const locationAccess = areaKey ? (PREMIUM_AREAS.has(areaKey) ? 12 : 6) : 2;
+
+  const components = { categoryTier, digitalInvestment, establishmentMaturity, locationAccess };
+  const score = clampScore(Object.values(components).reduce((a, b) => a + b, 0));
+  const tier = accountTierFor(score);
+
+  const signals = [group === "other" ? "other category" : `${group} category tier`];
+  if (hasWebsite || liveWebsite) signals.push("website presence");
+  if (customDomainEmail) signals.push("custom-domain email");
+  if (bookingOrWhatsApp) signals.push("booking/WhatsApp action");
+  if (namedEmail) signals.push("named inbox");
+  if (hasPhone) signals.push("phone route");
+  if (Number(phoneCount) > 1) signals.push("multiple phone lines");
+  if (domainAge > 0) signals.push(domainYears >= 5 ? "domain 5+ years old" : "domain age recorded");
+  if (archiveMaturity > 0) signals.push("archive history");
+  if (locationAccess >= 12) signals.push("premium commercial area");
+
+  return {
+    score, tier, components, signals,
+    notes: [
+      "Account fit is a public-proxy tier for targeting established SMEs and mid-market businesses; it is not verified revenue, headcount or budget.",
+      "Fit = category tier 45 + digital investment 25 + establishment maturity 18 + location access 12.",
+    ],
   };
 }
 

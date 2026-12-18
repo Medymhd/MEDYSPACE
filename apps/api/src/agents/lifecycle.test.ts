@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { PrismaClient } from "@prisma/client";
 import { dueFollowUpStep, loadConversationState, type ConversationState } from "./lifecycle.js";
 import { scoreLead } from "./pipeline.js";
-import { followUpTemplate, validateOutreach } from "./outreach.js";
+import { followUpTemplate, shouldOfferFreeConcept, validateOutreach } from "./outreach.js";
 
 const DAY = 86_400_000;
 
@@ -134,6 +134,28 @@ test("outreach may quote published guide rates but rejects invented prices", () 
     validateOutreach("A website for Vimak Dental Centre", invented, input),
     "risky_claim:unverified_price",
   );
+});
+
+test("free homepage concept is gated by score, account tier and website need", () => {
+  const base = {
+    business: "Vimak Dental Centre",
+    evidence: ["No live website found for Vimak Dental Centre."],
+    findings: [{ code: "no_website", title: "No website found yet", plainImpact: "Customers cannot find a website that turns interest into enquiries." }],
+    offer: "website",
+    channel: "email",
+    facts: [],
+  };
+  assert.equal(shouldOfferFreeConcept({ ...base, opportunityScore: 92, accountTier: "core" }), true);
+  assert.equal(shouldOfferFreeConcept({ ...base, opportunityScore: 92, accountTier: "high_ticket_local" }), true);
+  assert.equal(shouldOfferFreeConcept({ ...base, opportunityScore: 84, accountTier: "core" }), false);
+  assert.equal(shouldOfferFreeConcept({ ...base, opportunityScore: 95, accountTier: "small" }), false);
+  assert.equal(shouldOfferFreeConcept({ ...base, opportunityScore: 95, accountTier: "enterprise" }), false);
+  assert.equal(shouldOfferFreeConcept({ ...base, opportunityScore: 95, accountTier: "core", findings: [{ code: "missing_h1" }] }), false);
+  assert.equal(
+    shouldOfferFreeConcept({ ...base, opportunityScore: 91, accountTier: "core", findings: [{ code: "missing_h1" }], websiteScore: 62, offer: "seo" }),
+    true,
+  );
+  assert.equal(shouldOfferFreeConcept({ ...base, opportunityScore: null, accountTier: null }), false);
 });
 
 test("conversation state distinguishes awaiting reply from needs reply and falls back to legacy sent drafts", async () => {

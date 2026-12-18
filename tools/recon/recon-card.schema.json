@@ -20,7 +20,7 @@
         "aliases": { "type": "array", "items": { "type": "string" } },
         "category": { "type": ["string", "null"] },
         "taxonomy": { "type": ["string", "null"] },
-        "categoryGroup": { "enum": ["salon", "dental", "pharmacy", "hardware", "restaurant", "other", null] },
+        "categoryGroup": { "enum": ["salon", "dental", "pharmacy", "hardware", "restaurant", "professional", "property", "healthcare", "education", "industrial", "hospitality", "automotive", "creative", "other", null] },
         "area": { "type": ["string", "null"], "description": "Neighbourhood / suburb used for peer comparison." },
         "locality": { "type": ["string", "null"] },
         "region": { "type": ["string", "null"] },
@@ -324,6 +324,27 @@
             "valueNudge": { "type": "number" }
           }
         },
+        "notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "accountFit": {
+      "type": ["object", "null"],
+      "description": "Target-tier score from public proxies for established SME / mid-market fit. Not verified revenue or budget. Used for queue priority and offer gating only.",
+      "additionalProperties": false,
+      "properties": {
+        "score": { "type": "number", "minimum": 0, "maximum": 100 },
+        "tier": { "enum": ["enterprise", "core", "high_ticket_local", "small", "micro", "closed"] },
+        "components": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "categoryTier": { "type": "number" },
+            "digitalInvestment": { "type": "number" },
+            "establishmentMaturity": { "type": "number" },
+            "locationAccess": { "type": "number" }
+          }
+        },
+        "signals": { "type": "array", "items": { "type": "string" } },
         "notes": { "type": "array", "items": { "type": "string" } }
       }
     },

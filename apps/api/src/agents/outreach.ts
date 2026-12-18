@@ -48,6 +48,9 @@ export interface OutreachInput {
   persona?: Persona | null;
   company?: OutreachCompany | null;
   facts: OutreachFact[];
+  opportunityScore?: number | null;
+  websiteScore?: number | null;
+  accountTier?: string | null;
 }
 
 export interface OutreachDraft {
@@ -181,6 +184,29 @@ function findingImpacts(input: OutreachInput): string[] {
     .slice(0, 4);
 }
 
+/**
+ * Free homepage concept gating: only high-opportunity, suitable-tier leads
+ * with a missing or weak website. Enterprise/corporate and low-fit leads get a
+ * free check, short call or paid audit; micro leads get a starter guide.
+ */
+export function shouldOfferFreeConcept(input: OutreachInput): boolean {
+  const tier = String(input.accountTier ?? "").toLowerCase();
+  const score = Number(input.opportunityScore);
+  const hasScore = input.opportunityScore != null && Number.isFinite(score);
+  if (tier) {
+    if (!["core", "high_ticket_local"].includes(tier)) return false;
+  } else if (!hasScore) {
+    return false;
+  }
+  if (hasScore && score < 85) return false;
+  const findings = Array.isArray(input.findings) ? input.findings : [];
+  const missingOrBrokenSite = findings.some((f) =>
+    ["no_website", "website_unreachable", "not_verified_business_site"].includes(String(f.code ?? "")),
+  );
+  const weakSite = input.websiteScore != null && Number.isFinite(Number(input.websiteScore)) && Number(input.websiteScore) < 75;
+  return missingOrBrokenSite || weakSite;
+}
+
 function pickServiceLine(input: OutreachInput, technical: boolean): string {
   const company = companyOf(input);
   const offer = offerWord(input.offer);
@@ -193,7 +219,10 @@ function pickServiceLine(input: OutreachInput, technical: boolean): string {
   const description = asSentence(company.description ?? "");
 
   if (offer === "website" && /free homepage concept/.test(factsHay)) {
-    return `${company.name} can put together a free homepage concept (desktop and phone) before any commitment, so you can see it first and decide.`;
+    if (shouldOfferFreeConcept(input)) {
+      return `${company.name} can put together a free homepage concept (desktop and phone) before any commitment, so you can see it first and decide.`;
+    }
+    return `${company.name} can build a focused website around what customers need to see first, with a clear path to enquire or book.`;
   }
   if (relevantOffer) {
     return `${company.name} offers ${relevantOffer.replace(/[.]$/, "")}.`;
@@ -367,6 +396,20 @@ function personaInstruction(type: PersonaType): string {
   return "READER: a business owner or manager, not a technical person. Use plain everyday language. Describe what a customer would experience and why it matters for enquiries, bookings or sales. NEVER use technical terms such as HTTP, HTTPS, SSL, TLS, viewport, meta tags, H1, HTML, DNS, robots.txt, status codes, redirect, or words like evidence/priority/recon.";
 }
 
+function offerRuleFor(input: OutreachInput): string {
+  if (shouldOfferFreeConcept(input)) {
+    return "OFFER RULE: this lead qualifies for a free homepage concept (high opportunity, suitable tier, missing or weak website). You may offer one free homepage concept (desktop and mobile, one revision), delivered only after the lead replies or opts in. It is not free development.";
+  }
+  const tier = String(input.accountTier ?? "").toLowerCase();
+  if (tier === "enterprise") {
+    return "OFFER RULE: do NOT offer a free homepage concept or any free design work to this enterprise/corporate lead. Offer a short call or a paid discovery/audit credited toward the build.";
+  }
+  if (["small", "micro"].includes(tier)) {
+    return "OFFER RULE: do NOT offer a free homepage concept. Offer a free conversion or visibility check, or a starter guide, and keep the message low-pressure.";
+  }
+  return "OFFER RULE: do NOT offer a free homepage concept for this lead. Offer a free conversion or visibility check, a short call, or a starter guide; never promise free custom design work.";
+}
+
 function promptCommon(input: OutreachInput, systemHeader: string[]): { system: string; user: string } {
   const company = companyOf(input);
   const persona = input.persona?.type ?? "non_technical";
@@ -377,7 +420,7 @@ function promptCommon(input: OutreachInput, systemHeader: string[]): { system: s
     offers.length ? `What the company offers: ${offers.join("; ")}.` : "",
     "Use only the company facts, verified findings and evidence supplied. Never invent clients, metrics, prices, guarantees, awards, rankings, deadlines or capabilities.",
     "Published prices: you may mention a price ONLY when that exact amount appears in the company facts or offers. Present it as an indicative guide rate and say final pricing depends on scope and the client's needs. Never invent, discount, guarantee or commit to a price. Keep cold first-touch emails focused on one point; do not list a full price menu.",
-    "Offer selection: for a high-opportunity lead with no usable website, a free homepage concept may be offered ? delivered only after the lead replies or opts in. For a live site with specific findings, prefer a free conversion or visibility check. For lower-fit or micro businesses, offer a free check or starter guide, not custom design work. For corporate or enterprise leads, avoid free spec work and offer a paid discovery/audit or a short call. Never promise free work beyond the recorded offer.",
+    offerRuleFor(input),
     "Voice: warm, direct, human, specific, like a sharp account manager — not an engineer and not a brochure.",
     "Focus the message on discovery and sales: how the prospect gets found and turns visitors/enquiries into customers. If their website cannot convert visits into leads or sales, say respectfully that it needs some work — never insult them.",
     "Keep it short (70-130 words in the body), one observation, one relevant offer, one easy ask. No emoji, no markdown headings, no 'I hope this finds you well', no placeholders like [Name].",

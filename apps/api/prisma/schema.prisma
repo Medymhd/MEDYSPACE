@@ -595,6 +595,8 @@ model ReconCard {
   value         Int       @default(0)
   priority      Int       @default(0)
   opportunity   Int       @default(0)
+  accountFit    Int       @default(0) @map("account_fit")
+  accountTier   String?   @map("account_tier")
   confidence    Int       @default(0)
   cardJson      Json      @map("card_json")
   observedAt    DateTime? @map("observed_at") @db.Timestamptz
@@ -605,6 +607,8 @@ model ReconCard {
   @@index([workspaceId, priority])
   @@index([workspaceId, opportunity])
   @@index([workspaceId, fit])
+  @@index([workspaceId, accountFit])
+  @@index([workspaceId, accountTier])
   @@index([workspaceId, categoryGroup])
   @@index([workspaceId, updatedAt])
   @@map("recon_cards")

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizePhone, normalizeEmail, parseRobotsTxt, robotsPolicyFor, isPathAllowed,
-  analyzeHtml, socialProfileFromUrl, computeScores, computeValue, computePriority, computeOpportunity, buildNarrative,
+  analyzeHtml, socialProfileFromUrl, computeScores, computeValue, computePriority, computeOpportunity, computeAccountFit, accountTierFor, buildNarrative,
 } from "./recon-lib.mjs";
 import {
   parseHttpUrl, badWebsiteHostReason, buildCardIndex, evaluateCard, rankEligible,
@@ -414,6 +414,47 @@ test("ranking prefers high-value leads when need and contactability are similar"
   const ranked = rankEligible([cafe, dental], buildCardIndex([cafe, dental]));
   assert.deepEqual(ranked.map((r) => r.card.id), ["rc_valuedental0001", "rc_valuecafe000001"]);
   assert.ok(ranked[0].provisionalValue > ranked[1].provisionalValue);
+});
+
+test("account fit separates mid-market targets from micro local businesses", () => {
+  const accounting = computeAccountFit({
+    group: "professional", area: "Westlands", hasWebsite: true, liveWebsite: true,
+    bookingOrWhatsApp: false, customDomainEmail: true,
+    emails: ["jane@accountingfirm.co.ke", "info@accountingfirm.co.ke"],
+    hasPhone: true, phoneCount: 2, emailCount: 2, socialPlatformCount: 2,
+    rdapRegisteredAt: "2018-01-01T00:00:00Z", archiveFirstSnapshotAt: "2019-01-01T00:00:00Z",
+  });
+  const cafe = computeAccountFit({
+    group: "restaurant", area: "Mlolongo", hasWebsite: false, emails: ["cafe@gmail.com"],
+    hasPhone: true, phoneCount: 1, emailCount: 1, socialPlatformCount: 1,
+  });
+  assert.ok(accounting.score >= 85, `expected enterprise accounting score, got ${accounting.score}`);
+  assert.equal(accounting.tier, "enterprise");
+  assert.ok(cafe.score < 55, `expected local cafe below high-ticket tier, got ${cafe.score}`);
+  assert.ok(["small", "micro"].includes(cafe.tier));
+  assert.ok(accounting.signals.includes("custom-domain email"));
+  assert.ok(accounting.notes[0].includes("not verified revenue"));
+  assert.equal(accountTierFor(70), "core");
+  assert.equal(accountTierFor(55), "high_ticket_local");
+  assert.equal(accountTierFor(35), "small");
+  assert.equal(accountTierFor(34), "micro");
+  assert.equal(accountFitForClosed(), "closed");
+});
+
+function accountFitForClosed() {
+  return computeAccountFit({ group: "professional", closed: true, hasWebsite: true }).tier;
+}
+
+test("queue ranking puts a mid-market professional lead ahead of a local restaurant", () => {
+  const firm = baseCard({ id: "rc_targetfirm000001", identity: { name: "Target Law Firm", categoryGroup: "professional", area: "Upper Hill", emails: ["care@targetlaw.co.ke"] } });
+  const cafe = baseCard({ id: "rc_localtreat000001", identity: { name: "Local Treats", categoryGroup: "restaurant", area: "Mlolongo", emails: ["localtreats@gmail.com"] } });
+  for (const c of [firm, cafe]) {
+    c.contacts = [{ type: "email", value: c.identity.emails[0], source: "overture", verified: "single_source", confidence: 0.45 }];
+  }
+  const ranked = rankEligible([cafe, firm], buildCardIndex([cafe, firm]));
+  assert.equal(ranked[0].card.id, "rc_targetfirm000001");
+  assert.ok(["enterprise", "core", "high_ticket_local"].includes(ranked[0].accountFit.tier));
+  assert.ok(ranked[0].accountFit.score > ranked[1].accountFit.score);
 });
 
 test("serialiseCards round-trips gzip JSONL", () => {

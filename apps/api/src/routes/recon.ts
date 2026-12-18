@@ -111,12 +111,106 @@ function opportunityValue(card: Json): number {
   return score;
 }
 
+const FREE_EMAIL_HOSTS = new Set([
+  "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "ymail.com",
+  "outlook.com", "hotmail.com", "hotmail.co.uk", "live.com", "msn.com",
+  "icloud.com", "me.com", "proton.me", "protonmail.com", "aol.com",
+  "mail.com", "zoho.com",
+]);
+const GENERIC_EMAIL_LOCALS = new Set([
+  "info", "contact", "contacts", "hello", "hi", "admin", "administrator", "sales", "support",
+  "bookings", "booking", "reception", "office", "enquiries", "enquiry", "inquiries", "inquiry",
+  "mail", "email", "team", "care", "customercare", "orders", "order", "service", "services",
+  "frontdesk", "appointments", "appointment", "help", "marketing", "accounts", "billing",
+]);
+const PREMIUM_AREAS = new Set([
+  "westlands", "kilimani", "kileleshwa", "lavington", "gigiri", "riverside", "parklands",
+  "upper hill", "nairobi cbd", "cbd", "karen", "runda", "muthaiga", "spring valley",
+  "hurlingham", "loresho", "kitisuru", "rosslyn", "nyari", "woodley",
+]);
+const ACCOUNT_CATEGORY_TIER: Record<string, number> = {
+  professional: 45, property: 42, healthcare: 42, education: 41, industrial: 41,
+  hospitality: 38, automotive: 38, creative: 36, dental: 34, pharmacy: 30,
+  hardware: 28, salon: 20, restaurant: 14, other: 18,
+};
+
+function accountTierFor(score: number, closed = false): string {
+  if (closed) return "closed";
+  const n = scoreValue(score);
+  if (n >= 85) return "enterprise";
+  if (n >= 70) return "core";
+  if (n >= 55) return "high_ticket_local";
+  if (n >= 35) return "small";
+  return "micro";
+}
+
+function yearsSinceIso(value: unknown): number | null {
+  const raw = str(value);
+  if (!raw) return null;
+  const when = Date.parse(raw);
+  if (!Number.isFinite(when)) return null;
+  return Math.max(0, (Date.now() - when) / (365.25 * 86_400_000));
+}
+
+/** Mirror of computeAccountFit in tools/recon/recon-lib.mjs for old/imported cards. */
+function accountFitValue(card: Json): { score: number; tier: string } {
+  const existing = asObject(card.accountFit);
+  const existingScore = Number(existing.score);
+  if (existing.score != null && Number.isFinite(existingScore)) {
+    return { score: scoreValue(existingScore), tier: str(existing.tier) || accountTierFor(existingScore) };
+  }
+  const identity = asObject(card.identity);
+  const closed = str(identity.operatingStatus) === "permanently_closed";
+  if (closed) return { score: 0, tier: "closed" };
+  const group = str(identity.categoryGroup) || "other";
+  const recon = asObject(card.recon);
+  const site = asObject(recon.site);
+  const liveWebsite = Boolean(site.reachable);
+  const website = str(identity.website) || asArray(identity.websites).map(str).find(Boolean) || "";
+  const hasWebsite = Boolean(website || liveWebsite);
+  const emails = [
+    ...asArray(identity.emails).map(str),
+    ...asArray(card.contacts).map(asObject).filter((c) => str(c.type) === "email").map((c) => str(c.value)),
+  ].filter(Boolean);
+  const customDomains = emails
+    .map((e) => e.slice(e.lastIndexOf("@") + 1).toLowerCase())
+    .filter((d) => d && !FREE_EMAIL_HOSTS.has(d));
+  const phoneList = [
+    ...(str(asObject(identity.phone).e164) ? [str(asObject(identity.phone).e164)] : []),
+    ...asArray(card.contacts).map(asObject).filter((c) => str(c.type) === "phone").map((c) => str(c.value)),
+  ].filter(Boolean);
+  const phoneCount = new Set(phoneList.map((p) => p.replace(/\D/g, ""))).size;
+  const socialPlatforms = new Set(
+    asArray(identity.socials).map(asObject).map((s) => str(s.platform)).filter((p) => p && p !== "google" && p !== "other"),
+  );
+  const namedEmail = emails.some((email) => {
+    const local = email.split("@")[0]?.toLowerCase() ?? "";
+    return local.length >= 3 && !GENERIC_EMAIL_LOCALS.has(local) && !/^\d+$/.test(local);
+  });
+  const domainYears = yearsSinceIso(asObject(asObject(recon.domain).rdap).registeredAt);
+  const archiveYears = yearsSinceIso(asObject(recon.archive).firstSnapshotAt);
+  const domainAge = domainYears == null ? 0 : domainYears >= 5 ? 4 : domainYears >= 2 ? 2 : 0;
+  const archiveMaturity = archiveYears == null ? 0 : archiveYears >= 3 ? 2 : 1;
+  const categoryTier = ACCOUNT_CATEGORY_TIER[group] ?? ACCOUNT_CATEGORY_TIER.other!;
+  const digital =
+    (hasWebsite ? 11 : 0) + (customDomains.length > 0 ? 8 : 0) +
+    (Boolean(site.booking || site.whatsapp) ? 4 : 0) + (socialPlatforms.size > 0 ? 2 : 0);
+  const maturity =
+    (namedEmail ? 5 : 0) + (phoneCount > 0 ? 4 : 0) + (phoneCount > 1 ? 3 : 0) +
+    (emails.length > 1 ? 2 : 0) + domainAge + archiveMaturity;
+  const areaKey = str(identity.area).toLowerCase();
+  const locationAccess = areaKey ? (PREMIUM_AREAS.has(areaKey) ? 12 : 6) : 2;
+  const score = scoreValue(categoryTier + digital + maturity + locationAccess);
+  return { score, tier: accountTierFor(score) };
+}
+
 function rowFor(workspaceId: string, card: Json) {
   const identity = asObject(card.identity);
   const scores = asObject(card.scores);
   const recommendation = asObject(card.recommendation);
   const status = ALLOWED_STATUS.has(str(card.status)) ? str(card.status) : "screened";
   const observedAt = str(card.updatedAt) || str(card.generatedAt) || null;
+  const fit = accountFitValue(card);
   return {
     workspaceId,
     cardId: str(card.id),
@@ -134,6 +228,8 @@ function rowFor(workspaceId: string, card: Json) {
     value: scoreValue(scores.value),
     priority: priorityValue(card),
     opportunity: opportunityValue(card),
+    accountFit: fit.score,
+    accountTier: fit.tier,
     confidence: scoreValue(scores.confidence),
     cardJson: card as never,
     observedAt: observedAt && Number.isFinite(Date.parse(observedAt)) ? new Date(observedAt) : null,
@@ -142,6 +238,10 @@ function rowFor(workspaceId: string, card: Json) {
 
 function presentRow(row: Record<string, unknown>): Json {
   const card = asObject(row.cardJson);
+  const fallbackFit = accountFitValue(card);
+  const storedFit = Number(row.accountFit);
+  const accountFit = Number.isFinite(storedFit) && storedFit > 0 ? scoreValue(storedFit) : fallbackFit.score;
+  const accountTier = str(row.accountTier) || fallbackFit.tier;
   return {
     id: row.id,
     cardId: row.cardId,
@@ -152,6 +252,8 @@ function presentRow(row: Record<string, unknown>): Json {
     summary: row.summary,
     offer: row.offer,
     channel: row.channel,
+    accountFit,
+    accountTier,
     scores: {
       presence: row.presence,
       reach: row.reach,
@@ -160,6 +262,7 @@ function presentRow(row: Record<string, unknown>): Json {
       value: row.value ?? 0,
       priority: row.priority ?? 0,
       opportunity: row.opportunity ?? 0,
+      accountFit,
       website: scoreValue(asObject(asObject(card).scores).website),
       confidence: row.confidence,
     },
@@ -253,6 +356,7 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     let cursor: string | undefined;
     let total = 0;
     let updated = 0;
+    let accountUpdated = 0;
     let maxOpportunity = 0;
     for (;;) {
       const rows = await db.reconCard.findMany({
@@ -265,17 +369,24 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       for (const row of rows) {
         const record = row as unknown as Record<string, unknown>;
         total += 1;
-        const next = opportunityValue(asObject(record.cardJson));
-        if (Number(record.opportunity) !== next) {
-          await db.reconCard.update({ where: { id: String(record.id) } as never, data: { opportunity: next } as never });
-          updated += 1;
+        const card = asObject(record.cardJson);
+        const next = opportunityValue(card);
+        const fit = accountFitValue(card);
+        const data: Json = {};
+        if (Number(record.opportunity) !== next) data.opportunity = next;
+        if (Number(record.accountFit) !== fit.score) data.accountFit = fit.score;
+        if (str(record.accountTier) !== fit.tier) data.accountTier = fit.tier;
+        if (Object.keys(data).length) {
+          await db.reconCard.update({ where: { id: String(record.id) } as never, data: data as never });
+          if (data.opportunity !== undefined) updated += 1;
+          accountUpdated += 1;
         }
         maxOpportunity = Math.max(maxOpportunity, next);
       }
       if (rows.length < 500) break;
       cursor = String((rows[rows.length - 1] as unknown as Record<string, unknown>).id);
     }
-    return reply.send({ workspaceId, total, updated, maxOpportunity });
+    return reply.send({ workspaceId, total, updated, accountUpdated, maxOpportunity });
   });
 
   app.get("/v1/recon/cards", async (req, reply) => {
@@ -300,6 +411,11 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (Number.isFinite(minPriority) && minPriority > 0) where.priority = { gte: Math.floor(minPriority) };
     const minOpportunity = Number(query.minOpportunity);
     if (Number.isFinite(minOpportunity) && minOpportunity > 0) where.opportunity = { gte: Math.floor(minOpportunity) };
+    const tier = str(query.tier);
+    if (tier === "target") where.accountTier = { in: ["enterprise", "core", "high_ticket_local"] };
+    else if (tier) where.accountTier = tier;
+    const minAccountFit = Number(query.minAccountFit);
+    if (Number.isFinite(minAccountFit) && minAccountFit > 0) where.accountFit = { gte: Math.floor(minAccountFit) };
 
     const sort = str(query.sort);
     const orderBy =
@@ -308,9 +424,10 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
           : sort === "value" ? [{ value: "desc" }, { opportunity: "desc" }]
             : sort === "fit" ? [{ fit: "desc" }, { opportunity: "desc" }]
               : sort === "priority" ? [{ priority: "desc" }, { opportunity: "desc" }]
-                : [{ opportunity: "desc" }, { priority: "desc" }, { gap: "desc" }, { updatedAt: "desc" }];
+                : sort === "account" ? [{ accountFit: "desc" }, { opportunity: "desc" }]
+                  : [{ opportunity: "desc" }, { priority: "desc" }, { gap: "desc" }, { updatedAt: "desc" }];
     const whereClause = { where: where as never, orderBy: orderBy as never, take: limit, skip: offset };
-    const [rows, total, allTotal, screenedCount, promotedCount, highPriority, highOpportunity, highGap] = await Promise.all([
+    const [rows, total, allTotal, screenedCount, promotedCount, highPriority, highOpportunity, highGap, targetAccounts, byTierRows] = await Promise.all([
       db.reconCard.findMany(whereClause),
       db.reconCard.count({ where: where as never }),
       db.reconCard.count({ where: { workspaceId } as never }),
@@ -319,7 +436,14 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       db.reconCard.count({ where: { workspaceId, priority: { gte: 50 } } as never }),
       db.reconCard.count({ where: { workspaceId, opportunity: { gte: 90 } } as never }),
       db.reconCard.count({ where: { workspaceId, gap: { gte: 30 } } as never }),
+      db.reconCard.count({ where: { workspaceId, accountTier: { in: ["enterprise", "core", "high_ticket_local"] } } as never }),
+      db.reconCard.groupBy({ by: ["accountTier"], where: { workspaceId } as never, _count: { _all: true } } as never),
     ]);
+    const byTier: Record<string, number> = { enterprise: 0, core: 0, high_ticket_local: 0, small: 0, micro: 0, closed: 0 };
+    for (const row of (byTierRows as unknown as Array<{ accountTier?: string | null; _count?: { _all?: number } }>) ?? []) {
+      const key = row.accountTier || "unknown";
+      byTier[key] = Number(row._count?._all ?? 0);
+    }
     return reply.send({
       workspaceId,
       total,
@@ -332,6 +456,8 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
         highPriority,
         highOpportunity,
         highGap,
+        targetAccounts,
+        byTier,
       },
       cards: rows.map((row) => presentRow(row as unknown as Record<string, unknown>)),
     });
@@ -400,6 +526,8 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       value: record.value,
       priority: record.priority,
       opportunity: record.opportunity,
+      accountFit: record.accountFit,
+      accountTier: record.accountTier,
       websiteScore: websiteScore || null,
       confidence: record.confidence,
       offer: record.offer,
