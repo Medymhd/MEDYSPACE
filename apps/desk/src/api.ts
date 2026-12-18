@@ -976,6 +976,130 @@ export function conceptAssetUrl(assetId: string): string | null {
 }
 
 /** Authenticated owner-only preview URL; raw HTML opens in a new tab. */
+export interface ModelProviderSummary {
+  models: number;
+  free: number;
+  permanentFree: number;
+  limitedFree: number;
+  trial: number;
+  unknown: number;
+  available: number;
+}
+
+export interface ModelIntelligenceProvider {
+  key: string;
+  name: string;
+  category: string;
+  baseUrl?: string | null;
+  docsUrl?: string | null;
+  discoveryMethod?: string;
+  requiresApiKey?: boolean;
+  configured?: boolean;
+  status: string;
+  freeAccessSummary?: string | null;
+  lastDiscoveredAt?: string | null;
+  lastHealthAt?: string | null;
+  lastError?: string | null;
+  summary: ModelProviderSummary;
+}
+
+export interface ModelEndpointRow {
+  id: string;
+  providerKey: string;
+  modelId: string;
+  canonicalId: string;
+  name: string;
+  family?: string | null;
+  openWeight?: boolean | null;
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+  capabilities: string[];
+  pricingJson?: Record<string, unknown>;
+  freeAccessType: string;
+  status: string;
+  lastSeenAt?: string;
+  lastVerifiedAt?: string | null;
+}
+
+export interface ModelRankingRow {
+  id: string;
+  task: string;
+  providerKey: string;
+  modelId: string;
+  rank: number;
+  overallScore: number;
+  confidenceLow: number;
+  confidenceHigh: number;
+  provisional: boolean;
+  eligible: boolean;
+  sampleCount: number;
+  failures: number;
+  explanationJson?: Record<string, unknown>;
+}
+
+export interface ModelIntelligenceOverview {
+  workspaceId: string;
+  summary: {
+    providers: number;
+    readyProviders: number;
+    needsCredentialsProviders: number;
+    configuredProviders: number;
+    discoveredModels: number;
+    activeEndpoints: number;
+    freeAccessModels: number;
+    permanentFreeModels: number;
+    limitedFreeModels: number;
+    trialCreditModels: number;
+    unknownFreeAccessModels: number;
+    paidOnlyModels: number;
+    openWeightModels: number;
+    benchmarkQualifiedModels: number;
+    rankings: number;
+    lastDiscoveryAt?: string | null;
+    freeAccessTypes: string[];
+  };
+  providers: ModelIntelligenceProvider[];
+  rankings: ModelRankingRow[];
+  benchmarkRuns: Array<Record<string, unknown>>;
+  models: { total: number; limit: number; offset: number; items: ModelEndpointRow[] };
+}
+
+export async function getModelIntelligenceOverview(query: {
+  provider?: string;
+  freeOnly?: boolean;
+  openWeight?: boolean;
+  capability?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+} = {}): Promise<ModelIntelligenceOverview | null> {
+  const params = new URLSearchParams({ workspaceId: ws() });
+  if (query.provider) params.set("provider", query.provider);
+  if (query.freeOnly) params.set("freeOnly", "1");
+  if (query.openWeight) params.set("openWeight", "1");
+  if (query.capability) params.set("capability", query.capability);
+  if (query.q?.trim()) params.set("q", query.q.trim());
+  if (query.limit) params.set("limit", String(query.limit));
+  if (query.offset) params.set("offset", String(query.offset));
+  return request<ModelIntelligenceOverview>(`/v1/model-intelligence/overview?${params.toString()}`);
+}
+
+export async function runModelDiscovery(providers?: string[]): Promise<{ discovery?: { modelsDiscovered?: number; providersScanned?: number; summary?: Array<{ key: string; status: string; models: number; freeAccessModels: number; error?: string }> }; error?: string } | null> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/model-intelligence/discover`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), ...(providers?.length ? { providers } : {}) }),
+    });
+    const data = (await res.json().catch(() => null)) as { discovery?: { modelsDiscovered?: number; providersScanned?: number; summary?: Array<{ key: string; status: string; models: number; freeAccessModels: number; error?: string }> }; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? {};
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
 export function conceptPreviewUrl(projectId: string): string | null {
   if (!API_URL) return null;
   const token = getToken();

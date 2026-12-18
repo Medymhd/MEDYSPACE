@@ -12,6 +12,7 @@ import { reconRoutes } from "./routes/recon.js";
 import { workspaceProfileRoutes } from "./routes/workspaceProfile.js";
 import { documentRoutes } from "./routes/documents.js";
 import { conceptRoutes } from "./routes/concepts.js";
+import { modelIntelligenceRoutes } from "./routes/modelIntelligence.js";
 import { logger } from "@app/observability";
 
 const log = logger({ svc: "desk-api" });
@@ -77,6 +78,7 @@ export async function buildDeskApp() {
   workspaceProfileRoutes(app, prisma);
   documentRoutes(app, prisma);
   conceptRoutes(app, prisma);
+  modelIntelligenceRoutes(app, prisma);
   workspaceRoutes(app, prisma);
 
   app.addHook("onResponse", async (req, reply) => {

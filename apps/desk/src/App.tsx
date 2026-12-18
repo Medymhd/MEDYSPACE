@@ -20,6 +20,7 @@ import {
   getBusinessProfile,
   getConceptModels,
   getConceptSystem,
+  getModelIntelligenceOverview,
   getReconQueue,
   getToken,
   reviseDraftWithCopilot,
@@ -44,6 +45,7 @@ import {
   qualifyLead,
   runHeartbeat,
   runAgentPipeline,
+  runModelDiscovery,
   saveAutopilot,
   saveConceptModelScores,
   seedMemory,
@@ -67,6 +69,7 @@ import {
   type ConceptProject,
   type ConceptSystemInfo,
   type Draft,
+  type ModelIntelligenceOverview,
   type Lead,
   type PlaybookSummary,
   type PlaybookTemplate,
@@ -80,7 +83,7 @@ import {
   type WorkspaceNote,
 } from "./api";
 
-type Screen = "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "concepts" | "brand" | "settings";
+type Screen = "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "concepts" | "models" | "brand" | "settings";
 
 const NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
@@ -88,6 +91,7 @@ const NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
   { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
   { id: "concepts", label: "Concepts", hint: "Previews, memory & approval" },
+  { id: "models", label: "Model Intel", hint: "Discovery, benchmarks & rankings" },
   { id: "brand", label: "Brand", hint: "Business profile and playbooks" },
   { id: "agents", label: "Agents", hint: "Autonomous follow-up" },
   { id: "social", label: "Social", hint: "Post and approve" },
@@ -560,6 +564,16 @@ export default function App() {
     notes: "",
   });
   const [scoreBusy, setScoreBusy] = useState(false);
+  const [miOverview, setMiOverview] = useState<ModelIntelligenceOverview | null>(null);
+  const [miBusy, setMiBusy] = useState(false);
+  const [miLoading, setMiLoading] = useState(false);
+  const [miProvider, setMiProvider] = useState("");
+  const [miFreeOnly, setMiFreeOnly] = useState(false);
+  const [miOpenWeight, setMiOpenWeight] = useState(false);
+  const [miCapability, setMiCapability] = useState("");
+  const [miQuery, setMiQuery] = useState("");
+  const [miTask, setMiTask] = useState("ui_ux");
+  const [miOffset, setMiOffset] = useState(0);
   const [qualAnswers, setQualAnswers] = useState<Record<string, string>>({});
 
   const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards));
@@ -567,7 +581,7 @@ export default function App() {
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
-    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca] = await Promise.all([
+    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi] = await Promise.all([
       listLeads(),
       listThreads(),
       listDrafts(),
@@ -586,7 +600,9 @@ export default function App() {
       getConceptSystem(),
       listConceptProjects(),
       listConceptAssets(),
+      getModelIntelligenceOverview({ limit: 100 }),
     ]);
+    setMiOverview(mi);
     setAutopilot(ap);
     if (ap) setAutopilotForm(ap.policy);
     setConceptModels(cm);
@@ -1486,6 +1502,44 @@ export default function App() {
     const fresh = await listConceptAssets();
     if (fresh) setConceptAssets(fresh);
     setNotice(`Removed ${asset.filename}.`);
+  }
+
+  async function refreshModelIntelligence(offset = miOffset) {
+    setMiLoading(true);
+    const data = await getModelIntelligenceOverview({
+      provider: miProvider || undefined,
+      freeOnly: miFreeOnly,
+      openWeight: miOpenWeight,
+      capability: miCapability || undefined,
+      q: miQuery.trim() || undefined,
+      limit: 100,
+      offset,
+    });
+    setMiLoading(false);
+    if (!data) {
+      setNotice("Could not load Model Intelligence.");
+      return null;
+    }
+    setMiOverview(data);
+    setMiOffset(offset);
+    return data;
+  }
+
+  async function onRunModelDiscovery() {
+    setMiBusy(true);
+    const result = await runModelDiscovery();
+    setMiBusy(false);
+    if (!result || result.error) {
+      setNotice(`Provider discovery failed (${result?.error ?? "unknown error"}).`);
+      return;
+    }
+    const data = await refreshModelIntelligence(0);
+    const ready = result.discovery?.summary?.filter((s) => s.status === "ready").length ?? 0;
+    setNotice(`Discovery scanned ${result.discovery?.providersScanned ?? 0} providers: ${ready} ready, ${result.discovery?.modelsDiscovered ?? 0} model endpoints discovered.${data ? ` ${data.summary.freeAccessModels} free/trial endpoints classified.` : ""}`);
+  }
+
+  async function onApplyModelFilters() {
+    await refreshModelIntelligence(0);
   }
 
   async function openThread(threadId: string) {
@@ -3530,6 +3584,227 @@ export default function App() {
                   })}
                 </div>
               </div>
+            </section>
+          )}
+
+          {screen === "models" && (
+            <section className="col">
+              <div className="page-header">
+                <div className="titles">
+                  <span className="kicker">Model Intelligence</span>
+                  <h2>Discover providers, verify access, benchmark and rank by task.</h2>
+                </div>
+                <span className="small muted">Workspace-aware rankings · evidence first</span>
+              </div>
+
+              {miOverview && (
+                <>
+                  <div className="fd-grid fd-grid--4">
+                    <div className="card stat"><span className="label">Providers ready</span><span className="value">{miOverview.summary.readyProviders} / {miOverview.summary.providers}</span><span className="small muted">{miOverview.summary.needsCredentialsProviders} need credentials</span></div>
+                    <div className="card stat"><span className="label">Discovered models</span><span className="value">{miOverview.summary.discoveredModels}</span><span className="small muted">{miOverview.summary.activeEndpoints} live endpoints</span></div>
+                    <div className="card stat"><span className="label">Free-access endpoints</span><span className="value">{miOverview.summary.freeAccessModels}</span><span className="small muted">{miOverview.summary.limitedFreeModels} limited · {miOverview.summary.permanentFreeModels} quota · {miOverview.summary.trialCreditModels} trial</span></div>
+                    <div className="card stat"><span className="label">Benchmark qualified</span><span className="value">{miOverview.summary.benchmarkQualifiedModels}</span><span className="small muted">≥3 samples, eligible</span></div>
+                  </div>
+
+                  <div className="card col" style={{ gap: 10 }}>
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
+                      <div className="col" style={{ gap: 3 }}>
+                        <span className="kicker">Automated discovery</span>
+                        <b>OpenRouter · Hugging Face · Groq · Cloudflare · Cerebras · SambaNova · more</b>
+                        <span className="small muted">
+                          Catalogues are normalised and deduplicated into provider-specific endpoints. Missing keys are shown as needs credentials — never treated as free or available.
+                          Free classification is explicit: permanent quota, limited free tier, trial credits, paid only or unknown.
+                        </span>
+                      </div>
+                      <button className="primary" type="button" disabled={!live || miBusy} onClick={() => void onRunModelDiscovery()}>
+                        {miBusy ? "Scanning providers…" : "Run discovery now"}
+                      </button>
+                    </div>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <Pill tone="info">Scheduled discovery every 6 hours</Pill>
+                      <Pill tone="neutral">{miOverview.summary.openWeightModels} open-weight endpoints</Pill>
+                      <Pill tone="neutral">{miOverview.summary.unknownFreeAccessModels} free status unknown</Pill>
+                      {miOverview.summary.lastDiscoveryAt && <span className="small muted">Last discovery {shortDate(miOverview.summary.lastDiscoveryAt)}</span>}
+                    </div>
+                    <div className="fd-grid fd-grid--2">
+                      {miOverview.providers.map((provider) => (
+                        <div className="card col" key={provider.key} style={{ gap: 6 }}>
+                          <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "flex-start" }}>
+                            <div className="col" style={{ gap: 2 }}>
+                              <b>{provider.name}</b>
+                              <span className="small muted">{provider.category} · {provider.discoveryMethod?.replace(/_/g, " ")}</span>
+                            </div>
+                            <Pill tone={provider.status === "ready" ? "good" : provider.status === "needs_credentials" ? "warn" : provider.status === "error" ? "warn" : "neutral"}>
+                              {provider.status.replace(/_/g, " ")}
+                            </Pill>
+                          </div>
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            <Pill tone="neutral">{provider.summary.models} models</Pill>
+                            <Pill tone={provider.summary.free > 0 ? "good" : "neutral"}>{provider.summary.free} free/trial</Pill>
+                            {provider.summary.unknown > 0 && <Pill tone="warn">{provider.summary.unknown} unknown access</Pill>}
+                          </div>
+                          <span className="small muted">{provider.freeAccessSummary}</span>
+                          {provider.lastError && <span className="small" style={{ color: "#ffb340" }}>{provider.lastError}</span>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="card col" style={{ gap: 10 }}>
+                    <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+                      <div className="col" style={{ gap: 3 }}>
+                        <span className="kicker">Task-aware rankings</span>
+                        <b>Best measured model for the job — not one universal winner</b>
+                      </div>
+                      {(() => {
+                        const tasks = [...new Set(miOverview.rankings.map((r) => r.task))];
+                        const activeTask = tasks.includes(miTask) ? miTask : (tasks[0] ?? "ui_ux");
+                        return (
+                          <label className="col" style={{ gap: 3, minWidth: 220 }}>
+                            <span className="small muted">Task profile</span>
+                            <select
+                              value={activeTask}
+                              onChange={(event) => setMiTask(event.target.value)}
+                              style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                            >
+                              {(tasks.length ? tasks : [miTask]).map((task) => <option key={task} value={task}>{task}</option>)}
+                            </select>
+                          </label>
+                        );
+                      })()}
+                    </div>
+                    {(() => {
+                      const tasks = [...new Set(miOverview.rankings.map((r) => r.task))];
+                      const activeTask = tasks.includes(miTask) ? miTask : (tasks[0] ?? "ui_ux");
+                      const rows = miOverview.rankings.filter((r) => r.task === activeTask).slice(0, 14);
+                      return rows.length ? (
+                        <div className="fd-table-wrap">
+                          <table className="fd-table">
+                            <thead><tr><th>#</th><th>Provider / model</th><th>Score</th><th>Confidence</th><th>Samples</th><th>Status</th><th>Why</th></tr></thead>
+                            <tbody>
+                              {rows.map((row) => {
+                                const expl = (row.explanationJson ?? {}) as Record<string, unknown>;
+                                const comps = (expl.components ?? {}) as Record<string, number>;
+                                return (
+                                  <tr key={row.id}>
+                                    <td><b>{row.rank}</b></td>
+                                    <td><b>{row.providerKey}</b> / {row.modelId}</td>
+                                    <td><span className={`score-chip score-chip--${scoreTone(row.overallScore)}`}>{row.overallScore}</span></td>
+                                    <td className="small muted">{row.confidenceLow}–{row.confidenceHigh}</td>
+                                    <td className="small">{row.sampleCount}{row.failures ? ` · ${row.failures} fail` : ""}</td>
+                                    <td>
+                                      <span className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                                        {!row.eligible && <Pill tone="warn">ineligible</Pill>}
+                                        {row.provisional && <Pill tone="warn">provisional</Pill>}
+                                        {row.eligible && !row.provisional && <Pill tone="good">qualified</Pill>}
+                                      </span>
+                                    </td>
+                                    <td className="small muted">{Object.entries(comps).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(" · ")}</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div className="empty">No rankings yet. Run the concept benchmark or ingest benchmark runs to create task evidence.</div>
+                      );
+                    })()}
+                    <span className="small muted">
+                      Scores apply task-specific weights, gate critical failures, penalise repeated failures and widen confidence intervals for sparse samples. Provisional = fewer than 3 completed samples.
+                    </span>
+                  </div>
+
+                  <div className="card col" style={{ gap: 10 }}>
+                    <div className="col" style={{ gap: 3 }}>
+                      <span className="kicker">Discovered model catalogue</span>
+                      <b>{miOverview.models.total} matching endpoint{miOverview.models.total === 1 ? "" : "s"}</b>
+                    </div>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      <label className="col" style={{ gap: 3, minWidth: 150 }}>
+                        <span className="small muted">Provider</span>
+                        <select
+                          value={miProvider}
+                          onChange={(event) => setMiProvider(event.target.value)}
+                          style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                        >
+                          <option value="">All providers</option>
+                          {miOverview.providers.filter((p) => p.summary.models > 0).map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}
+                        </select>
+                      </label>
+                      <label className="col" style={{ gap: 3, minWidth: 150 }}>
+                        <span className="small muted">Capability</span>
+                        <select
+                          value={miCapability}
+                          onChange={(event) => setMiCapability(event.target.value)}
+                          style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                        >
+                          <option value="">Any capability</option>
+                          {["chat", "vision", "tools", "reasoning", "structured_output", "long_context", "audio", "video"].map((c) => <option key={c} value={c}>{c.replace(/_/g, " ")}</option>)}
+                        </select>
+                      </label>
+                      <label className="col" style={{ gap: 3, minWidth: 190, flex: 1 }}>
+                        <span className="small muted">Search model / canonical id</span>
+                        <input
+                          value={miQuery}
+                          onChange={(event) => setMiQuery(event.target.value)}
+                          placeholder="e.g. gpt-oss, qwen, deepseek"
+                          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void onApplyModelFilters(); } }}
+                          style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                        />
+                      </label>
+                      <label className="row" style={{ gap: 4, alignItems: "center" }}>
+                        <input type="checkbox" checked={miFreeOnly} onChange={(event) => setMiFreeOnly(event.target.checked)} />
+                        <span className="small">Free / trial only</span>
+                      </label>
+                      <label className="row" style={{ gap: 4, alignItems: "center" }}>
+                        <input type="checkbox" checked={miOpenWeight} onChange={(event) => setMiOpenWeight(event.target.checked)} />
+                        <span className="small">Open-weight only</span>
+                      </label>
+                      <button className="primary" type="button" disabled={!live || miLoading} onClick={() => void onApplyModelFilters()}>
+                        {miLoading ? "Filtering…" : "Apply filters"}
+                      </button>
+                    </div>
+                    <div className="fd-table-wrap">
+                      <table className="fd-table">
+                        <thead><tr><th>Model</th><th>Provider</th><th>Free access</th><th>Context</th><th>Open weight</th><th>Capabilities</th><th>Price / M</th></tr></thead>
+                        <tbody>
+                          {miOverview.models.items.map((model) => {
+                            const pricing = (model.pricingJson ?? {}) as Record<string, unknown>;
+                            const priceBits = [
+                              pricing.inputPerMillion != null ? `$${pricing.inputPerMillion} in` : "",
+                              pricing.outputPerMillion != null ? `$${pricing.outputPerMillion} out` : "",
+                            ].filter(Boolean).join(" / ");
+                            return (
+                              <tr key={model.id}>
+                                <td><b>{model.name || model.modelId}</b><div className="small muted mono">{model.canonicalId}</div></td>
+                                <td>{model.providerKey}</td>
+                                <td>
+                                  <Pill tone={model.freeAccessType === "permanent_free_quota" ? "good" : model.freeAccessType === "limited_free_tier" ? "info" : model.freeAccessType === "trial_credits" ? "warn" : model.freeAccessType === "paid_only" ? "neutral" : "warn"}>
+                                    {model.freeAccessType.replace(/_/g, " ")}
+                                  </Pill>
+                                </td>
+                                <td className="small">{model.contextWindow ? `${Math.round(model.contextWindow / 1000)}k` : "—"}</td>
+                                <td className="small">{model.openWeight === true ? "Yes" : model.openWeight === false ? "No" : "—"}</td>
+                                <td className="small muted">{(model.capabilities ?? []).slice(0, 5).join(", ") || "—"}</td>
+                                <td className="small muted">{priceBits || "—"}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      <span className="small muted">Showing {miOverview.models.total ? miOffset + 1 : 0}–{Math.min(miOffset + miOverview.models.limit, miOverview.models.total)} of {miOverview.models.total}</span>
+                      <div className="row" style={{ gap: 8 }}>
+                        <button className="ghost" type="button" disabled={miLoading || miOffset <= 0} onClick={() => void refreshModelIntelligence(Math.max(0, miOffset - 100))}>Previous</button>
+                        <button className="ghost" type="button" disabled={miLoading || miOffset + 100 >= miOverview.models.total} onClick={() => void refreshModelIntelligence(miOffset + 100)}>Next</button>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+              {!miOverview && <div className="empty">Sign in to load provider discovery intelligence.</div>}
             </section>
           )}
 
