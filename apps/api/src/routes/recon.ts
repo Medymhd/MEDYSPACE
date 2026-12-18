@@ -399,6 +399,7 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       fit: record.fit,
       value: record.value,
       priority: record.priority,
+      opportunity: record.opportunity,
       websiteScore: websiteScore || null,
       confidence: record.confidence,
       offer: record.offer,
@@ -426,6 +427,13 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!existing) existing = await db.deskLead.findFirst({ where: { workspaceId, business } });
 
     const qualification = mergeQualification(existing?.qualificationJson, reconMeta);
+    // Lead score follows the primary Opportunity ordering so Pipeline and
+    // Approvals agree with the candidate queue. Fall back to the legacy
+    // priority for older rows without an opportunity value.
+    const rawOpportunity = Number(record.opportunity);
+    const leadScore = Number.isFinite(rawOpportunity) && record.opportunity != null
+      ? Math.max(0, Math.min(100, Math.round(rawOpportunity)))
+      : Math.max(0, Math.min(100, Math.round(Number(record.priority) || Number(record.fit) || 0)));
     let lead;
     if (existing) {
       lead = await db.deskLead.update({
@@ -439,7 +447,7 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
           website: existing.website || website,
           notes: existing.notes ? existing.notes : noteLines.join("\n"),
           qualificationJson: qualification as never,
-          score: Math.max(Number(existing.score) || 0, Number(record.priority) || Number(record.fit) || 0),
+          score: Math.max(Number(existing.score) || 0, leadScore),
         },
       });
     } else {
@@ -456,7 +464,7 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
           website,
           notes: noteLines.join("\n"),
           ownerAgent: "reach",
-          score: Number(record.priority) || Number(record.fit) || 0,
+          score: leadScore,
           qualificationJson: qualification as never,
         },
       });
