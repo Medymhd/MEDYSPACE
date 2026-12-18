@@ -71,6 +71,46 @@ function priorityValue(card: Json): number {
   return scoreValue((value * Math.min(100, win)) / 100);
 }
 
+/**
+ * Opportunity fallback for cards screened before the top-level opportunity
+ * block existed (or from third-party import). Mirrors computeOpportunity in
+ * tools/recon/recon-lib.mjs.
+ */
+function opportunityValue(card: Json): number {
+  const raw = asObject(card.opportunity);
+  if (raw.score != null && Number.isFinite(Number(raw.score))) return scoreValue(raw);
+  const identity = asObject(card.identity);
+  if (str(identity.operatingStatus) === "permanently_closed") return 0;
+  const scores = asObject(card.scores);
+  const value = scoreValue(scores.value);
+  const fit = scoreValue(scores.fit);
+  const gap = scoreValue(scores.gap);
+  const confidence = scoreValue(scores.confidence);
+  const qualityRaw = scores.website == null ? null : scoreValue(scores.website);
+  const recon = asObject(card.recon);
+  const site = asObject(recon.site);
+  const liveWebsite = Boolean(site.reachable) || qualityRaw != null;
+  const emails = [
+    ...asArray(identity.emails),
+    ...asArray(card.contacts).map(asObject).filter((c) => str(c.type) === "email").map((c) => c.value),
+  ].filter((v) => str(v));
+  const phones = [
+    ...(str(asObject(identity.phone).e164) ? [asObject(identity.phone).e164] : []),
+    ...asArray(card.contacts).map(asObject).filter((c) => str(c.type) === "phone").map((c) => c.value),
+  ].filter((v) => str(v));
+  const socials = [
+    ...asArray(identity.socials),
+    ...asArray(card.contacts).map(asObject).filter((c) => ["instagram", "facebook", "whatsapp"].includes(str(c.type))),
+  ];
+  const qualityNeed = liveWebsite ? (qualityRaw == null ? gap : Math.max(0, 100 - qualityRaw)) : 100;
+  const need = Math.max(gap, qualityNeed);
+  const reachability = emails.length ? 100 : phones.length ? 60 : socials.length ? 35 : 0;
+  const valueNudge = Math.round((value - 50) * 0.1);
+  let score = scoreValue(0.55 * need + 0.20 * reachability + 0.15 * fit + 0.10 * confidence + valueNudge);
+  if (!reachability) score = Math.min(score, 40);
+  return score;
+}
+
 function rowFor(workspaceId: string, card: Json) {
   const identity = asObject(card.identity);
   const scores = asObject(card.scores);
@@ -93,6 +133,7 @@ function rowFor(workspaceId: string, card: Json) {
     fit: scoreValue(scores.fit),
     value: scoreValue(scores.value),
     priority: priorityValue(card),
+    opportunity: opportunityValue(card),
     confidence: scoreValue(scores.confidence),
     cardJson: card as never,
     observedAt: observedAt && Number.isFinite(Date.parse(observedAt)) ? new Date(observedAt) : null,
@@ -118,6 +159,7 @@ function presentRow(row: Record<string, unknown>): Json {
       fit: row.fit,
       value: row.value ?? 0,
       priority: row.priority ?? 0,
+      opportunity: row.opportunity ?? 0,
       website: scoreValue(asObject(asObject(card).scores).website),
       confidence: row.confidence,
     },
@@ -200,6 +242,42 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     });
   });
 
+  app.post("/v1/recon/cards/recompute-opportunity", async (req, reply) => {
+    if (!env.cronSecret) return reply.status(404).send({ error: "not_found" });
+    const provided = req.headers["x-cron-key"];
+    const key = Array.isArray(provided) ? provided[0] : provided;
+    if (!key || !constantTimeEqual(key, env.cronSecret)) return reply.status(401).send({ error: "unauthorized" });
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body) || env.intakeWorkspace;
+    if (!workspaceId) return reply.status(409).send({ error: "no_workspace_configured" });
+    let cursor: string | undefined;
+    let total = 0;
+    let updated = 0;
+    let maxOpportunity = 0;
+    for (;;) {
+      const rows = await db.reconCard.findMany({
+        where: { workspaceId } as never,
+        orderBy: { id: "asc" } as never,
+        take: 500,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      if (!rows.length) break;
+      for (const row of rows) {
+        const record = row as unknown as Record<string, unknown>;
+        total += 1;
+        const next = opportunityValue(asObject(record.cardJson));
+        if (Number(record.opportunity) !== next) {
+          await db.reconCard.update({ where: { id: String(record.id) } as never, data: { opportunity: next } as never });
+          updated += 1;
+        }
+        maxOpportunity = Math.max(maxOpportunity, next);
+      }
+      if (rows.length < 500) break;
+      cursor = String((rows[rows.length - 1] as unknown as Record<string, unknown>).id);
+    }
+    return reply.send({ workspaceId, total, updated, maxOpportunity });
+  });
+
   app.get("/v1/recon/cards", async (req, reply) => {
     const query = queryOf(req);
     const workspaceId = workspaceOf(req, {});
@@ -220,22 +298,26 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (Number.isFinite(minGap) && minGap > 0) where.gap = { gte: Math.floor(minGap) };
     const minPriority = Number(query.minPriority);
     if (Number.isFinite(minPriority) && minPriority > 0) where.priority = { gte: Math.floor(minPriority) };
+    const minOpportunity = Number(query.minOpportunity);
+    if (Number.isFinite(minOpportunity) && minOpportunity > 0) where.opportunity = { gte: Math.floor(minOpportunity) };
 
     const sort = str(query.sort);
     const orderBy =
       sort === "recent" ? [{ updatedAt: "desc" }]
-        : sort === "gap" ? [{ gap: "desc" }, { priority: "desc" }]
-          : sort === "value" ? [{ value: "desc" }, { priority: "desc" }]
-            : sort === "fit" ? [{ fit: "desc" }, { gap: "desc" }]
-              : [{ priority: "desc" }, { fit: "desc" }, { gap: "desc" }, { updatedAt: "desc" }];
+        : sort === "gap" ? [{ gap: "desc" }, { opportunity: "desc" }]
+          : sort === "value" ? [{ value: "desc" }, { opportunity: "desc" }]
+            : sort === "fit" ? [{ fit: "desc" }, { opportunity: "desc" }]
+              : sort === "priority" ? [{ priority: "desc" }, { opportunity: "desc" }]
+                : [{ opportunity: "desc" }, { priority: "desc" }, { gap: "desc" }, { updatedAt: "desc" }];
     const whereClause = { where: where as never, orderBy: orderBy as never, take: limit, skip: offset };
-    const [rows, total, allTotal, screenedCount, promotedCount, highPriority, highGap] = await Promise.all([
+    const [rows, total, allTotal, screenedCount, promotedCount, highPriority, highOpportunity, highGap] = await Promise.all([
       db.reconCard.findMany(whereClause),
       db.reconCard.count({ where: where as never }),
       db.reconCard.count({ where: { workspaceId } as never }),
       db.reconCard.count({ where: { workspaceId, status: "screened" } as never }),
       db.reconCard.count({ where: { workspaceId, status: "imported" } as never }),
       db.reconCard.count({ where: { workspaceId, priority: { gte: 50 } } as never }),
+      db.reconCard.count({ where: { workspaceId, opportunity: { gte: 70 } } as never }),
       db.reconCard.count({ where: { workspaceId, gap: { gte: 30 } } as never }),
     ]);
     return reply.send({
@@ -248,6 +330,7 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
         screened: screenedCount,
         promoted: promotedCount,
         highPriority,
+        highOpportunity,
         highGap,
       },
       cards: rows.map((row) => presentRow(row as unknown as Record<string, unknown>)),

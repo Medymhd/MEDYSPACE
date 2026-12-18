@@ -801,6 +801,69 @@ export function computePriority(input = {}) {
 }
 
 // ── findings → website quality + offer selection ────────────────────────────
+/**
+ * Opportunity (0–100): who to work on next.
+ *
+ * Need comes first, gated by a contactable route and offer fit. Deal value is
+ * only a ±5 tie-breaker, so established businesses with polished sites do not
+ * crowd out businesses with a verified problem we can fix.
+ *
+ *   opportunity = 55% need + 20% reachability + 15% fit + 10% confidence
+ *                 + value tie-breaker (-5..+5)
+ *   need = max(measured gap, 100 − website quality); no live site = 100
+ *   reachability = email 100, phone 60, social-only 35
+ *   no contact route: capped at 40 so unactionable cards stay out of the way
+ */
+export function computeOpportunity(input = {}) {
+  if (input.closed) {
+    return {
+      score: 0, need: 0, reachability: 0, valueNudge: 0,
+      components: { need: 0, reachability: 0, fit: 0, confidence: 0, valueNudge: 0 },
+      notes: ["Listed as permanently closed; opportunity is zero."],
+    };
+  }
+  const value = clampScore(input.valueScore);
+  const fit = clampScore(input.fitScore);
+  const gap = clampScore(input.gapScore);
+  const confidence = clampScore(input.confidence);
+  const quality = input.websiteQuality == null ? null : clampScore(input.websiteQuality);
+  const liveWebsite = Boolean(input.liveWebsite);
+  const hasEmail = Boolean(input.hasEmail);
+  const hasPhone = Boolean(input.hasPhone);
+  const hasSocial = Boolean(input.hasSocial);
+
+  const qualityNeed = liveWebsite ? (quality == null ? gap : Math.max(0, 100 - quality)) : 100;
+  const need = clampScore(Math.max(gap, qualityNeed));
+  const reachability = hasEmail ? 100 : hasPhone ? 60 : hasSocial ? 35 : 0;
+  const valueNudge = Math.round((value - 50) * 0.1); // -5..+5
+  const components = {
+    need: Math.round(0.55 * need),
+    reachability: Math.round(0.20 * reachability),
+    fit: Math.round(0.15 * fit),
+    confidence: Math.round(0.10 * confidence),
+    valueNudge,
+  };
+  let score = clampScore(Object.values(components).reduce((a, b) => a + b, 0));
+  const notes = [
+    "Opportunity = 55% need + 20% reachability + 15% fit + 10% confidence, with deal value only as a ±5 tie-breaker.",
+    "Need = max(measured gap, 100 − website quality); no live website counts as 100 need.",
+    "Reachability: published email 100, phone 60, social only 35.",
+    "Ranking is an ordering aid for human-reviewed outreach; it never auto-contacts anyone.",
+  ];
+  if (!reachability) {
+    score = Math.min(score, 40);
+    notes.push("No contact route found, so the score is capped at 40.");
+  }
+  return {
+    score,
+    need,
+    reachability,
+    valueNudge,
+    components,
+    notes,
+  };
+}
+
 const OFFER_CODE_MAP = {
   website: ["no_website", "website_unreachable", "not_verified_business_site", "not_mobile_friendly"],
   booking: ["no_booking_path", "no_clear_next_step", "no_contact_form", "weak_form_validation"],
