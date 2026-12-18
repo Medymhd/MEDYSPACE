@@ -304,6 +304,29 @@
         "notes": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "opportunity": {
+      "type": ["object", "null"],
+      "description": "Primary outreach ordering: need (gap or low website quality) weighted first, then reachability, fit and evidence confidence, with deal value only as a small tie-breaker. Never auto-contacts.",
+      "additionalProperties": false,
+      "properties": {
+        "score": { "type": "number", "minimum": 0, "maximum": 100 },
+        "need": { "type": "number", "minimum": 0, "maximum": 100 },
+        "reachability": { "type": "number", "minimum": 0, "maximum": 100 },
+        "valueNudge": { "type": "number", "minimum": -10, "maximum": 10 },
+        "components": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "need": { "type": "number" },
+            "reachability": { "type": "number" },
+            "fit": { "type": "number" },
+            "confidence": { "type": "number" },
+            "valueNudge": { "type": "number" }
+          }
+        },
+        "notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "peerComparison": {
       "type": ["object", "null"],
       "additionalProperties": false,

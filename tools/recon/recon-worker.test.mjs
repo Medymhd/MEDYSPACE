@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizePhone, normalizeEmail, parseRobotsTxt, robotsPolicyFor, isPathAllowed,
-  analyzeHtml, socialProfileFromUrl, computeScores, computeValue, computePriority, buildNarrative,
+  analyzeHtml, socialProfileFromUrl, computeScores, computeValue, computePriority, computeOpportunity, buildNarrative,
 } from "./recon-lib.mjs";
 import {
   parseHttpUrl, badWebsiteHostReason, buildCardIndex, evaluateCard, rankEligible,
@@ -373,6 +373,36 @@ test("priority multiplies deal value by win probability", () => {
   const highValue = computePriority({ valueScore: 90, fitScore: 85, gapScore: 40, confidence: 60 });
   const lowValue = computePriority({ valueScore: 30, fitScore: 85, gapScore: 40, confidence: 60 });
   assert.ok(highValue.score > lowValue.score);
+});
+
+test("opportunity puts need first and uses value only as a tie-breaker", () => {
+  const polished = computeOpportunity({
+    valueScore: 100, fitScore: 100, gapScore: 5, confidence: 95,
+    websiteQuality: 99, liveWebsite: true, hasEmail: true, hasPhone: true, hasSocial: true,
+  });
+  const noSite = computeOpportunity({
+    valueScore: 60, fitScore: 80, gapScore: 40, confidence: 70,
+    websiteQuality: null, liveWebsite: false, hasEmail: true, hasPhone: true, hasSocial: true,
+  });
+  const brokenSite = computeOpportunity({
+    valueScore: 55, fitScore: 80, gapScore: 25, confidence: 80,
+    websiteQuality: 70, liveWebsite: true, hasEmail: true, hasPhone: true, hasSocial: false,
+  });
+  assert.ok(noSite.score > polished.score, `expected no-site ${noSite.score} > polished ${polished.score}`);
+  assert.ok(brokenSite.score > polished.score, `expected broken-site ${brokenSite.score} > polished ${polished.score}`);
+  assert.equal(noSite.need, 100);
+  assert.equal(polished.need, 5);
+  assert.ok(polished.components.valueNudge <= 5);
+
+  const noRoute = computeOpportunity({
+    valueScore: 90, fitScore: 90, gapScore: 80, confidence: 90,
+    websiteQuality: null, liveWebsite: false, hasEmail: false, hasPhone: false, hasSocial: false,
+  });
+  assert.ok(noRoute.score <= 40);
+  assert.ok(noRoute.notes.some((n) => n.includes("capped")));
+
+  const closed = computeOpportunity({ closed: true, valueScore: 100, fitScore: 100, gapScore: 100 });
+  assert.equal(closed.score, 0);
 });
 
 test("ranking prefers high-value leads when need and contactability are similar", () => {

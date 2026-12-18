@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { APP_NAME } from "brand";
 import {
   apiEnabled,
@@ -46,6 +46,7 @@ import {
   type Lead,
   type PlaybookSummary,
   type PlaybookTemplate,
+  type ReconCardSort,
   type ReconCardSummary,
   type ReconQueueInfo,
   type SocialAccount,
@@ -367,11 +368,15 @@ export default function App() {
   const [runs, setRuns] = useState<AgentRun[] | null>(null);
   const [reconCards, setReconCards] = useState<ReconCardSummary[] | null>(null);
   const [reconTotal, setReconTotal] = useState(0);
-  const [reconStats, setReconStats] = useState<{ total: number; screened: number; promoted: number; highPriority: number; highGap: number } | null>(null);
+  const [reconStats, setReconStats] = useState<{ total: number; screened: number; promoted: number; highPriority: number; highOpportunity: number; highGap: number } | null>(null);
+  const [cardSort, setCardSort] = useState<ReconCardSort>("opportunity");
   const [cardSearch, setCardSearch] = useState("");
   const [cardSearchApplied, setCardSearchApplied] = useState("");
   const [cardsBusy, setCardsBusy] = useState(false);
   const [loadingMoreCards, setLoadingMoreCards] = useState(false);
+  const [batchCount, setBatchCount] = useState(10);
+  const [batchBusy, setBatchBusy] = useState<{ done: number; total: number; current: string } | null>(null);
+  const batchCancelRef = useRef(false);
   const [cardPane, setCardPane] = useState<"list" | "detail">("list");
   const [reconQueue, setReconQueue] = useState<ReconQueueInfo | null>(null);
   const [profile, setProfile] = useState<BusinessProfile | null>(null);
@@ -404,7 +409,7 @@ export default function App() {
       listMemoryFacts(),
       listMemoryNotes(),
       listAgentRuns(),
-      listReconCards({ limit: 100 }),
+      listReconCards({ limit: 100, sort: "opportunity" }),
       getReconQueue(),
       getBusinessProfile(),
       listPlaybooks(),
@@ -543,11 +548,12 @@ export default function App() {
     });
   }
 
-  async function fetchCardPage(opts: { append?: boolean; q?: string; keepPane?: boolean } = {}) {
+  async function fetchCardPage(opts: { append?: boolean; q?: string; keepPane?: boolean; sort?: ReconCardSort } = {}) {
     if (!apiEnabled() || !getToken()) return;
     const q = opts.q ?? cardSearchApplied;
+    const sort = opts.sort ?? cardSort;
     const offset = opts.append ? (reconCards?.length ?? 0) : 0;
-    const page = await listReconCards({ limit: 100, offset, q });
+    const page = await listReconCards({ limit: 100, offset, q, sort });
     if (!page) {
       setNotice("Could not load candidates. Check the API connection and try again.");
       return;
@@ -599,6 +605,13 @@ export default function App() {
     setNotice("Candidates refreshed.");
   }
 
+  async function onChangeSort(next: ReconCardSort) {
+    setCardSort(next);
+    setCardsBusy(true);
+    await fetchCardPage({ q: cardSearchApplied, keepPane: true, sort: next });
+    setCardsBusy(false);
+  }
+
   async function onPromoteCard(cardId: string) {
     const previous = (reconCards ?? []).find((c) => c.cardId === cardId);
     setPromotingId(cardId);
@@ -643,6 +656,55 @@ export default function App() {
     setNotice(`Custom email drafted for ${card.name} using ${how}. Review, edit, approve and send it in Approvals.`);
     setDraftFilter("action");
     setScreen("approvals");
+  }
+
+  async function onPrepareDrafts(count: number) {
+    if (batchBusy) return;
+    const pool = (reconCards ?? [])
+      .filter((c) => c.status !== "imported" && reconCardEmail(c))
+      .slice(0, count);
+    if (!pool.length) {
+      setNotice("No screened candidates with an email are loaded. Refresh or load more first.");
+      return;
+    }
+    batchCancelRef.current = false;
+    setBatchBusy({ done: 0, total: pool.length, current: pool[0]?.name ?? "" });
+    let created = 0;
+    let failed = 0;
+    let stopped = false;
+    for (let i = 0; i < pool.length; i += 1) {
+      if (batchCancelRef.current) {
+        stopped = true;
+        break;
+      }
+      const card = pool[i];
+      if (!card) continue;
+      setBatchBusy({ done: i, total: pool.length, current: card.name });
+      const promoted = await promoteReconCard(card.cardId);
+      if (!promoted) {
+        failed += 1;
+        continue;
+      }
+      setReconCards((current) => (current ?? []).map((c) => (c.cardId === card.cardId ? promoted.card : c)));
+      markCardPromoted(card.status);
+      const result = await draftLeadEmail(promoted.lead.id);
+      if (result.draft) created += 1;
+      else failed += 1;
+      setBatchBusy({ done: i + 1, total: pool.length, current: card.name });
+    }
+    setLeads(await listLeads());
+    const freshDrafts = await listDrafts();
+    if (freshDrafts) setDrafts(freshDrafts);
+    setBatchBusy(null);
+    setNotice(
+      stopped
+        ? `Stopped after ${created} draft(s). ${created ? "Review them in Approvals. " : ""}Nothing has been sent.`
+        : `${created} draft(s) ready for review in Approvals.${failed ? ` ${failed} could not be drafted.` : ""} Nothing has been sent.`,
+    );
+    if (created > 0) {
+      setDraftFilter("action");
+      setScreen("approvals");
+    }
   }
 
   async function onDraftLead(lead: Lead) {
@@ -1357,26 +1419,88 @@ export default function App() {
               )}
 
               {live && (
-                <form className="candidate-toolbar" onSubmit={onSearchCards}>
-                  <input
-                    type="search"
-                    placeholder="Search candidates by business name"
-                    aria-label="Search candidates by business name"
-                    value={cardSearch}
-                    onChange={(event) => setCardSearch(event.target.value)}
-                  />
-                  <button className="ghost" type="submit" disabled={cardsBusy}>
-                    {cardsBusy ? "Searching…" : "Search"}
-                  </button>
-                  {cardSearchApplied && (
-                    <button className="ghost" type="button" onClick={() => void onClearCardSearch()} disabled={cardsBusy}>
-                      Clear
+                <div className="candidate-controls">
+                  <form className="candidate-toolbar" onSubmit={onSearchCards}>
+                    <input
+                      type="search"
+                      placeholder="Search candidates by business name"
+                      aria-label="Search candidates by business name"
+                      value={cardSearch}
+                      onChange={(event) => setCardSearch(event.target.value)}
+                    />
+                    <button className="ghost" type="submit" disabled={cardsBusy}>
+                      {cardsBusy ? "Searching…" : "Search"}
                     </button>
-                  )}
-                  <button className="ghost" type="button" onClick={() => void onRefreshCards()} disabled={cardsBusy}>
-                    Refresh
-                  </button>
-                </form>
+                    {cardSearchApplied && (
+                      <button className="ghost" type="button" onClick={() => void onClearCardSearch()} disabled={cardsBusy}>
+                        Clear
+                      </button>
+                    )}
+                    <button className="ghost" type="button" onClick={() => void onRefreshCards()} disabled={cardsBusy}>
+                      Refresh
+                    </button>
+                  </form>
+                  <div className="candidate-toolbar">
+                    <label className="sort-field">
+                      <span className="small muted">Sort</span>
+                      <select
+                        aria-label="Sort candidates"
+                        value={cardSort}
+                        onChange={(event) => void onChangeSort(event.target.value as ReconCardSort)}
+                        disabled={cardsBusy || Boolean(batchBusy)}
+                      >
+                        <option value="opportunity">Best next (opportunity)</option>
+                        <option value="gap">Highest need (gap)</option>
+                        <option value="value">Biggest potential (value)</option>
+                        <option value="recent">Newest screened</option>
+                      </select>
+                    </label>
+                    <span className="candidate-spacer" />
+                    <label className="sort-field">
+                      <span className="small muted">Drafts</span>
+                      <select
+                        aria-label="Number of drafts to prepare"
+                        value={batchCount}
+                        onChange={(event) => setBatchCount(Number(event.target.value) || 10)}
+                        disabled={Boolean(batchBusy)}
+                      >
+                        {[5, 10, 25].map((n) => (
+                          <option key={n} value={n}>{n}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      className="ghost"
+                      type="button"
+                      onClick={() => void onPrepareDrafts(batchCount)}
+                      disabled={Boolean(batchBusy) || cardsBusy || loadingMoreCards || !reconCards?.length}
+                    >
+                      {batchBusy ? "Preparing…" : `Prepare ${batchCount} drafts`}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {batchBusy && (
+                <div className="card queue-card">
+                  <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                    <span className="kicker">Preparing drafts</span>
+                    <span className="small muted">
+                      {batchBusy.done} / {batchBusy.total} · {batchBusy.current}
+                    </span>
+                  </div>
+                  <div className="queue-bar" aria-hidden="true">
+                    <i style={{ width: `${batchBusy.total ? Math.round((batchBusy.done / batchBusy.total) * 100) : 0}%` }} />
+                  </div>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span className="small muted">
+                      Each draft is grounded in verified findings and waits in Approvals. Nothing sends automatically.
+                    </span>
+                    <button className="ghost" type="button" onClick={() => { batchCancelRef.current = true; }}>
+                      Stop after this one
+                    </button>
+                  </div>
+                </div>
               )}
 
               {loading && !reconCards && <div className="loading">Loading candidates…</div>}
@@ -1410,23 +1534,23 @@ export default function App() {
                 const cardEmail = reconCardEmail(chosen);
                 const idx = measured.slice(0, 8);
                 const statScreened = reconStats?.screened ?? reconCards.filter((c) => c.status === "screened").length;
-                const statHigh = reconStats?.highPriority ?? reconCards.filter((c) => c.scores.priority >= 50).length;
+                const statHigh = reconStats?.highOpportunity ?? reconCards.filter((c) => c.scores.opportunity >= 70).length;
                 const statGap = reconStats?.highGap ?? reconCards.filter((c) => c.scores.gap >= 30).length;
                 const statPromoted = reconStats?.promoted ?? reconCards.filter((c) => c.status === "imported").length;
                 return (
                   <>
                     <div className="fd-grid">
                       <div className="card stat"><span className="label">Screened</span><span className="value">{statScreened}</span></div>
-                      <div className="card stat"><span className="label">High priority 50+</span><span className="value">{statHigh}</span></div>
-                      <div className="card stat"><span className="label">Gap 30+</span><span className="value">{statGap}</span></div>
+                      <div className="card stat"><span className="label">High opportunity 70+</span><span className="value">{statHigh}</span></div>
+                      <div className="card stat"><span className="label">Need (gap 30+)</span><span className="value">{statGap}</span></div>
                       <div className="card stat"><span className="label">Promoted</span><span className="value">{statPromoted}</span></div>
                     </div>
 
                     <div className="chat-layout candidates-layout" data-pane={cardPane}>
                       <div className="card col candidates-list-card">
                         <span className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                          <span className="kicker">Shortlist · expected value</span>
-                          <span className="small muted">Tap a business to open its findings</span>
+                          <span className="kicker">Shortlist · best next</span>
+                          <span className="small muted">Need + reach + fit · value tie-breaker</span>
                         </span>
                         <div className="col" style={{ gap: 6, maxHeight: 620, overflowY: "auto" }}>
                           {reconCards.map((c) => (
@@ -1438,10 +1562,10 @@ export default function App() {
                             >
                               <span className="row" style={{ justifyContent: "space-between" }}>
                                 <b>{c.name}</b>
-                                <Pill tone={c.status === "imported" ? "good" : c.scores.priority >= 50 ? "warn" : "info"}>{c.status}</Pill>
+                                <Pill tone={c.status === "imported" ? "good" : c.scores.opportunity >= 70 ? "warn" : "info"}>{c.status}</Pill>
                               </span>
                               <span className="small muted">
-                                {[c.categoryGroup, c.area].filter(Boolean).join(" · ") || "—"} · priority {c.scores.priority} · value {c.scores.value} · quality {(c.scores.website ?? 0) > 0 ? c.scores.website : "—"} · gap {c.scores.gap}
+                                {[c.categoryGroup, c.area].filter(Boolean).join(" · ") || "—"} · opportunity {c.scores.opportunity} · gap {c.scores.gap} · quality {(c.scores.website ?? 0) > 0 ? c.scores.website : "—"} · value {c.scores.value}
                               </span>
                             </button>
                           ))}
@@ -1481,7 +1605,7 @@ export default function App() {
                           {(chosen.scores.website ?? 0) > 0 && (
                             <ScoreBar label="Website quality (higher is better)" value={chosen.scores.website ?? 0} hint="Derived from conversion, discovery, trust, mobile and performance findings." />
                           )}
-                          <ScoreBar label="Priority (expected value)" value={chosen.scores.priority} hint="Deal value × win probability (fit 45%, gap 35%, confidence 20%). Ordering aid only." />
+                          <ScoreBar label="Opportunity (who to work on next)" value={chosen.scores.opportunity} hint="55% need + 20% reachability + 15% fit + 10% confidence, with deal value only as a ±5 tie-breaker. Need = max(gap, 100 − website quality). Ordering aid only." />
                           <ScoreBar label="Deal value" value={chosen.scores.value} hint="Public proxies only: category, digital investment, maturity, access, location. Not a verified budget." />
                           <ScoreBar label="Presence" value={chosen.scores.presence} />
                           <ScoreBar label="Reach" value={chosen.scores.reach} hint="Profiles, listings, search, archive. Followers and reviews are not measured." />
@@ -1556,7 +1680,7 @@ export default function App() {
                         <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                           <span className="small muted" style={{ flex: "1 1 180px" }}>
                             {cardEmail
-                              ? `Draft & review creates a pending draft in Approvals for ${cardEmail}. Nothing sends until you approve it.`
+                              ? `Draft & review adds this candidate to Pipeline, then creates a pending draft in Approvals for ${cardEmail}. Nothing sends until you approve it.`
                               : "No email address is on file for this card. Promote it to Pipeline to add one."}
                           </span>
                           <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>

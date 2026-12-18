@@ -5,7 +5,7 @@
  * never cached here: API calls (same-origin /v1 or the cross-origin API host)
  * always go to the network, and non-GET requests are never intercepted.
  */
-const VERSION = "medyspace-desk-v11";
+const VERSION = "medyspace-desk-v12";
 const SHELL = [
   "/",
   "/index.html",

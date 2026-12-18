@@ -414,7 +414,7 @@ export interface ReconCardSummary {
   summary?: string | null;
   offer?: string | null;
   channel?: string | null;
-  scores: { presence: number; reach: number; gap: number; fit: number; value: number; priority: number; website?: number; confidence: number };
+  scores: { presence: number; reach: number; gap: number; fit: number; value: number; priority: number; opportunity: number; website?: number; confidence: number };
   observedAt?: string | null;
   updatedAt?: string | null;
   card: {
@@ -439,15 +439,18 @@ export interface ReconCardStats {
   screened: number;
   promoted: number;
   highPriority: number;
+  highOpportunity: number;
   highGap: number;
 }
+
+export type ReconCardSort = "opportunity" | "gap" | "value" | "recent" | "priority";
 
 export interface ReconCardQuery {
   limit?: number;
   offset?: number;
   q?: string;
   status?: string;
-  sort?: "priority" | "recent" | "gap" | "value" | "fit";
+  sort?: ReconCardSort;
 }
 
 export interface ReconCardPage {
