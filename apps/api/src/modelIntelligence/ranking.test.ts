@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PROVIDER_DEFINITIONS, providerKeys } from "./providers.js";
+import { PROVIDER_DEFINITIONS, isOpenRouterFreeEntry, providerKeys } from "./providers.js";
 import { TASK_WEIGHTS, rankEvidence, weightedRankScore } from "./ranking.js";
 
 test("provider catalogue covers aggregators, native providers and candidates without assuming free access", () => {
@@ -11,6 +11,15 @@ test("provider catalogue covers aggregators, native providers and candidates wit
   assert.ok(PROVIDER_DEFINITIONS.find((p) => p.key === "openrouter")?.freeAccessSummary.includes("usage limits"));
   assert.ok(PROVIDER_DEFINITIONS.find((p) => p.key === "cerebras")?.freeAccessSummary.includes("30 days"));
   assert.ok(PROVIDER_DEFINITIONS.find((p) => p.key === "huggingface")?.freeAccessSummary.includes("no Inference Provider credits"));
+});
+
+test("OpenRouter free classification does not mistake per-request-priced models for free", () => {
+  assert.equal(isOpenRouterFreeEntry("z-ai/glm-5.3:free", { prompt: "0", completion: "0" }), true);
+  assert.equal(isOpenRouterFreeEntry("openrouter/free", { prompt: "0", completion: "0", request: "0" }), true);
+  assert.equal(isOpenRouterFreeEntry("google/lyria-4", { prompt: "0", completion: "0", request: "0.1" }), false);
+  assert.equal(isOpenRouterFreeEntry("google/lyria-3-clip-preview", { prompt: "0", completion: "0", request: "0.04" }), false);
+  assert.equal(isOpenRouterFreeEntry("paid/model", { prompt: "0.000001", completion: "0.000002" }), false);
+  assert.equal(isOpenRouterFreeEntry("image/model", { prompt: "0", completion: "0", image: "0.01" }), false);
 });
 
 test("task-aware weighted scoring uses different profiles for UI/UX vs coding vs reasoning", () => {

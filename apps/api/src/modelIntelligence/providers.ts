@@ -199,15 +199,26 @@ async function fetchJson(url: string, init: RequestInit = {}, timeoutMs = 15_000
   return { status: res.status, body };
 }
 
+/** True only when token pricing is zero and no per-request/image/search fee applies. */
+export function isOpenRouterFreeEntry(id: string, pricing: Record<string, unknown>): boolean {
+  if (/:free$/i.test(id)) return true;
+  const prompt = Number(pricing.prompt);
+  const completion = Number(pricing.completion);
+  if (!(Number.isFinite(prompt) && Number.isFinite(completion) && prompt === 0 && completion === 0)) return false;
+  for (const key of ["request", "image", "web_search", "internal_reasoning"]) {
+    const fee = Number(pricing[key] ?? 0);
+    if (Number.isFinite(fee) && fee > 0) return false;
+  }
+  return true;
+}
+
 async function discoverOpenRouter(): Promise<DiscoveredEndpoint[]> {
   const { body } = await fetchJson("https://openrouter.ai/api/v1/models");
   const rows = Array.isArray((body as { data?: unknown[] })?.data) ? (body as { data: Record<string, unknown>[] }).data : [];
   return rows.map((row) => {
     const id = String(row.id ?? "").trim();
     const pricing = (row.pricing ?? {}) as Record<string, unknown>;
-    const prompt = Number(pricing.prompt);
-    const completion = Number(pricing.completion);
-    const freeVariant = /:free$/i.test(id) || (Number.isFinite(prompt) && Number.isFinite(completion) && prompt === 0 && completion === 0);
+    const freeVariant = isOpenRouterFreeEntry(id, pricing);
     const architecture = (row.architecture ?? {}) as { input_modalities?: string[]; output_modalities?: string[] };
     const context = Number(row.context_length);
     const topProvider = (row.top_provider ?? {}) as { max_completion_tokens?: number };
