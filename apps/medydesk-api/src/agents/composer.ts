@@ -6,6 +6,8 @@
  */
 import { env } from "../env.js";
 import { PROVIDER_DEFINITIONS, configuredProviderKeys } from "../modelIntelligence/providers.js";
+import { currentWorkspaceContext } from "../ai/workspaceContext.js";
+import { secretBox } from "../secrets.js";
 
 export interface Completion {
   text: string;
@@ -20,11 +22,11 @@ export interface CompletionInput {
   maxTokens?: number;
 }
 
-async function callGroq(system: string, user: string, model: string, temperature: number, maxTokens: number): Promise<string> {
+async function callGroq(system: string, user: string, model: string, temperature: number, maxTokens: number, apiKey = env.groqApiKey): Promise<string> {
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: {
-      authorization: `Bearer ${env.groqApiKey}`,
+      authorization: `Bearer ${apiKey}`,
       "content-type": "application/json",
     },
     body: JSON.stringify({
@@ -47,8 +49,8 @@ async function callGroq(system: string, user: string, model: string, temperature
   return text.trim();
 }
 
-async function callGemini(system: string, user: string, temperature: number, maxTokens: number, model = env.geminiModel): Promise<string> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${env.geminiApiKey}`;
+async function callGemini(system: string, user: string, temperature: number, maxTokens: number, model = env.geminiModel, apiKey = env.geminiApiKey): Promise<string> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -68,11 +70,11 @@ async function callGemini(system: string, user: string, temperature: number, max
   return text.trim();
 }
 
-async function callOpenRouter(system: string, user: string, model: string, temperature: number, maxTokens: number): Promise<string> {
+async function callOpenRouter(system: string, user: string, model: string, temperature: number, maxTokens: number, apiKey = env.openrouterApiKey): Promise<string> {
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: {
-      authorization: `Bearer ${env.openrouterApiKey}`,
+      authorization: `Bearer ${apiKey}`,
       "content-type": "application/json",
       "x-title": "MEDYSPACE Desk",
     },
@@ -96,11 +98,83 @@ async function callOpenRouter(system: string, user: string, model: string, tempe
   return text.trim();
 }
 
+interface WorkspaceByok {
+  key: string;
+  baseUrl?: string;
+  modelId?: string;
+}
+
+/** Resolve the current workspace's encrypted BYOK keys at call time only. */
+async function loadWorkspaceByok(): Promise<Map<string, WorkspaceByok>> {
+  const map = new Map<string, WorkspaceByok>();
+  const ctx = currentWorkspaceContext();
+  if (!ctx) return map;
+  try {
+    const rows = await ctx.db.providerConnection.findMany({
+      where: { workspaceId: ctx.workspaceId, status: "active" },
+      orderBy: { createdAt: "desc" },
+    });
+    for (const row of rows) {
+      if (!row.secretRef || map.has(row.provider)) continue;
+      try {
+        const key = secretBox.open(row.secretRef).trim();
+        if (!key) continue;
+        const meta = (row.metadataJson ?? {}) as { baseUrl?: string; modelId?: string };
+        map.set(row.provider, {
+          key,
+          ...(typeof meta.baseUrl === "string" && meta.baseUrl.trim() ? { baseUrl: meta.baseUrl.trim() } : {}),
+          ...(typeof meta.modelId === "string" && meta.modelId.trim() ? { modelId: meta.modelId.trim() } : {}),
+        });
+      } catch {
+        // Unreadable secret: ignore this connection and keep managed fallbacks.
+      }
+    }
+  } catch {
+    // DB unavailable: managed env keys still work.
+  }
+  return map;
+}
+
+async function callOpenAICompatible(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  system: string,
+  user: string,
+  temperature: number,
+  maxTokens: number,
+): Promise<string> {
+  const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      model,
+      temperature,
+      max_tokens: maxTokens,
+      messages: [{ role: "system", content: system }, { role: "user", content: user }],
+    }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  const body = (await res.json().catch(() => null)) as {
+    choices?: Array<{ message?: { content?: string | Array<{ text?: string } | string> } }>;
+    error?: { message?: string } | string;
+  } | null;
+  if (!res.ok) {
+    const err = typeof body?.error === "string" ? body.error : body?.error?.message;
+    throw new Error(err ?? `openai_compat_${res.status}`);
+  }
+  const raw = body?.choices?.[0]?.message?.content ?? "";
+  const text = Array.isArray(raw) ? raw.map((p) => (typeof p === "string" ? p : String(p?.text ?? ""))).join("") : String(raw);
+  if (!text.trim()) throw new Error("openai_compat_empty");
+  return text.trim();
+}
+
 export async function completeWithChain(input: CompletionInput): Promise<Completion> {
   const system = input.system;
   const user = input.user;
   const temperature = input.temperature ?? 0.6;
   const maxTokens = input.maxTokens ?? 400;
+  const byok = await loadWorkspaceByok();
 
   const attempts: Array<() => Promise<string>> = [];
   const meta: Array<{ provider: string; model: string }> = [];
@@ -109,20 +183,39 @@ export async function completeWithChain(input: CompletionInput): Promise<Complet
     meta.push({ provider, model });
   };
 
+  // Workspace-owned BYOK keys always run before managed environment keys.
+  const groqByok = byok.get("groq");
+  if (groqByok?.key) {
+    const groqModels = [...new Set([groqByok.modelId || env.groqModel, "openai/gpt-oss-120b", "openai/gpt-oss-20b"])];
+    for (const model of groqModels) add("groq", model, () => callGroq(system, user, model, temperature, maxTokens, groqByok.key));
+  }
+  const geminiByok = byok.get("gemini");
+  if (geminiByok?.key) {
+    const model = geminiByok.modelId || env.geminiModel;
+    add("gemini", model, () => callGemini(system, user, temperature, maxTokens, model, geminiByok.key));
+  }
+  const openrouterByok = byok.get("openrouter");
+  if (openrouterByok?.key) {
+    const orModels = [...new Set([openrouterByok.modelId || env.openrouterModel, "openrouter/free"])];
+    for (const model of orModels) add("openrouter", model, () => callOpenRouter(system, user, model, temperature, maxTokens, openrouterByok.key));
+  }
+  const compat = byok.get("openai-compat");
+  if (compat?.key && compat.baseUrl && compat.modelId) {
+    add("openai-compat", compat.modelId, () =>
+      callOpenAICompatible(compat.baseUrl!, compat.key, compat.modelId!, system, user, temperature, maxTokens),
+    );
+  }
+  // Managed platform fallbacks (also available if a workspace key fails).
   if (env.groqApiKey) {
     const groqModels = [...new Set([env.groqModel, "openai/gpt-oss-120b", "openai/gpt-oss-20b"])];
-    for (const model of groqModels) {
-      add("groq", model, () => callGroq(system, user, model, temperature, maxTokens));
-    }
+    for (const model of groqModels) add("groq", model, () => callGroq(system, user, model, temperature, maxTokens, env.groqApiKey));
   }
   if (env.geminiApiKey) {
-    add("gemini", env.geminiModel, () => callGemini(system, user, temperature, maxTokens, env.geminiModel));
+    add("gemini", env.geminiModel, () => callGemini(system, user, temperature, maxTokens, env.geminiModel, env.geminiApiKey));
   }
   if (env.openrouterApiKey) {
     const orModels = [...new Set([env.openrouterModel, "openrouter/free"])];
-    for (const model of orModels) {
-      add("openrouter", model, () => callOpenRouter(system, user, model, temperature, maxTokens));
-    }
+    for (const model of orModels) add("openrouter", model, () => callOpenRouter(system, user, model, temperature, maxTokens, env.openrouterApiKey));
   }
   if (attempts.length === 0) throw new Error("no_llm_configured");
 
@@ -197,17 +290,30 @@ export async function completeWithModel(input: {
 }): Promise<Completion> {
   const temperature = input.temperature ?? 0.6;
   const maxTokens = input.maxTokens ?? 600;
+  const byok = await loadWorkspaceByok();
   if (input.provider === "groq") {
-    if (!env.groqApiKey) throw new Error("provider_not_configured:groq");
-    return { text: await callGroq(input.system, input.user, input.model, temperature, maxTokens), provider: "groq", model: input.model };
+    const key = byok.get("groq")?.key || env.groqApiKey;
+    if (!key) throw new Error("provider_not_configured:groq");
+    return { text: await callGroq(input.system, input.user, input.model, temperature, maxTokens, key), provider: "groq", model: input.model };
   }
   if (input.provider === "gemini") {
-    if (!env.geminiApiKey) throw new Error("provider_not_configured:gemini");
-    return { text: await callGemini(input.system, input.user, temperature, maxTokens), provider: "gemini", model: input.model };
+    const conn = byok.get("gemini");
+    const key = conn?.key || env.geminiApiKey;
+    if (!key) throw new Error("provider_not_configured:gemini");
+    const model = input.model || conn?.modelId || env.geminiModel;
+    return { text: await callGemini(input.system, input.user, temperature, maxTokens, model, key), provider: "gemini", model };
   }
   if (input.provider === "openrouter") {
-    if (!env.openrouterApiKey) throw new Error("provider_not_configured:openrouter");
-    return { text: await callOpenRouter(input.system, input.user, input.model, temperature, maxTokens), provider: "openrouter", model: input.model };
+    const key = byok.get("openrouter")?.key || env.openrouterApiKey;
+    if (!key) throw new Error("provider_not_configured:openrouter");
+    return { text: await callOpenRouter(input.system, input.user, input.model, temperature, maxTokens, key), provider: "openrouter", model: input.model };
+  }
+  if (input.provider === "openai-compat") {
+    const conn = byok.get("openai-compat");
+    if (!conn?.key || !conn.baseUrl) throw new Error("provider_not_configured:openai-compat");
+    const model = input.model || conn.modelId;
+    if (!model) throw new Error("model_required:openai-compat");
+    return { text: await callOpenAICompatible(conn.baseUrl, conn.key, model, input.system, input.user, temperature, maxTokens), provider: "openai-compat", model };
   }
   if (!configuredProviderKeys().includes(input.provider)) throw new Error(`provider_not_configured:${input.provider}`);
   return { text: await callConfiguredProvider(input.provider, input.model, input.system, input.user, temperature, maxTokens), provider: input.provider, model: input.model };

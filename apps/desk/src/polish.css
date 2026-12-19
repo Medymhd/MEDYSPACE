@@ -1,0 +1,239 @@
+/* MEDYSPACE Desk — polish layer loaded after the shared primitives.
+   Keeps the MEDYSPACE identity and makes the operations shell feel calmer and
+   more considered: clearer type hierarchy, grouped navigation, a real mobile
+   dock and a more balanced stats grid. */
+
+:root {
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
+}
+
+.page-header h1,
+.page-header h2 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.028em;
+}
+
+.page-header h2 {
+  font-size: clamp(28px, 3.1vw, 36px);
+  line-height: 1.08;
+}
+
+.page-header .kicker,
+.fd-topline .kicker {
+  letter-spacing: 0.15em;
+}
+
+.card {
+  border-radius: 20px;
+}
+
+.fd-grid {
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 14px;
+}
+
+.stat {
+  min-height: 86px;
+  padding: 15px 17px !important;
+  border-radius: 18px !important;
+}
+
+.stat .value {
+  font-size: 28px;
+  letter-spacing: -0.04em;
+}
+
+button.primary {
+  background: linear-gradient(180deg, #5b84ff 0%, #1f4fd8 100%) !important;
+  box-shadow: 0 8px 20px rgba(31, 79, 216, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.26) !important;
+}
+
+.sidebar-nav-desktop {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar .sidebar-group {
+  padding: 11px 10px 4px;
+  font-size: 9.5px;
+  letter-spacing: 0.15em;
+  opacity: 0.68;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.mobile-nav {
+  display: none;
+}
+
+.mobile-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 14px 14px calc(76px + env(safe-area-inset-bottom));
+  background: rgba(8, 12, 10, 0.42);
+  backdrop-filter: blur(6px);
+}
+
+.mobile-sheet {
+  width: 100%;
+  max-width: 520px;
+  max-height: 74vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+.mobile-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mobile-sheet-head b {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+}
+
+.mobile-sheet-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mobile-sheet-group .nav-item {
+  height: auto;
+  min-height: 44px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 12px;
+}
+
+.mobile-sheet-group .nav-item .small {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+@media (max-width: 760px) {
+  .sidebar {
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: 4px !important;
+    height: auto !important;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom)) !important;
+  }
+
+  .sidebar .brand,
+  .sidebar .foot,
+  .sidebar .sidebar-nav-desktop {
+    display: none !important;
+  }
+
+  .mobile-nav {
+    display: flex !important;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .mobile-nav .nav-item {
+    flex: 1 1 0;
+    width: auto !important;
+    min-width: 0 !important;
+    height: 46px !important;
+    padding: 0 3px !important;
+    justify-content: center;
+    text-align: center;
+    font-size: 10.5px !important;
+    border-radius: 12px !important;
+  }
+
+  .mobile-nav .nav-item span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .content-inner {
+    padding-bottom: 104px !important;
+  }
+
+  .fd-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+
+  .stat {
+    min-height: 74px !important;
+    padding: 12px 13px !important;
+  }
+
+  .stat .value {
+    font-size: 24px;
+  }
+
+  .page-header .actions {
+    width: 100%;
+  }
+}
+
+.welcome-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 22px;
+  flex-wrap: wrap;
+  background:
+    radial-gradient(600px 180px at 100% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%),
+    var(--card-bg);
+}
+
+.welcome-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(24px, 2.6vw, 32px);
+  font-weight: 500;
+  letter-spacing: -0.028em;
+  line-height: 1.1;
+}
+
+html[data-theme="light"] .fd-topline .kicker,
+html[data-theme="light"] .page-header .kicker {
+  color: #b56e3b;
+}
+
+html[data-theme="dark"] .fd-topline .kicker,
+html[data-theme="dark"] .page-header .kicker {
+  color: #d9a26e;
+}

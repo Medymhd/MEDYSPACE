@@ -5,6 +5,8 @@ import "@app/ui/styles.css";
 import "./styles.css";
 import "./theme.css";
 import "./premium.css";
+import "./onboarding.css";
+import "./polish.css";
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {
