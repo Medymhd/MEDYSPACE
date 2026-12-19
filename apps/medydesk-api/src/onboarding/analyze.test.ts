@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildFallbackAnalysis, htmlToPlainText, playbookConfigFromAnalysis } from "./analyze.js";
+import { buildFallbackAnalysis, htmlToPlainText, inferBusinessNameFromUrl, isBotChallengeHtml, playbookConfigFromAnalysis } from "./analyze.js";
 
 test("onboarding HTML reader keeps content and drops scripts/styles", () => {
   const text = htmlToPlainText("<html><head><style>.x{color:red}</style><script>alert(1)</script><title>Acme Clinic</title></head><body><h1>Dental care in Nairobi</h1><p>Book a check-up &amp; cleaning.</p></body></html>");
@@ -31,4 +31,12 @@ test("onboarding fallback analysis is grounded and includes tailored email examp
   assert.equal(playbook.template, "onboarding");
   assert.ok(playbook.segments.length >= 1);
   assert.ok(playbook.offerRules.length >= 1);
+});
+
+test("onboarding detects bot checkpoints and infers a business name from the URL", () => {
+  assert.equal(inferBusinessNameFromUrl("https://www.tidytouch.co.ke/"), "Tidytouch");
+  assert.equal(inferBusinessNameFromUrl("acme-dental.co.ke"), "Acme Dental");
+  assert.equal(isBotChallengeHtml("<html><head><title>Vercel Security Checkpoint</title></head></html>"), true);
+  assert.equal(isBotChallengeHtml("<html><head><title>Just a moment...</title></head></html>"), true);
+  assert.equal(isBotChallengeHtml("<html><head><title>Acme Dental</title></head><body>Book a visit</body></html>"), false);
 });

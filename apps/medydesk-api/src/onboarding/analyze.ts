@@ -171,26 +171,68 @@ async function assertPublicUrl(url: URL): Promise<void> {
   }
 }
 
+export function inferBusinessNameFromUrl(raw: string): string {
+  try {
+    const url = parseHttpUrl(raw);
+    const host = url.hostname.replace(/^www\./i, "").toLowerCase();
+    const label = host.split(".")[0] ?? "";
+    if (!label || label === "localhost" || /^\d+$/.test(label)) return "";
+    return label.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  } catch {
+    return "";
+  }
+}
+
+export function isBotChallengeHtml(html: string): boolean {
+  const head = html.slice(0, 40_000);
+  if (/vercel security checkpoint/i.test(head)) return true;
+  if (/<title[^>]*>\s*(?:Just a moment|Attention Required!?\s*\|\s*Cloudflare|Access denied|Security Checkpoint|Vercel Security Checkpoint)/i.test(head)) return true;
+  if (/cf-chl-|challenge-platform|cf-turnstile|px-captcha|perimeterx|datadome|captcha-delivery/i.test(head)) return true;
+  return false;
+}
+
+const BROWSER_HEADERS: Record<string, string> = {
+  "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+  "accept-language": "en-KE,en-US;q=0.9,en;q=0.8",
+  "cache-control": "no-cache",
+  pragma: "no-cache",
+  "upgrade-insecure-requests": "1",
+  "sec-fetch-dest": "document",
+  "sec-fetch-mode": "navigate",
+  "sec-fetch-site": "none",
+  "sec-fetch-user": "?1",
+};
+
 async function fetchPublicWebsite(rawUrl: string): Promise<ExtractedText> {
   let current = parseHttpUrl(rawUrl);
   for (let redirects = 0; redirects <= 3; redirects += 1) {
     await assertPublicUrl(current);
-    const res = await fetch(current.href, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(12_000),
-      headers: {
-        "user-agent": "MEDYSPACE-Desk/1.0 (+https://medyspace.co.ke; onboarding)",
-        accept: "text/html,application/xhtml+xml",
-      },
-    });
+    let res: Response;
+    try {
+      res = await fetch(current.href, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(12_000),
+        headers: BROWSER_HEADERS,
+      });
+    } catch (error) {
+      const name = String((error as Error)?.name ?? "");
+      if (name === "TimeoutError" || name === "AbortError") throw new Error("website_timeout");
+      throw new Error("website_unreachable");
+    }
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
       if (!location || redirects === 3) throw new Error("website_unreachable");
       current = new URL(location, current);
       continue;
     }
-    if (!res.ok) throw new Error(`website_http_${res.status}`);
-    const raw = (await res.text()).slice(0, MAX_WEBSITE_BYTES);
+    const raw = (await res.text().catch(() => "")).slice(0, MAX_WEBSITE_BYTES);
+    if (!res.ok) {
+      if ([401, 403, 429].includes(res.status) || isBotChallengeHtml(raw)) throw new Error("website_blocked");
+      if (res.status === 404) throw new Error("website_not_found");
+      throw new Error(`website_http_${res.status}`);
+    }
+    if (isBotChallengeHtml(raw)) throw new Error("website_blocked");
     const titleHtml = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(raw)?.[1] ?? "";
     const title = htmlToPlainText(titleHtml).slice(0, 180);
     const metaDesc = htmlToPlainText(
@@ -449,7 +491,11 @@ export async function analyzeBusiness(input: OnboardingInput): Promise<Onboardin
       warnings.push(
         code === "invalid_url"
           ? "That website address could not be read. Check the URL or use a poster/PDF instead."
-          : `We could not read the website (${code.replace(/^website_/, "")}). Add a poster/PDF or short description to continue.`,
+          : code === "website_blocked"
+            ? "The website has a security check that blocked automatic reading. We continued from your other material."
+            : code === "website_timeout"
+              ? "The website took too long to respond. We continued from your other material."
+              : "We could not read the website automatically. We continued from your other material.",
       );
       if (!description && files.length === 0) throw error;
     }
