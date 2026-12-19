@@ -6,6 +6,8 @@ import { writeAudit } from "../audit.js";
 import { toJson } from "../db.js";
 import { env } from "../env.js";
 import { hashPassword, passwordProblem, verifyPassword } from "../password.js";
+import { saveProfile } from "../agents/profile.js";
+import { playbookConfigFromAnalysis, type OnboardingIcp, type OnboardingSegment } from "../onboarding/analyze.js";
 
 const ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 const attempts = new Map<string, { count: number; resetAt: number }>();
@@ -110,6 +112,109 @@ export function authRoutes(app: FastifyInstance, db: PrismaClient): void {
       token: issueToken(user.id),
       user: toJson(user),
       workspaceId: membership.workspaceId,
+    });
+  });
+
+  /** Self-serve workspace creation after the public onboarding analysis. */
+  app.post("/v1/auth/signup", async (req, reply) => {
+    if (rateLimited(clientKey(req, "signup"), 8)) {
+      return reply.status(429).send({ error: "too_many_attempts", hint: "Please wait a few minutes and try again." });
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const email = emailOf(body.email);
+    const password = typeof body.password === "string" ? body.password : "";
+    const displayName = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 120) : "";
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return reply.status(400).send({ error: "invalid_email" });
+    const problem = passwordProblem(password);
+    if (problem) return reply.status(400).send({ error: problem });
+
+    const existing = await db.user.findUnique({ where: { email } });
+    if (existing) return reply.status(409).send({ error: "account_exists", hint: "Sign in with that email instead." });
+
+    const rawProfile = (typeof body.profile === "object" && body.profile ? body.profile : {}) as Record<string, unknown>;
+    const workspaceName =
+      (typeof body.workspaceName === "string" && body.workspaceName.trim()) ||
+      (typeof rawProfile.companyName === "string" && rawProfile.companyName.trim()) ||
+      (displayName ? `${displayName}'s workspace` : `${email.split("@")[0]}'s workspace`);
+    const passwordHash = await hashPassword(password);
+    const user = await db.user.create({ data: { email, passwordHash, displayName: displayName || null } });
+    const workspace = await db.workspace.create({
+      data: { name: workspaceName.slice(0, 160), policyJson: { privacyMode: "managed_allowed", disableCloudStt: true } },
+    });
+    const workspaceId = workspace.id;
+    await db.workspaceMember.create({ data: { workspaceId, userId: user.id, role: "owner" } });
+
+    const profileInput: Record<string, unknown> = {
+      ...rawProfile,
+      companyName: workspaceName,
+      website: typeof rawProfile.website === "string" ? rawProfile.website : typeof body.website === "string" ? body.website : "",
+      description: typeof rawProfile.description === "string" ? rawProfile.description : typeof body.description === "string" ? body.description : "",
+    };
+    const profile = await saveProfile(db, workspaceId, profileInput).catch(() => null);
+
+    const rawIcp = (typeof body.icp === "object" && body.icp ? body.icp : {}) as Record<string, unknown>;
+    const stringsOf = (value: unknown, max = 8): string[] =>
+      Array.isArray(value) ? value.map((v) => String(v ?? "").trim()).filter(Boolean).slice(0, max) : [];
+    const segments: OnboardingSegment[] = (Array.isArray(rawIcp.segments) ? rawIcp.segments : [])
+      .map((item) => {
+        const row = (typeof item === "object" && item ? item : {}) as Record<string, unknown>;
+        const name = typeof row.name === "string" ? row.name.trim().slice(0, 140) : "";
+        if (!name) return null;
+        return {
+          name,
+          description: typeof row.description === "string" ? row.description.trim().slice(0, 400) : "",
+          criteria: stringsOf(row.criteria, 6).map((v) => v.slice(0, 180)),
+          searchTerms: stringsOf(row.searchTerms, 8).map((v) => v.slice(0, 80)),
+        };
+      })
+      .filter((item): item is OnboardingSegment => Boolean(item))
+      .slice(0, 4);
+    const icp: OnboardingIcp = {
+      summary: typeof rawIcp.summary === "string" ? rawIcp.summary.trim().slice(0, 800) : "",
+      segments,
+      roles: stringsOf(rawIcp.roles, 8).map((v) => v.slice(0, 100)),
+      geographies: stringsOf(rawIcp.geographies, 8).map((v) => v.slice(0, 100)),
+      signals: stringsOf(rawIcp.signals, 8).map((v) => v.slice(0, 160)),
+    };
+
+    if (profile) {
+      const config = playbookConfigFromAnalysis(profile, icp);
+      await db.workspacePlaybook.create({
+        data: {
+          workspaceId,
+          name: "Tailored outbound",
+          template: "onboarding",
+          description: icp.summary.slice(0, 600) || profile.description.slice(0, 600) || `Outbound playbook for ${profile.companyName}`,
+          active: true,
+          configJson: config as never,
+        },
+      });
+      const facts: Array<[string, string]> = [];
+      if (icp.summary) facts.push(["Ideal customer profile", icp.summary]);
+      if (icp.segments.length) facts.push(["Target segments", icp.segments.map((s) => `${s.name}: ${s.description || s.searchTerms.join(", ")}`).join("\n")]);
+      if (icp.signals.length) facts.push(["Buying signals", icp.signals.join("; ")]);
+      for (const [title, bodyText] of facts) {
+        await db.workspaceFact.upsert({
+          where: { workspaceId_kind_title: { workspaceId, kind: "fact", title } },
+          update: { body: bodyText, active: true },
+          create: { workspaceId, kind: "fact", title, body: bodyText, source: "Onboarding" },
+        }).catch(() => null);
+      }
+    }
+
+    await writeAudit(db, {
+      workspaceId,
+      actorType: "user",
+      actorId: user.id,
+      eventType: "auth.signup",
+      resourceType: "workspace",
+      resourceId: workspaceId,
+    });
+
+    return reply.status(201).send({
+      token: issueToken(user.id),
+      workspaceId,
+      user: { id: user.id, email: user.email, displayName: user.displayName },
     });
   });
 

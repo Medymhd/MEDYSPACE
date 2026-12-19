@@ -149,6 +149,102 @@ export async function signIn(email: string, password: string): Promise<boolean> 
   }
 }
 
+export interface OnboardingSegment {
+  name: string;
+  description: string;
+  criteria: string[];
+  searchTerms: string[];
+}
+
+export interface OnboardingIcp {
+  summary: string;
+  segments: OnboardingSegment[];
+  roles: string[];
+  geographies: string[];
+  signals: string[];
+}
+
+export interface OnboardingEmail {
+  subject: string;
+  body: string;
+  why: string;
+}
+
+export interface OnboardingSource {
+  kind: "website" | "pdf" | "image" | "description";
+  label: string;
+  chars: number;
+  warning?: string;
+}
+
+export interface OnboardingAnalysis {
+  profile: BusinessProfile;
+  icp: OnboardingIcp;
+  sampleEmails: OnboardingEmail[];
+  sources: OnboardingSource[];
+  warnings: string[];
+  provider: string;
+  model: string;
+  generatedAt: string;
+}
+
+export interface OnboardingInput {
+  website?: string;
+  description?: string;
+  files?: Array<{ filename: string; mimeType?: string; base64: string }>;
+}
+
+/** Public onboarding analysis ? no session required, nothing is sent. */
+export async function analyzeOnboarding(
+  input: OnboardingInput,
+): Promise<{ ok: true; analysis: OnboardingAnalysis } | { ok: false; error: string; hint?: string }> {
+  if (!API_URL) return { ok: false, error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/onboarding/analyze`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    const data = (await res.json().catch(() => ({}))) as { analysis?: OnboardingAnalysis; error?: string; hint?: string };
+    if (!res.ok || !data.analysis) return { ok: false, error: data.error ?? `http_${res.status}`, ...(data.hint ? { hint: data.hint } : {}) };
+    return { ok: true, analysis: data.analysis };
+  } catch {
+    return { ok: false, error: "network_error", hint: "Check your connection and try again." };
+  }
+}
+
+export interface SignUpInput {
+  email: string;
+  password: string;
+  displayName?: string;
+  workspaceName?: string;
+  website?: string;
+  description?: string;
+  profile?: Partial<BusinessProfile>;
+  icp?: OnboardingIcp;
+}
+
+/** Self-serve sign-up after onboarding; stores the session token for the PWA. */
+export async function signUp(input: SignUpInput): Promise<{ ok: true } | { ok: false; error: string; hint?: string }> {
+  if (!API_URL) return { ok: false, error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/auth/signup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    const data = (await res.json().catch(() => ({}))) as { token?: string; workspaceId?: string; error?: string; hint?: string };
+    if (!res.ok || !data.token || !data.workspaceId) {
+      return { ok: false, error: data.error ?? `http_${res.status}`, ...(data.hint ? { hint: data.hint } : {}) };
+    }
+    localStorage.setItem(TOKEN_KEY, data.token);
+    localStorage.setItem(WORKSPACE_KEY, data.workspaceId);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "network_error", hint: "Check your connection and try again." };
+  }
+}
+
 function ws(): string {
   return getWorkspaceId() ?? "";
 }
@@ -1396,4 +1492,81 @@ export function conceptPreviewUrl(projectId: string): string | null {
   const token = getToken();
   if (!token) return null;
   return `${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/preview?workspaceId=${encodeURIComponent(ws())}&token=${encodeURIComponent(token)}`;
+}
+
+
+export interface ProviderConnectionInfo {
+  id: string;
+  workspaceId: string;
+  provider: string;
+  authMode: string;
+  status: string;
+  hasKey: boolean;
+  modelId?: string | null;
+  baseUrl?: string | null;
+  capabilities?: string[];
+  createdAt?: string;
+}
+
+export async function listProviderConnections(): Promise<ProviderConnectionInfo[] | null> {
+  const data = await request<{ connections: ProviderConnectionInfo[] }>(
+    `/v1/provider-connections?workspaceId=${encodeURIComponent(ws())}`,
+  );
+  return data?.connections ?? null;
+}
+
+export async function saveProviderConnection(input: {
+  provider: string;
+  secret: string;
+  modelId?: string;
+  baseUrl?: string;
+}): Promise<{ ok: boolean; connection?: ProviderConnectionInfo; error?: string; hint?: string }> {
+  if (!API_URL) return { ok: false, error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/provider-connections`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify({ workspaceId: ws(), ...input }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { connection?: ProviderConnectionInfo; error?: string; hint?: string };
+    if (!res.ok || !data.connection) return { ok: false, error: data.error ?? `http_${res.status}`, ...(data.hint ? { hint: data.hint } : {}) };
+    return { ok: true, connection: data.connection };
+  } catch {
+    return { ok: false, error: "network_error" };
+  }
+}
+
+export async function testProviderConnection(id: string): Promise<{ ok: boolean; latencyMs?: number; error?: string; model?: string }> {
+  if (!API_URL) return { ok: false, error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/provider-connections/${encodeURIComponent(id)}/test?workspaceId=${encodeURIComponent(ws())}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: "{}",
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; latencyMs?: number; error?: string; model?: string };
+    if (!res.ok) return { ok: false, error: data.error ?? `http_${res.status}` };
+    return { ok: Boolean(data.ok), ...(data.latencyMs != null ? { latencyMs: data.latencyMs } : {}), ...(data.model ? { model: data.model } : {}), ...(data.error ? { error: data.error } : {}) };
+  } catch {
+    return { ok: false, error: "network_error" };
+  }
+}
+
+export async function deleteProviderConnection(id: string): Promise<boolean> {
+  if (!API_URL) return false;
+  try {
+    const res = await fetch(`${API_URL}/v1/provider-connections/${encodeURIComponent(id)}?workspaceId=${encodeURIComponent(ws())}`, {
+      method: "DELETE",
+      headers: getToken() ? { authorization: `Bearer ${getToken()}` } : {},
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }

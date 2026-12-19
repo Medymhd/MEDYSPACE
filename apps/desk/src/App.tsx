@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { APP_NAME } from "brand";
+import Onboarding from "./Onboarding";
 import {
   apiEnabled,
   approveConceptProject,
@@ -54,6 +55,10 @@ import {
   runHeartbeat,
   runAgentPipeline,
   runModelDiscovery,
+  listProviderConnections,
+  saveProviderConnection,
+  testProviderConnection,
+  deleteProviderConnection,
   saveAutopilot,
   saveConceptModelScores,
   seedMemory,
@@ -90,6 +95,7 @@ import {
   type Lead,
   type PlaybookSummary,
   type PlaybookTemplate,
+  type ProviderConnectionInfo,
   type ReconCardSort,
   type ReconCardSummary,
   type ReconQueueInfo,
@@ -102,19 +108,41 @@ import {
 
 type Screen = "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "concepts" | "models" | "brand" | "settings";
 
-const NAV: Array<{ id: Screen; label: string; hint: string }> = [
+const NAV_GROUPS: Array<{ label: string; items: Array<{ id: Screen; label: string; hint: string }> }> = [
+  {
+    label: "Workspace",
+    items: [
+      { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
+      { id: "candidates", label: "Candidates", hint: "Screened Recon Cards" },
+      { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
+      { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
+      { id: "concepts", label: "Concepts", hint: "Previews, memory & approval" },
+    ],
+  },
+  {
+    label: "Growth",
+    items: [
+      { id: "agents", label: "Agents", hint: "Autonomous follow-up" },
+      { id: "campaigns", label: "Campaigns", hint: "Sequences" },
+      { id: "social", label: "Social", hint: "Post and approve" },
+      { id: "brand", label: "Brand", hint: "Business profile and playbooks" },
+    ],
+  },
+  {
+    label: "System",
+    items: [
+      { id: "models", label: "Model Intel", hint: "Discovery, benchmarks & rankings" },
+      { id: "memory", label: "Memory", hint: "What the agents may say" },
+      { id: "settings", label: "Settings", hint: "Persona and channels" },
+    ],
+  },
+];
+
+const PRIMARY_NAV: Array<{ id: Screen; label: string; hint: string }> = [
   { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
   { id: "candidates", label: "Candidates", hint: "Screened Recon Cards" },
   { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
   { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
-  { id: "concepts", label: "Concepts", hint: "Previews, memory & approval" },
-  { id: "models", label: "Model Intel", hint: "Discovery, benchmarks & rankings" },
-  { id: "brand", label: "Brand", hint: "Business profile and playbooks" },
-  { id: "agents", label: "Agents", hint: "Autonomous follow-up" },
-  { id: "social", label: "Social", hint: "Post and approve" },
-  { id: "memory", label: "Memory", hint: "What the agents may say" },
-  { id: "campaigns", label: "Campaigns", hint: "Sequences" },
-  { id: "settings", label: "Settings", hint: "Persona and channels" },
 ];
 
 const QUAL_FIELDS: Array<{ key: string; label: string }> = [
@@ -465,7 +493,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "dark" ? "#050608" : "#f6f7f5");
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#090e17" : "#f6f2ea");
     try {
       window.localStorage.setItem(THEME_KEY, theme);
     } catch {
@@ -474,6 +502,7 @@ export default function App() {
   }, [theme]);
   const toggleTheme = () => setTheme((current) => (current === "dark" ? "light" : "dark"));
   const [demoMode, setDemoMode] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [leads, setLeads] = useState<Lead[] | null>(null);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [closing, setClosing] = useState<ClosingWorkflow | null>(null);
@@ -564,6 +593,14 @@ export default function App() {
   const [autopilot, setAutopilot] = useState<AutopilotActivity | null>(null);
   const [autopilotForm, setAutopilotForm] = useState<AutopilotPolicy | null>(null);
   const [autopilotBusy, setAutopilotBusy] = useState(false);
+  const [providerConnections, setProviderConnections] = useState<ProviderConnectionInfo[] | null>(null);
+  const [byokProvider, setByokProvider] = useState("groq");
+  const [byokSecret, setByokSecret] = useState("");
+  const [byokModel, setByokModel] = useState("");
+  const [byokBaseUrl, setByokBaseUrl] = useState("");
+  const [byokBusy, setByokBusy] = useState(false);
+  const [byokTestingId, setByokTestingId] = useState<string | null>(null);
+  const [byokMessage, setByokMessage] = useState<string | null>(null);
   const [resumingLeadId, setResumingLeadId] = useState<string | null>(null);
   const [conceptModels, setConceptModels] = useState<ConceptModelsInfo | null>(null);
   const [conceptSystem, setConceptSystem] = useState<ConceptSystemInfo | null>(null);
@@ -1865,6 +1902,51 @@ export default function App() {
     setNotice("Check-in written to today's note.");
   }
 
+  async function refreshProviderConnections() {
+    setProviderConnections(await listProviderConnections());
+  }
+
+  async function onSaveProviderKey(event: FormEvent) {
+    event.preventDefault();
+    if (!byokSecret.trim()) {
+      setByokMessage("Paste the provider API key first.");
+      return;
+    }
+    setByokBusy(true);
+    setByokMessage(null);
+    const result = await saveProviderConnection({
+      provider: byokProvider,
+      secret: byokSecret.trim(),
+      ...(byokModel.trim() ? { modelId: byokModel.trim() } : {}),
+      ...(byokProvider === "openai-compat" ? { baseUrl: byokBaseUrl.trim() } : {}),
+    });
+    setByokBusy(false);
+    if (!result.ok) {
+      setByokMessage(result.hint ?? `Could not save key (${result.error ?? "unknown_error"}).`);
+      return;
+    }
+    setByokSecret("");
+    await refreshProviderConnections();
+    setByokMessage(`Saved your ${byokProvider} key. It is encrypted at rest and used for this workspace's drafting before managed keys.`);
+  }
+
+  async function onTestProviderKey(id: string) {
+    setByokTestingId(id);
+    setByokMessage(null);
+    const result = await testProviderConnection(id);
+    setByokTestingId(null);
+    setByokMessage(result.ok
+      ? `Key works${result.model ? ` ? ${result.model}` : ""}${result.latencyMs != null ? ` ? ${result.latencyMs}ms` : ""}.`
+      : `Key test failed${result.error ? `: ${result.error}` : ""}.`);
+  }
+
+  async function onDeleteProviderKey(id: string, provider: string) {
+    if (typeof window !== "undefined" && !window.confirm(`Remove the workspace ${provider} key? Drafting will fall back to managed keys.`)) return;
+    const ok = await deleteProviderConnection(id);
+    await refreshProviderConnections();
+    setByokMessage(ok ? `Removed ${provider} key.` : "Could not remove that key.");
+  }
+
   async function onSeedMemory() {
     setMemoryBusy(true);
     const result = await seedMemory();
@@ -1906,61 +1988,17 @@ export default function App() {
 
   if (apiEnabled() && !session && !demoMode) {
     return (
-      <main className="content">
-        <div className="content-inner" style={{ maxWidth: 440, margin: "0 auto", paddingTop: "8vh" }}>
-          <div className="row" style={{ justifyContent: "flex-end", marginBottom: 10 }}>
-            <ThemeToggle theme={theme} onToggle={toggleTheme} />
-          </div>
-          <div className="card col" style={{ gap: 14, padding: 24 }}>
-            <div className="row" style={{ gap: 10, alignItems: "center" }}>
-              <img src="/brand-mark.svg" alt="" width={44} height={44} style={{ borderRadius: 10 }} />
-              <div className="col" style={{ gap: 0 }}>
-                <b>{APP_NAME}</b>
-                <span className="small muted">Desk</span>
-              </div>
-            </div>
-            <div className="col" style={{ gap: 4 }}>
-              <span className="kicker">Sign in</span>
-              <h2 style={{ margin: 0 }}>Your live pipeline, candidates and approvals.</h2>
-            </div>
-            <span className="small muted">
-              Use your MEDYSPACE account to load live leads, Recon Cards and drafts. Autopilot and concept approvals are controlled in Settings.
-            </span>
-            {notice && (
-              <div className="notice">
-                <span>{notice}</span>
-              </div>
-            )}
-            <form className="col" onSubmit={onSignIn} style={{ gap: 8 }}>
-              <input
-                type="email"
-                required
-                autoComplete="username"
-                placeholder="you@medyspace.co.ke"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid rgba(127,127,127,0.3)" }}
-              />
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                placeholder="Password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid rgba(127,127,127,0.3)" }}
-              />
-              <button className="primary" type="submit" disabled={busy}>
-                {busy ? "Signing in…" : "Sign in"}
-              </button>
-            </form>
-            <button className="ghost" type="button" onClick={() => setDemoMode(true)}>
-              Preview demo data instead
-            </button>
-            <span className="small muted">Demo mode shows sample leads only. Sign in any time from Settings.</span>
-          </div>
-        </div>
-      </main>
+      <Onboarding
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onSignedIn={async (message) => {
+          setSession(true);
+          setDemoMode(false);
+          await load();
+          if (message) setNotice(message);
+        }}
+        onPreview={() => setDemoMode(true)}
+      />
     );
   }
 
@@ -2018,22 +2056,69 @@ export default function App() {
           </div>
         </div>
 
-        {NAV.map((item) => (
-          <button
-            key={item.id}
-            className={`nav-item${screen === item.id ? " active" : ""}`}
-            onClick={() => setScreen(item.id)}
-            title={item.hint}
-          >
-            <span>{item.label}</span>
-          </button>
-        ))}
-
+        <div className="sidebar-nav-desktop">
+          {NAV_GROUPS.map((group) => (
+            <div className="nav-group" key={group.label}>
+              <div className="sidebar-group">{group.label}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  className={`nav-item${screen === item.id ? " active" : ""}`}
+                  onClick={() => setScreen(item.id)}
+                  title={item.hint}
+                >
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
         <div className="foot small muted">
           <div>v0.1.0</div>
           <div>{live ? "Live data" : "Preview data"}</div>
         </div>
+        <div className="mobile-nav">
+          {PRIMARY_NAV.map((item) => (
+            <button
+              key={item.id}
+              className={`nav-item${screen === item.id ? " active" : ""}`}
+              onClick={() => setScreen(item.id)}
+              title={item.hint}
+            >
+              <span>{item.label}</span>
+            </button>
+          ))}
+          <button className={`nav-item${mobileNavOpen ? " active" : ""}`} type="button" onClick={() => setMobileNavOpen(true)}>
+            <span>More</span>
+          </button>
+        </div>
       </aside>
+      {mobileNavOpen && (
+        <div className="mobile-sheet-backdrop" onClick={() => setMobileNavOpen(false)}>
+          <div className="mobile-sheet" role="dialog" aria-label="All sections" onClick={(e) => e.stopPropagation()}>
+            <div className="mobile-sheet-head">
+              <b>All sections</b>
+              <button className="ghost" type="button" onClick={() => setMobileNavOpen(false)}>Close</button>
+            </div>
+            {NAV_GROUPS.map((group) => (
+              <div className="mobile-sheet-group" key={group.label}>
+                <span className="kicker">{group.label}</span>
+                {group.items.map((item) => (
+                  <button
+                    key={item.id}
+                    className={`nav-item${screen === item.id ? " active" : ""}`}
+                    type="button"
+                    onClick={() => { setScreen(item.id); setMobileNavOpen(false); }}
+                  >
+                    <span>{item.label}</span>
+                    <span className="small muted">{item.hint}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <main className="content">
         <div className="content-inner">
@@ -2065,6 +2150,22 @@ export default function App() {
                   <button className="primary" type="button" onClick={() => setScreen("candidates")}>Screen candidates</button>
                 </div>
               </div>
+
+              {live && leads && leads.length === 0 && profile && (
+                <div className="card welcome-card">
+                  <div className="col" style={{ gap: 6 }}>
+                    <span className="kicker">Workspace ready</span>
+                    <h2 className="welcome-title">Find your first clients for {profile.companyName && profile.companyName !== "Your business" ? profile.companyName : "your business"}.</h2>
+                    <p className="small muted" style={{ margin: 0 }}>
+                      Your business profile and tailored outbound playbook are saved. Review the profile, then screen candidates to start building your list.
+                    </p>
+                  </div>
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <button className="primary" type="button" onClick={() => setScreen("candidates")}>Screen candidates</button>
+                    <button className="ghost" type="button" onClick={() => setScreen("brand")}>Review business profile</button>
+                  </div>
+                </div>
+              )}
 
               <div className="fd-grid">
                 <div className="card stat"><span className="label">Leads</span><span className="value">{stats?.leads ?? shownLeads.length}</span></div>
@@ -4536,6 +4637,75 @@ export default function App() {
                   <span className="kicker">Settings</span>
                   <h2>The voice and the channels.</h2>
                 </div>
+              </div>
+
+              <div className="card col" style={{ gap: 12 }}>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
+                  <div className="col" style={{ gap: 3 }}>
+                    <span className="kicker">Your AI keys ? BYOK</span>
+                    <b>Bring your own model keys</b>
+                    <span className="small muted">
+                      Use your own Groq, Google Gemini, OpenRouter or OpenAI-compatible key. Keys are encrypted server-side (AES-256-GCM), never shown again, and tried before managed keys for this workspace&apos;s drafting. Only owners and admins can add or remove keys.
+                    </span>
+                  </div>
+                  <Pill tone={providerConnections && providerConnections.length ? "good" : "neutral"}>
+                    {providerConnections ? `${providerConnections.length} connected` : "Managed keys"}
+                  </Pill>
+                </div>
+
+                {(providerConnections ?? []).map((conn) => (
+                  <div key={conn.id} className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "9px 11px", borderRadius: 10, border: "1px solid rgba(127,127,127,0.18)" }}>
+                    <div className="col" style={{ gap: 2 }}>
+                      <b className="small">{conn.provider}{conn.modelId ? ` ? ${conn.modelId}` : " ? default model"}</b>
+                      <span className="small muted">
+                        BYOK ? {conn.hasKey ? "encrypted key stored" : "no key"}{conn.baseUrl ? ` ? ${conn.baseUrl}` : ""}
+                      </span>
+                    </div>
+                    <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                      <Pill tone={conn.hasKey ? "good" : "warn"}>{conn.hasKey ? "Ready" : "Incomplete"}</Pill>
+                      <button className="ghost" type="button" style={{ minHeight: 32, padding: "4px 10px", fontSize: 12 }} disabled={byokTestingId === conn.id} onClick={() => void onTestProviderKey(conn.id)}>
+                        {byokTestingId === conn.id ? "Testing?" : "Test key"}
+                      </button>
+                      <button className="ghost" type="button" style={{ minHeight: 32, padding: "4px 10px", fontSize: 12 }} onClick={() => void onDeleteProviderKey(conn.id, conn.provider)}>
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {(!providerConnections || providerConnections.length === 0) && (
+                  <span className="small muted">No workspace keys yet. Drafting uses managed platform keys.</span>
+                )}
+
+                <form className="row" style={{ gap: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={onSaveProviderKey}>
+                  <label className="col" style={{ gap: 4, minWidth: 170 }}>
+                    <span className="small muted">Provider</span>
+                    <select value={byokProvider} onChange={(event) => setByokProvider(event.target.value)} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}>
+                      <option value="groq">Groq</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="gemini">Google Gemini</option>
+                      <option value="openai-compat">OpenAI-compatible endpoint</option>
+                    </select>
+                  </label>
+                  {byokProvider === "openai-compat" && (
+                    <label className="col" style={{ gap: 4, minWidth: 230, flex: 1 }}>
+                      <span className="small muted">Base URL</span>
+                      <input value={byokBaseUrl} onChange={(event) => setByokBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" required style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                    </label>
+                  )}
+                  <label className="col" style={{ gap: 4, minWidth: 190 }}>
+                    <span className="small muted">Model {byokProvider === "openai-compat" ? "(required)" : "(optional)"}</span>
+                    <input value={byokModel} onChange={(event) => setByokModel(event.target.value)} placeholder={byokProvider === "openai-compat" ? "model-id" : "uses provider default"} required={byokProvider === "openai-compat"} autoComplete="off" style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                  </label>
+                  <label className="col" style={{ gap: 4, minWidth: 250, flex: 1 }}>
+                    <span className="small muted">API key</span>
+                    <input type="password" value={byokSecret} onChange={(event) => setByokSecret(event.target.value)} placeholder="Paste key ? stored encrypted, never returned" autoComplete="off" required style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                  </label>
+                  <button className="primary" type="submit" disabled={!live || byokBusy}>
+                    {byokBusy ? "Saving?" : "Save key"}
+                  </button>
+                </form>
+                {byokMessage && <span className="small">{byokMessage}</span>}
+                {!live && <span className="small muted">Sign in to manage your workspace keys.</span>}
               </div>
 
               {autopilotForm && (

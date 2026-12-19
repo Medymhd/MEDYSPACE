@@ -15,6 +15,9 @@ import { conceptRoutes } from "./routes/concepts.js";
 import { modelIntelligenceRoutes } from "./routes/modelIntelligence.js";
 import { closingRoutes } from "./routes/closing.js";
 import { socialRoutes } from "./routes/social.js";
+import { onboardingRoutes } from "./routes/onboarding.js";
+import { providerConnectionRoutes } from "./routes/providerConnections.js";
+import { workspaceContext } from "./ai/workspaceContext.js";
 import { deskLeadRoutes } from "./desk/leadRoutes.js";
 import { resendSender } from "./integrations/resend.js";
 import { logger } from "@app/observability";
@@ -78,10 +81,30 @@ export async function buildDeskApp() {
   app.get("/health", async () => ({ ok: true, service: "desk-api", version: "0.1.0" }));
   app.get("/v1/health", async () => ({ ok: true, service: "desk-api" }));
 
+  // Wrap each route in its workspace context so BYOK keys resolve at call time.
+  app.addHook("onRoute", (routeOptions) => {
+    const original = routeOptions.handler;
+    if (typeof original !== "function") return;
+    routeOptions.handler = function (req, reply) {
+      const query = (req.query ?? {}) as Record<string, unknown>;
+      const body = (typeof req.body === "object" && req.body ? req.body : {}) as Record<string, unknown>;
+      let workspaceId = typeof query.workspaceId === "string" && query.workspaceId.trim()
+        ? query.workspaceId.trim()
+        : typeof body.workspaceId === "string" && body.workspaceId.trim()
+          ? body.workspaceId.trim()
+          : "";
+      if (!workspaceId && req.url.startsWith("/v1/agents/cron-run")) workspaceId = env.intakeWorkspace;
+      if (!workspaceId) return original.call(this, req, reply);
+      return workspaceContext.run({ workspaceId, db: prisma }, () => original.call(this, req, reply));
+    };
+  });
+
   authRoutes(app, prisma);
   registerAuth(app);
   registerWorkspaceGuard(app, prisma);
 
+  onboardingRoutes(app, prisma);
+  providerConnectionRoutes(app, prisma);
   memoryRoutes(app, prisma);
   emailEventsRoutes(app, prisma);
   agentRoutes(app, prisma);
