@@ -7,6 +7,7 @@ import {
   clearSession,
   createSocialAccount,
   createSocialPost,
+  crawlModelWeights,
   createMemoryFact,
   deleteDraft,
   deleteMemoryFact,
@@ -577,6 +578,7 @@ export default function App() {
   const [miQuery, setMiQuery] = useState("");
   const [miTask, setMiTask] = useState("ui_ux");
   const [miOffset, setMiOffset] = useState(0);
+  const [miWeightsBusy, setMiWeightsBusy] = useState(false);
   const [qualAnswers, setQualAnswers] = useState<Record<string, string>>({});
 
   const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards));
@@ -1541,6 +1543,19 @@ export default function App() {
     const data = await refreshModelIntelligence(0);
     const ready = result.discovery?.summary?.filter((s) => s.status === "ready").length ?? 0;
     setNotice(`Discovery scanned ${result.discovery?.providersScanned ?? 0} providers: ${ready} ready, ${result.discovery?.modelsDiscovered ?? 0} model endpoints discovered.${data ? ` ${data.summary.freeAccessModels} free/trial endpoints classified.` : ""}`);
+  }
+
+  async function onCrawlModelWeights() {
+    setMiWeightsBusy(true);
+    const result = await crawlModelWeights();
+    setMiWeightsBusy(false);
+    if (!result || result.error) {
+      setNotice(`Weight crawl failed (${result?.error ?? "unknown error"}).`);
+      return;
+    }
+    const w = result.weights;
+    await refreshModelIntelligence(0);
+    setNotice(`Crawled ${w?.hfChecked ?? 0}/${w?.specs ?? 0} Hugging Face model cards; updated ${w?.endpointsUpdated ?? 0} endpoints.`);
   }
 
   async function onApplyModelFilters() {
@@ -3452,7 +3467,7 @@ export default function App() {
                           }}
                           style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
                         >
-                          {[...new Set(["groq", "gemini", "openrouter", "bai", ...(conceptModels?.providers ?? []).map((p) => p.provider)])].map((p) => <option key={p} value={p}>{p}</option>)}
+                          {[...new Set(["groq", "gemini", "openrouter", ...(conceptModels?.providers ?? []).filter((p) => p.provider !== "bai").map((p) => p.provider)])].map((p) => <option key={p} value={p}>{p}</option>)}
                         </select>
                       </label>
                       <label className="col" style={{ gap: 3, flex: 1, minWidth: 170 }}>
@@ -3639,7 +3654,7 @@ export default function App() {
                     <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
                       <div className="col" style={{ gap: 3 }}>
                         <span className="kicker">Automated discovery</span>
-                        <b>OpenRouter · Hugging Face · Groq · Cloudflare · Cerebras · SambaNova · more</b>
+                        <b>OpenRouter · Groq · Gemini · Mistral · Cloudflare · GitHub Models · Cerebras · SambaNova · Together · Fireworks · DeepInfra · Novita · NVIDIA · Nebius</b>
                         <span className="small muted">
                           Catalogues are normalised and deduplicated into provider-specific endpoints. Missing keys are shown as needs credentials — never treated as free or available.
                           Free classification is explicit: permanent quota, limited free tier, trial credits, paid only or unknown.
@@ -3673,6 +3688,16 @@ export default function App() {
                             {provider.summary.unknown > 0 && <Pill tone="warn">{provider.summary.unknown} unknown access</Pill>}
                           </div>
                           <span className="small muted">{provider.freeAccessSummary}</span>
+                          {(() => {
+                            const probe = (provider.metadataJson ?? {}).liveProbe as { ok?: boolean; model?: string | null; error?: string | null; checkedAt?: string } | null | undefined;
+                            if (!probe) return null;
+                            return (
+                              <span className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                <Pill tone={probe.ok ? "good" : "warn"}>{probe.ok ? "live probe ok" : "live probe failed"}</Pill>
+                                <span className="small muted">{probe.ok ? (probe.model ?? "") : String(probe.error ?? "free access unverified").slice(0, 120)}</span>
+                              </span>
+                            );
+                          })()}
                           {provider.lastError && <span className="small" style={{ color: "#ffb340" }}>{provider.lastError}</span>}
                         </div>
                       ))}
@@ -3750,6 +3775,74 @@ export default function App() {
                   </div>
 
                   <div className="card col" style={{ gap: 10 }}>
+                    <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "flex-start" }}>
+                      <div className="col" style={{ gap: 3 }}>
+                        <span className="kicker">Model weights &amp; coding evidence</span>
+                        <b>Parameter counts are crawled and sourced, never guessed from model names</b>
+                        <span className="small muted">
+                          Official model-card figures compared with live Hugging Face safetensors totals. Independent benchmark scores are marked *; vendor-reported scores are labelled. GLM-5.3 is currently the largest and strongest coding open-weight model in the free shortlist.
+                        </span>
+                      </div>
+                      <button className="primary" type="button" disabled={!live || miWeightsBusy} onClick={() => void onCrawlModelWeights()}>
+                        {miWeightsBusy ? "Crawling weights…" : "Crawl weights now"}
+                      </button>
+                    </div>
+                    {(() => {
+                      const seen = new Set<string>();
+                      const rows = (miOverview.weightedModels ?? []).filter((row) => {
+                        const spec = (row.weightSpecJson ?? {}) as Record<string, unknown>;
+                        if (spec.utilityOnly === true) return false;
+                        const key = String(spec.specKey ?? row.canonicalId);
+                        if (seen.has(key)) return false;
+                        seen.add(key);
+                        return true;
+                      });
+                      if (!rows.length) return <div className="empty">No weight specs yet. Run discovery or “Crawl weights now”.</div>;
+                      const fmtB = (n: unknown) => (n == null ? "—" : `${Number(n).toLocaleString("en-US", { maximumFractionDigits: 1 })}B`);
+                      return (
+                        <div className="fd-table-wrap">
+                          <table className="fd-table">
+                            <thead><tr><th>Model</th><th>Total / active</th><th>Context</th><th>Licence</th><th>Coding evidence</th><th>Source</th></tr></thead>
+                            <tbody>
+                              {rows.slice(0, 20).map((row) => {
+                                const spec = (row.weightSpecJson ?? {}) as Record<string, unknown>;
+                                const hf = (spec.hfCrawl ?? {}) as Record<string, unknown>;
+                                const evidence = Array.isArray(spec.codingEvidence) ? (spec.codingEvidence as Array<Record<string, unknown>>) : [];
+                                const scored = evidence.filter((e) => e.score != null);
+                                return (
+                                  <tr key={row.id}>
+                                    <td>
+                                      <b>{String(spec.displayName ?? row.name)}</b>
+                                      <div className="small muted mono">{row.canonicalId}</div>
+                                      {row.freeAccessType === "limited_free_tier" && <Pill tone="info">free tier</Pill>}
+                                    </td>
+                                    <td className="small">
+                                      <b>{fmtB(row.parametersTotal)}</b> / {fmtB(row.parametersActive)}
+                                      {hf.hfParametersTotal != null && <div className="small muted">HF: {fmtB(hf.hfParametersTotal)}</div>}
+                                    </td>
+                                    <td className="small">{row.contextWindow ? `${Math.round(row.contextWindow / 1000)}k` : "—"}</td>
+                                    <td className="small muted">{row.license || "—"}</td>
+                                    <td className="small muted">
+                                      {scored.length
+                                        ? scored.slice(0, 3).map((e) => `${e.benchmark} ${e.score}${e.unit ?? ""}${e.status === "independent" ? "*" : ""}`).join(" · ")
+                                        : String(evidence[0]?.note ?? spec.notes ?? "not published")}
+                                    </td>
+                                    <td className="small">
+                                      {row.weightSourceUrl ? <a href={row.weightSourceUrl} target="_blank" rel="noreferrer">model card</a> : "—"}
+                                      {typeof hf.error === "string" && <div className="small muted">HF error: {hf.error}</div>}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })()}
+                    <span className="small muted">* independent evaluation. Benchmarks differ by harness and effort, so compare within a row-set rather than mixing vendor and independent numbers.</span>
+                  </div>
+
+                  <div className="card col" style={{ gap: 10 }}>
                     <div className="col" style={{ gap: 3 }}>
                       <span className="kicker">Discovered model catalogue</span>
                       <b>{miOverview.models.total} matching endpoint{miOverview.models.total === 1 ? "" : "s"}</b>
@@ -3801,7 +3894,7 @@ export default function App() {
                     </div>
                     <div className="fd-table-wrap">
                       <table className="fd-table">
-                        <thead><tr><th>Model</th><th>Provider</th><th>Free access</th><th>Context</th><th>Open weight</th><th>Capabilities</th><th>Price / M</th></tr></thead>
+                        <thead><tr><th>Model</th><th>Provider</th><th>Free access</th><th>Weights</th><th>Context</th><th>Open weight</th><th>Capabilities</th><th>Price / M</th></tr></thead>
                         <tbody>
                           {miOverview.models.items.map((model) => {
                             const pricing = (model.pricingJson ?? {}) as Record<string, unknown>;
@@ -3818,6 +3911,7 @@ export default function App() {
                                     {model.freeAccessType.replace(/_/g, " ")}
                                   </Pill>
                                 </td>
+                                <td className="small">{model.parametersTotal != null ? `${Number(model.parametersTotal).toLocaleString("en-US", { maximumFractionDigits: 1 })}B${model.parametersActive && model.parametersActive !== model.parametersTotal ? ` / ${Number(model.parametersActive).toLocaleString("en-US", { maximumFractionDigits: 1 })}B active` : ""}` : "—"}</td>
                                 <td className="small">{model.contextWindow ? `${Math.round(model.contextWindow / 1000)}k` : "—"}</td>
                                 <td className="small">{model.openWeight === true ? "Yes" : model.openWeight === false ? "No" : "—"}</td>
                                 <td className="small muted">{(model.capabilities ?? []).slice(0, 5).join(", ") || "—"}</td>

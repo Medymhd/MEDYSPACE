@@ -9,6 +9,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { prepareUploadImage } from "@app/ai-runtime";
 import { completeWithChain, completeWithModel, configuredProviders, type ConfiguredProvider } from "../agents/composer.js";
+import { configuredProviderKeys } from "../modelIntelligence/providers.js";
 import { loadProfile } from "../agents/profile.js";
 import {
   ART_DIRECTIONS,
@@ -302,7 +303,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     const incoming = Array.isArray(body.scores) ? body.scores : body.score ? [body.score] : [];
     if (!incoming.length) return reply.status(400).send({ error: "scores required" });
     if (incoming.length > 100) return reply.status(413).send({ error: "max 100 scores per request" });
-    const allowedProviders = new Set(["groq", "gemini", "openrouter", "bai"]);
+    const allowedProviders = new Set(configuredProviderKeys());
     let saved = 0;
     for (const raw of incoming) {
       const item = asRecord(raw);

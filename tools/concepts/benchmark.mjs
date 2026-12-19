@@ -58,6 +58,8 @@ function parseArgs(argv) {
     dryRun: false,
     out: join(ROOT, ".data", "concept-benchmark"),
     chrome: ENV.CHROME_PATH || "",
+    lighthouse: true,
+    visionJudge: true,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -76,6 +78,8 @@ function parseArgs(argv) {
     else if (token === "--delay-ms") args.delayMs = Math.max(0, Number(next()) || 0);
     else if (token === "--out") args.out = resolve(next());
     else if (token === "--chrome") args.chrome = next();
+    else if (token === "--no-lighthouse") args.lighthouse = false;
+    else if (token === "--no-vision-judge") args.visionJudge = false;
     else if (token === "--dry-run" || token === "--no-upload") args.dryRun = true;
     else if (token === "--help" || token === "-h") {
       console.log(`Usage: node tools/concepts/benchmark.mjs [--models provider:model,...] [--briefs N] [--dry-run] [--api URL] [--out DIR]`);
@@ -184,24 +188,42 @@ const providers = {
       return text;
     },
   },
-  bai: {
+  mistral: compatibleProvider("https://api.mistral.ai/v1/chat/completions", ["MISTRAL_API_KEY"], "mistral"),
+  cloudflare: compatibleProvider("cloudflare", ["CLOUDFLARE_API_TOKEN"], "cloudflare"),
+  github: compatibleProvider("https://models.github.ai/inference/chat/completions", ["GITHUB_MODELS_TOKEN", "GITHUB_TOKEN"], "github"),
+  cerebras: compatibleProvider("https://api.cerebras.ai/v1/chat/completions", ["CEREBRAS_API_KEY"], "cerebras"),
+  sambanova: compatibleProvider("https://api.sambanova.ai/v1/chat/completions", ["SAMBANOVA_API_KEY"], "sambanova"),
+  nebius: compatibleProvider("https://api.studio.nebius.ai/v1/chat/completions", ["NEBIUS_API_KEY"], "nebius"),
+  together: compatibleProvider("https://api.together.xyz/v1/chat/completions", ["TOGETHER_API_KEY"], "together"),
+  fireworks: compatibleProvider("https://api.fireworks.ai/inference/v1/chat/completions", ["FIREWORKS_API_KEY"], "fireworks"),
+  deepinfra: compatibleProvider("https://api.deepinfra.com/v1/openai/chat/completions", ["DEEPINFRA_API_KEY"], "deepinfra"),
+  novita: compatibleProvider("https://api.novita.ai/v3/openai/chat/completions", ["NOVITA_API_KEY"], "novita"),
+  nvidia: compatibleProvider("https://integrate.api.nvidia.com/v1/chat/completions", ["NVIDIA_API_KEY", "NGC_API_KEY"], "nvidia"),
+};
+
+function compatibleProvider(urlOrCloudflare, envKeys, name) {
+  return {
     async call(model, system, user, maxTokens, env) {
-      if (!env.OPENAI_COMPAT_BASE_URL || !env.OPENAI_COMPAT_API_KEY) throw new Error("bai_not_configured");
-      const res = await fetch(`${env.OPENAI_COMPAT_BASE_URL.replace(/\/+$/, "")}/chat/completions`, {
+      const key = envKeys.map((k) => env[k] || "").find(Boolean) || "";
+      if (!key) throw new Error(`${name}_not_configured`);
+      const url = urlOrCloudflare === "cloudflare"
+        ? `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`
+        : urlOrCloudflare;
+      const res = await fetch(url, {
         method: "POST",
-        headers: { authorization: `Bearer ${env.OPENAI_COMPAT_API_KEY}`, "content-type": "application/json" },
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
         body: JSON.stringify({ model, temperature: 0.72, max_tokens: maxTokens, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(90_000),
       });
       const body = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(body?.error?.message ?? `bai_${res.status}`);
+      if (!res.ok) throw new Error(body?.error?.message ?? `${name}_${res.status}`);
       const raw = body?.choices?.[0]?.message?.content;
       const text = Array.isArray(raw) ? raw.map((p) => (typeof p === "string" ? p : String(p?.text ?? ""))).join("") : String(raw ?? "");
-      if (!text.trim()) throw new Error("bai_empty");
+      if (!text.trim()) throw new Error(`${name}_empty`);
       return text;
     },
-  },
-};
+  };
+}
 
 function defaultModels(env) {
   const list = [];
@@ -214,9 +236,22 @@ function defaultModels(env) {
     const models = (env.OPENROUTER_MODELS || env.OPENROUTER_MODEL || "openrouter/free").split(",").map((s) => s.trim()).filter(Boolean);
     for (const model of models.slice(0, 2)) list.push(`openrouter:${model}`);
   }
-  if (env.OPENAI_COMPAT_API_KEY && env.OPENAI_COMPAT_BASE_URL) {
-    const models = (env.OPENAI_COMPAT_MODELS || env.OPENAI_COMPAT_MODEL || "glm-5.3-flash").split(",").map((s) => s.trim()).filter(Boolean);
-    for (const model of models.slice(0, 3)) list.push(`bai:${model}`);
+  const extraConfigured = [
+    ["mistral", "MISTRAL_API_KEY", "MISTRAL_MODEL"],
+    ["cloudflare", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_MODEL"],
+    ["github", "GITHUB_MODELS_TOKEN", "GITHUB_MODEL"],
+    ["cerebras", "CEREBRAS_API_KEY", "CEREBRAS_MODEL"],
+    ["sambanova", "SAMBANOVA_API_KEY", "SAMBANOVA_MODEL"],
+    ["nebius", "NEBIUS_API_KEY", "NEBIUS_MODEL"],
+    ["together", "TOGETHER_API_KEY", "TOGETHER_MODEL"],
+    ["fireworks", "FIREWORKS_API_KEY", "FIREWORKS_MODEL"],
+    ["deepinfra", "DEEPINFRA_API_KEY", "DEEPINFRA_MODEL"],
+    ["novita", "NOVITA_API_KEY", "NOVITA_MODEL"],
+    ["nvidia", "NVIDIA_API_KEY", "NVIDIA_MODEL"],
+  ];
+  for (const [provider, keyEnv, modelEnv] of extraConfigured) {
+    const model = env[modelEnv];
+    if (env[keyEnv] && model) list.push(`${provider}:${model}`);
   }
   return [...new Set(list)];
 }
@@ -231,6 +266,177 @@ function loadPlaywright() {
   try { return require("playwright-core"); } catch { /* resolve workspace package */ }
   const resolved = require.resolve("playwright-core", { paths: [join(ROOT, "verticals", "work-assistant")] });
   return require(resolved);
+}
+
+function loadAxe() {
+  try { return require("axe-core"); } catch { /* optional */ }
+  try { return require(require.resolve("axe-core", { paths: [ROOT] })); } catch { return null; }
+}
+
+/** Real axe-core WCAG A/AA audit injected into the rendered page. */
+async function runAxeAudit(page) {
+  const axe = loadAxe();
+  if (!axe?.source) return { ok: false, error: "axe-core_not_installed", violations: [], seriousCount: 0, score: null };
+  try {
+    await page.evaluate(axe.source);
+    const result = await page.evaluate(async () => {
+      const run = await window.axe.run(document, {
+        runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] },
+      });
+      return {
+        violations: run.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.length })),
+        passes: run.passes.length,
+      };
+    });
+    const seriousCount = result.violations.filter((v) => v.impact === "serious" || v.impact === "critical").reduce((n, v) => n + Math.max(1, v.nodes), 0);
+    const score = Math.max(0, Math.round(100 - result.violations.length * 8 - seriousCount * 6));
+    return { ok: true, violations: result.violations.slice(0, 12), violationCount: result.violations.length, seriousCount, passes: result.passes, score };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error).slice(0, 160), violations: [], seriousCount: 0, score: null };
+  }
+}
+
+/** Real Lighthouse audit against a temporary local HTTP server, desktop form factor. */
+async function runLighthouseAudit(chromePath, htmlPath) {
+  let server = null;
+  let launched = null;
+  try {
+    const lighthouseModule = await import("lighthouse");
+    const lighthouse = lighthouseModule.default ?? lighthouseModule;
+    const lhPath = require.resolve("lighthouse");
+    const chromeLauncher = require(require.resolve("chrome-launcher", { paths: [dirname(lhPath), dirname(dirname(lhPath))] }));
+    const html = readFileSync(htmlPath, "utf8");
+    const http = await import("node:http");
+    server = http.createServer((req, res) => {
+      if (req.url === "/" || req.url?.startsWith("/?")) {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        res.end(html);
+      } else {
+        res.writeHead(404, { "content-type": "text/plain" });
+        res.end("not found");
+      }
+    });
+    await new Promise((resolveListen, rejectListen) => {
+      server.once("error", rejectListen);
+      server.listen(0, "127.0.0.1", resolveListen);
+    });
+    const port = server.address().port;
+    process.env.CHROME_PATH = chromePath;
+    launched = await chromeLauncher.launch({
+      chromePath,
+      chromeFlags: ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars"],
+    });
+    const result = await lighthouse(`http://127.0.0.1:${port}/`, {
+      port: launched.port,
+      output: "json",
+      logLevel: "error",
+      onlyCategories: ["performance", "accessibility", "best-practices", "seo"],
+      formFactor: "desktop",
+      screenEmulation: { mobile: false, width: 1440, height: 1000, deviceScaleFactor: 1, disabled: false },
+      throttlingMethod: "provided",
+    });
+    const lhr = result.lhr ?? result;
+    const cat = (id) => (lhr.categories?.[id]?.score != null ? Math.round(lhr.categories[id].score * 100) : null);
+    const audits = lhr.audits ?? {};
+    const num = (id) => (audits[id]?.numericValue != null ? Math.round(Number(audits[id].numericValue)) : null);
+    const failures = Object.values(audits)
+      .filter((a) => a && a.score !== null && a.score < 0.9 && a.scoreDisplayMode !== "informative" && a.scoreDisplayMode !== "notApplicable" && a.scoreDisplayMode !== "manual")
+      .slice(0, 10)
+      .map((a) => ({ id: a.id, score: a.score, title: a.title }));
+    return {
+      ok: true,
+      scores: { performance: cat("performance"), accessibility: cat("accessibility"), bestPractices: cat("best-practices"), seo: cat("seo") },
+      metrics: { fcpMs: num("first-contentful-paint"), lcpMs: num("largest-contentful-paint"), cls: audits["cumulative-layout-shift"]?.numericValue ?? null, tbtMs: num("total-blocking-time"), speedIndexMs: num("speed-index") },
+      failures,
+    };
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error).slice(0, 200), scores: {}, metrics: {}, failures: [] };
+  } finally {
+    try { if (launched) await launched.kill(); } catch { /* ignore */ }
+    try { if (server) await new Promise((r) => server.close(r)); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * Independent vision-model judge: a different vision model from the generator
+ * scores the rendered desktop screenshot on a design rubric. Optional — never
+ * blocks the deterministic browser lab.
+ */
+async function judgeWithVisionModel(sharp, screenshotPath, candidate, env) {
+  if (!env.OPENROUTER_API_KEY) return { ok: false, error: "openrouter_key_missing" };
+  const norm = (v) => String(v ?? "").toLowerCase().replace(/:free$/i, "").trim();
+  const candidateNorm = norm(candidate.model);
+  const judgeCandidates = [
+    env.VISION_JUDGE_MODEL,
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  ].filter(Boolean);
+  const models = [...new Set(judgeCandidates)].filter((m) => norm(m) !== candidateNorm);
+  if (!models.length) return { ok: false, error: "no_independent_vision_model" };
+  let lastErr = null;
+  let lastJudge = models[0];
+  try {
+    const buffer = await sharp(screenshotPath).resize({ width: 1024, withoutEnlargement: true }).jpeg({ quality: 76 }).toBuffer();
+    const dataUrl = `data:image/jpeg;base64,${buffer.toString("base64")}`;
+    const prompt = [
+      "You are an independent senior web design critic reviewing a website concept preview screenshot.",
+      "Score the desktop screenshot strictly on this rubric, each 0-100:",
+      "- hierarchy: clear visual order, scannable headline/sections",
+      "- typography: readable scale, spacing, consistent type system",
+      "- colourContrast: palette harmony and readable contrast",
+      "- imageryDetail: meaningful category-relevant visuals, not empty placeholder boxes",
+      "- ctaClarity: obvious primary action and contact path",
+      "- overall: holistic visual quality for a real business website",
+      "Return ONLY valid JSON with keys hierarchy, typography, colourContrast, imageryDetail, ctaClarity, overall, notes (short string). No markdown.",
+    ].join("\n");
+    for (const judgeModel of models) {
+      lastJudge = judgeModel;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            headers: { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "content-type": "application/json", "x-title": "MEDYSPACE Independent Vision Judge" },
+            body: JSON.stringify({
+              model: judgeModel,
+              max_tokens: 1800,
+              temperature: 0.2,
+              messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: dataUrl } }] }],
+            }),
+            signal: AbortSignal.timeout(90_000),
+          });
+          const body = await res.json().catch(() => null);
+          if (!res.ok) {
+            lastErr = body?.error?.message ?? `judge_http_${res.status}`;
+            if (res.status === 429 && attempt === 0) { await sleep(4000); continue; }
+            break;
+          }
+          const raw = String(body?.choices?.[0]?.message?.content ?? "");
+          const jsonText = raw.replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
+          const match = jsonText.match(/\{[\s\S]*\}/);
+          if (!match) { lastErr = "judge_invalid_json"; break; }
+          const parsed = JSON.parse(match[0]);
+          const num = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+          const scores = {
+            hierarchy: num(parsed.hierarchy),
+            typography: num(parsed.typography),
+            colourContrast: num(parsed.colourContrast),
+            imageryDetail: num(parsed.imageryDetail),
+            ctaClarity: num(parsed.ctaClarity),
+          };
+          const computed = Math.round(Object.values(scores).reduce((a, b) => a + b, 0) / Object.keys(scores).length);
+          const overall = parsed.overall != null ? num(parsed.overall) : computed;
+          return { ok: true, judgeModel, scores, overall, notes: String(parsed.notes ?? "").slice(0, 400) };
+        } catch (error) {
+          lastErr = String(error?.message ?? error);
+          break;
+        }
+      }
+    }
+    return { ok: false, judgeModel: lastJudge, error: String(lastErr ?? "judge_failed").slice(0, 160) };
+  } catch (error) {
+    return { ok: false, judgeModel: lastJudge, error: String(error?.message ?? error).slice(0, 160) };
+  }
 }
 
 function findChrome(explicit) {
@@ -331,7 +537,7 @@ async function criticScreenshot(sharp, filePath, expectedWidth) {
  * Browser lab: renders one preview in Chromium, captures desktop + reduced-motion
  * mobile screenshots, runs real interaction/accessibility/responsiveness checks.
  */
-async function runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath) {
+async function runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath, opts = {}) {
   const url = pathToFileURL(htmlPath).href;
   const errors = [];
   const collectErrors = (page) => {
@@ -416,6 +622,7 @@ async function runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath) 
     const after = await first.evaluate((el) => el.open);
     faqToggleOk = after !== before;
   }
+  const axe = await runAxeAudit(desktopPage);
   await desktopCtx.close();
 
   const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, reducedMotion: "reduce" });
@@ -429,6 +636,9 @@ async function runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath) 
 
   const desktopCritic = await criticScreenshot(sharp, desktopPath, 1440);
   const mobileCritic = await criticScreenshot(sharp, mobilePath, 390);
+  const lighthouse = opts.lighthouse !== false
+    ? await runLighthouseAudit(opts.chromePath, htmlPath)
+    : { ok: false, error: "disabled", scores: {}, metrics: {}, failures: [] };
   const functionalChecks = [
     desktop.title.trim().length >= 8,
     desktop.h1 === 1,
@@ -463,7 +673,14 @@ async function runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath) 
   ];
   const scoreOf = (checks) => Math.round((checks.filter(Boolean).length / Math.max(1, checks.length)) * 100);
   const functionalScore = scoreOf(functionalChecks);
-  const accessibilityScore = scoreOf(accessibilityChecks);
+  const checkAccessibilityScore = scoreOf(accessibilityChecks);
+  const a11yParts = [
+    { value: checkAccessibilityScore, weight: 0.4 },
+    ...(axe?.ok ? [{ value: axe.score, weight: 0.3 }] : []),
+    ...(lighthouse?.ok && lighthouse.scores?.accessibility != null ? [{ value: lighthouse.scores.accessibility, weight: 0.3 }] : []),
+  ];
+  const a11yWeight = a11yParts.reduce((n, p) => n + p.weight, 0);
+  const accessibilityScore = Math.round(a11yParts.reduce((n, p) => n + p.value * p.weight, 0) / Math.max(1, a11yWeight));
   const usabilityScore = scoreOf(usabilityChecks);
   const mobileOk = mobile.overflow <= 2 && mobile.h1 === 1 && mobile.imagesWithoutAlt === 0 && mobile.revealHidden === 0;
   const responsivenessScore = Math.round(0.6 * (mobileOk ? 100 : 45) + 0.4 * clamp(mobileCritic.score / Math.max(1, desktopCritic.score * 0.85)) * 100);
@@ -472,6 +689,8 @@ async function runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath) 
     mobile: mobileCritic,
     metrics: { desktop, mobile },
     errors,
+    axe,
+    lighthouse,
     functionalChecks,
     accessibilityChecks,
     usabilityChecks,
@@ -479,6 +698,7 @@ async function runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath) 
     themeChanged,
     faqToggleOk,
     functionalScore,
+    checkAccessibilityScore,
     accessibilityScore,
     usabilityScore,
     responsivenessScore,
@@ -559,12 +779,15 @@ async function main() {
         const desktopPath = `${base}--desktop.png`;
         const mobilePath = `${base}--mobile.png`;
         writeFileSync(htmlPath, html, "utf8");
-        const lab = await runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath);
+        const lab = await runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath, { chromePath: chrome, lighthouse: args.lighthouse });
         const desktop = lab.desktop.score;
         const mobile = lab.mobile.score;
-        const visual = Math.round(desktop * 0.6 + mobile * 0.4);
+        const visualBase = Math.round(desktop * 0.6 + mobile * 0.4);
+        const visionJudge = args.visionJudge ? await judgeWithVisionModel(sharp, desktopPath, candidate, ENV) : { ok: false, error: "disabled" };
+        const visual = visionJudge.ok ? Math.round(visualBase * 0.75 + visionJudge.overall * 0.25) : visualBase;
         const qaScores = qa.scores;
-        const performanceScore = Math.round(Number(qaScores.performance));
+        const lhPerf = lab.lighthouse?.ok ? lab.lighthouse.scores?.performance : null;
+        const performanceScore = Math.round(lhPerf != null ? 0.4 * Number(qaScores.performance) + 0.6 * lhPerf : Number(qaScores.performance));
         const reliabilityScore = lab.errors.length === 0 && qa.passed && lab.functionalScore >= 70 ? 100 : qa.passed ? 80 : 40;
         const itemUiUx = Math.round(
           0.58 * visual +
@@ -574,16 +797,18 @@ async function main() {
           0.05 * performanceScore,
         );
         items.push({
-          brief: brief.id, ok: true, uiUx: itemUiUx, visual, desktop, mobile,
+          brief: brief.id, ok: true, uiUx: itemUiUx, visual, visualBase, desktop, mobile,
           qaPassed: qa.passed, qaScores, performanceScore,
           functionalScore: lab.functionalScore, accessibilityScore: lab.accessibilityScore,
+          checkAccessibilityScore: lab.checkAccessibilityScore,
           usabilityScore: lab.usabilityScore, responsivenessScore: lab.responsivenessScore,
           reliabilityScore, themeToggleOk: lab.themeToggleOk, faqToggleOk: lab.faqToggleOk,
           browserErrors: lab.errors, browserMetrics: lab.metrics,
+          axe: lab.axe, lighthouse: lab.lighthouse, visionJudge,
           desktopStats: lab.desktop, mobileStats: lab.mobile,
           latencyMs: Date.now() - itemStart, htmlPath, desktopPath, mobilePath,
         });
-        console.log(`  ${candidate.spec} · ${brief.id}: UI/UX ${itemUiUx} (visual ${visual}; function ${lab.functionalScore}; a11y ${lab.accessibilityScore}; usability ${lab.usabilityScore}; qa ${qa.passed})`);
+        console.log(`  ${candidate.spec} · ${brief.id}: UI/UX ${itemUiUx} (visual ${visual}${visionJudge.ok ? ` incl judge ${visionJudge.overall} by ${visionJudge.judgeModel}` : ""}; function ${lab.functionalScore}; a11y ${lab.accessibilityScore}; usability ${lab.usabilityScore}; perf ${performanceScore}; axe ${lab.axe?.ok ? `${lab.axe.violationCount} issue(s)` : "n/a"}; LH ${lab.lighthouse?.ok ? `perf ${lab.lighthouse.scores.performance} a11y ${lab.lighthouse.scores.accessibility}` : "n/a"}; qa ${qa.passed})`);
       } catch (error) {
         items.push({ brief: brief.id, ok: false, error: String(error?.message ?? error).slice(0, 240), latencyMs: Date.now() - itemStart });
         console.log(`  ${candidate.spec} · ${brief.id}: FAILED (${String(error?.message ?? error).slice(0, 160)})`);
@@ -600,13 +825,13 @@ async function main() {
     const responsivenessScore = Math.round(avg((i) => i.responsivenessScore));
     const functionalScore = Math.round(avg((i) => i.functionalScore));
     const usabilityScore = Math.round(avg((i) => i.usabilityScore));
-    const notes = `Browser lab v2: visual avg ${Math.round(avg((i) => i.visual))} (desktop ${Math.round(avg((i) => i.desktop))}, mobile ${Math.round(avg((i) => i.mobile))}); functional ${functionalScore}; usability ${usabilityScore}; a11y ${accessibilityScore}; responsive ${responsivenessScore}; QA failures ${items.length - ok.length}/${items.length}; avg ${Math.round(avg((i) => i.latencyMs))}ms.`;
+    const notes = `Browser lab v3: visual avg ${Math.round(avg((i) => i.visual))} (pixel ${Math.round(avg((i) => i.visualBase))}; desktop ${Math.round(avg((i) => i.desktop))}, mobile ${Math.round(avg((i) => i.mobile))}); functional ${functionalScore}; usability ${usabilityScore}; a11y ${accessibilityScore}; perf ${performanceScore}; responsive ${responsivenessScore}; QA failures ${items.length - ok.length}/${items.length}; axe issues ${ok.reduce((n, i) => n + Number(i.axe?.violationCount ?? 0), 0)}; vision judge ${ok.filter((i) => i.visionJudge?.ok).length}/${items.length}${ok.find((i) => i.visionJudge?.ok)?.visionJudge?.judgeModel ? ` (${ok.find((i) => i.visionJudge?.ok).visionJudge.judgeModel})` : ""}; avg ${Math.round(avg((i) => i.latencyMs))}ms.`;
     results.push({
       task: "concept.copy", provider: candidate.provider, model: candidate.model,
       uiUxScore, reliabilityScore, accessibilityScore, performanceScore, responsivenessScore,
       functionalScore, usabilityScore,
       sampleCount: briefs.length, latencyMs: Math.round(avg((i) => i.latencyMs)),
-      evaluatorVersion: "concept-lab-v2", notes, active: true,
+      evaluatorVersion: "concept-lab-v3", notes, active: true,
       items, durationMs: Date.now() - startedAt,
     });
     console.log(`=> ${candidate.spec}: UI/UX ${uiUxScore}, reliability ${reliabilityScore}, functional ${functionalScore}, a11y ${accessibilityScore}, usability ${usabilityScore}, mobile ${responsivenessScore}`);
@@ -615,7 +840,7 @@ async function main() {
   await browser.close();
 
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const artifact = { generatedAt: new Date().toISOString(), evaluatorVersion: "concept-lab-v2", briefs: briefs.map((b) => b.id), results };
+  const artifact = { generatedAt: new Date().toISOString(), evaluatorVersion: "concept-lab-v3", briefs: briefs.map((b) => b.id), results };
   const artifactPath = join(args.out, `benchmark-${timestamp}.json`);
   writeFileSync(artifactPath, JSON.stringify(artifact, null, 2), "utf8");
   console.log(`[bench] saved ${artifactPath}`);
@@ -648,7 +873,7 @@ async function main() {
 
   // Also ingest task-level UI/UX benchmark evidence for transparent ranking/confidence bounds.
   const runs = results.filter((r) => r.reliabilityScore > 0).flatMap((r) => r.items.filter((i) => i.ok).map((i) => ({
-    task: "ui_ux", providerKey: r.provider, modelId: r.model, suiteVersion: "concept-lab-v2", status: "completed",
+    task: "ui_ux", providerKey: r.provider, modelId: r.model, suiteVersion: "concept-lab-v3", status: "completed",
     scores: {
       visualDesign: i.visual,
       codeQuality: i.qaScores.structure,
@@ -662,7 +887,13 @@ async function main() {
     overallScore: i.uiUx,
     latencyMs: i.latencyMs,
     criticalFailure: !i.qaPassed || i.functionalScore < 50,
-    metadata: { brief: i.brief, themeToggleOk: i.themeToggleOk, faqToggleOk: i.faqToggleOk, browserErrors: i.browserErrors, evaluatorVersion: "concept-lab-v2" },
+    metadata: {
+      brief: i.brief, themeToggleOk: i.themeToggleOk, faqToggleOk: i.faqToggleOk, browserErrors: i.browserErrors,
+      evaluatorVersion: "concept-lab-v3",
+      axe: i.axe ? { ok: i.axe.ok, violationCount: i.axe.violationCount ?? 0, seriousCount: i.axe.seriousCount ?? 0, violations: i.axe.violations ?? [] } : null,
+      lighthouse: i.lighthouse ? { ok: i.lighthouse.ok, scores: i.lighthouse.scores ?? {}, metrics: i.lighthouse.metrics ?? {}, failures: i.lighthouse.failures ?? [], error: i.lighthouse.error } : null,
+      visionJudge: i.visionJudge ? { ok: i.visionJudge.ok, judgeModel: i.visionJudge.judgeModel ?? null, overall: i.visionJudge.overall ?? null, scores: i.visionJudge.scores ?? null, notes: i.visionJudge.notes ?? null, error: i.visionJudge.error ?? null } : null,
+    },
     completedAt: new Date().toISOString(),
   })));
   if (runs.length) {

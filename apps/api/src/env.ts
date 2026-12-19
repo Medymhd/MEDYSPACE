@@ -65,14 +65,6 @@ export const env = {
   geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.8-flash",
   openrouterApiKey: process.env.OPENROUTER_API_KEY ?? "",
   openrouterModel: process.env.OPENROUTER_MODEL ?? "google/gemma-4-31b-it:free",
-  /** OpenAI-compatible gateway (b.ai) with multiple models for concept routing. */
-  openaiCompatBaseUrl: (process.env.OPENAI_COMPAT_BASE_URL ?? "").replace(/\/+$/, ""),
-  openaiCompatApiKey: process.env.OPENAI_COMPAT_API_KEY ?? "",
-  openaiCompatModels: (process.env.OPENAI_COMPAT_MODELS ?? "glm-5.3-flash,deepseek-v4-flash,qwen3.8-flash")
-    .split(",").map((value) => value.trim()).filter(Boolean),
-  openaiCompatModel: process.env.OPENAI_COMPAT_MODEL ?? "glm-5.3-flash",
-  /** Vision model for screenshot-based concept critiques (optional). */
-  openaiCompatVisionModel: process.env.OPENAI_COMPAT_VISION_MODEL ?? "",
 } as const;
 
 if (env.nodeEnv === "production") {

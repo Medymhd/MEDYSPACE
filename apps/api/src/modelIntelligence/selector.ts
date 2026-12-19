@@ -7,8 +7,7 @@
  * clearly labelled catalogue-fit/unbenchmarked.
  */
 import type { PrismaClient } from "@prisma/client";
-import { configuredProviders } from "../agents/composer.js";
-import { runProviderDiscovery } from "./providers.js";
+import { configuredProviderKeys, runProviderDiscovery } from "./providers.js";
 import { recomputeRankings } from "./ranking.js";
 
 export const FREE_ACCESS_TYPES = ["permanent_free_quota", "limited_free_tier", "trial_credits"] as const;
@@ -163,7 +162,7 @@ export async function selectBestFreeModel(
     discoveryResult = await runProviderDiscovery(db, { providerKeys: opts.scanProviders });
   }
   await recomputeRankings(db, workspaceId, { task });
-  const supportedProviders = configuredProviders().map((p) => p.provider);
+  const supportedProviders = configuredProviderKeys();
   const measured = (await db.modelRanking.findMany({ where: { workspaceId, task }, select: { providerKey: true, modelId: true, overallScore: true, confidenceLow: true, confidenceHigh: true, provisional: true, eligible: true, sampleCount: true } })) as MeasuredRanking[];
   const baseWhere = { active: true, status: "available", freeAccessType: { in: [...FREE_ACCESS_TYPES] }, providerKey: { in: supportedProviders } };
   let endpoints = await db.aiModelEndpoint.findMany({ where: baseWhere as never, orderBy: [{ providerKey: "asc" }, { modelId: "asc" }] });
