@@ -445,12 +445,26 @@ textarea::placeholder {
   font-weight: 650;
   padding: 10px;
   border-bottom: 1px solid var(--line);
+  white-space: normal;
 }
 
 .fd-table td {
   padding: 13px 10px;
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.fd-table th,
+.fd-table td {
+  word-break: normal;
+}
+
+.fd-table .row,
+.fd-table .score-chip,
+.fd-table .fd-pill {
+  white-space: nowrap;
 }
 
 .fd-table tbody tr {

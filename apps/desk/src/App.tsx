@@ -2181,7 +2181,7 @@ export default function App() {
                   <span className="small muted">{live ? "Tap a lead to see contact routes, persona and email status" : "Preview sample · sign in for live clients"}</span>
                 </div>
                 <div className="fd-table-wrap">
-                  <table className="fd-table">
+                  <table className="fd-table fd-table--leads">
                     <thead>
                       <tr><th>Business</th><th>Score</th><th>Category</th><th>Area</th><th>Email</th><th>Stage</th></tr>
                     </thead>

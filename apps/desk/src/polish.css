@@ -143,6 +143,43 @@ button.primary {
   font-weight: 500;
 }
 
+@media (min-width: 761px) and (max-width: 900px) {
+  .sidebar {
+    width: 196px !important;
+    padding: 18px 12px;
+  }
+
+  .sidebar .brand {
+    justify-content: flex-start;
+    padding: 2px 10px 18px;
+  }
+
+  .sidebar .brand b,
+  .sidebar .brand .small {
+    display: block;
+  }
+
+  .nav-item {
+    justify-content: flex-start;
+    padding: 0 12px;
+  }
+}
+
+.fd-table--leads {
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .fd-table--leads th:nth-child(3),
+  .fd-table--leads td:nth-child(3),
+  .fd-table--leads th:nth-child(4),
+  .fd-table--leads td:nth-child(4),
+  .fd-table--leads th:nth-child(5),
+  .fd-table--leads td:nth-child(5) {
+    display: none;
+  }
+}
+
 @media (max-width: 760px) {
   .sidebar {
     display: flex !important;
