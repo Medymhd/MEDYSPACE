@@ -486,6 +486,116 @@ function ThemeToggle({ theme, onToggle }: { theme: Theme; onToggle: () => void }
   );
 }
 
+function NavIcon({ name }: { name: Screen | "more" }) {
+  const common = {
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.8,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true,
+  };
+  switch (name) {
+    case "pipeline":
+      return (
+        <svg {...common}>
+          <path d="M3.5 5.5h17l-6.5 7.5v5l-4 2v-7L3.5 5.5Z" />
+        </svg>
+      );
+    case "candidates":
+      return (
+        <svg {...common}>
+          <circle cx="11" cy="11" r="6.5" />
+          <path d="m16 16 4.5 4.5" />
+        </svg>
+      );
+    case "inbox":
+      return (
+        <svg {...common}>
+          <path d="M4 5.5h16v13H4z" />
+          <path d="M4 12.5h4l2 2.5h4l2-2.5h4" />
+        </svg>
+      );
+    case "approvals":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="m8.5 12.2 2.4 2.4 4.6-5" />
+        </svg>
+      );
+    case "concepts":
+      return (
+        <svg {...common}>
+          <path d="m12 3.5 8.5 5-8.5 5-8.5-5 8.5-5Z" />
+          <path d="m4.5 12.5 7.5 4.4 7.5-4.4" />
+          <path d="m4.5 16 7.5 4.4L19.5 16" />
+        </svg>
+      );
+    case "agents":
+      return (
+        <svg {...common}>
+          <path d="M12 3.5 13.7 9l5.3 1.8-5.3 1.8L12 18l-1.7-5.4L5 10.8 10.3 9 12 3.5Z" />
+          <path d="m18.5 3.5.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2Z" />
+        </svg>
+      );
+    case "campaigns":
+      return (
+        <svg {...common}>
+          <path d="M20.5 3.5 9.5 14.5" />
+          <path d="m20.5 3.5-6.7 17-3.6-6.7-6.7-3.6 17-6.7Z" />
+        </svg>
+      );
+    case "social":
+      return (
+        <svg {...common}>
+          <circle cx="18" cy="5" r="2.5" />
+          <circle cx="6" cy="12" r="2.5" />
+          <circle cx="18" cy="19" r="2.5" />
+          <path d="m8.2 10.7 7.6-4.4M8.2 13.3l7.6 4.4" />
+        </svg>
+      );
+    case "brand":
+      return (
+        <svg {...common}>
+          <path d="M4 20V9.5L12 4l8 5.5V20" />
+          <path d="M9 20v-6h6v6" />
+        </svg>
+      );
+    case "models":
+      return (
+        <svg {...common}>
+          <rect x="7" y="7" width="10" height="10" rx="2" />
+          <path d="M9.5 3.5V7M14.5 3.5V7M9.5 17v3.5M14.5 17v3.5M3.5 9.5H7M3.5 14.5H7M17 9.5h3.5M17 14.5h3.5" />
+        </svg>
+      );
+    case "memory":
+      return (
+        <svg {...common}>
+          <path d="M6.5 4.5h11v16L12 17l-5.5 3.5v-16Z" />
+        </svg>
+      );
+    case "settings":
+      return (
+        <svg {...common}>
+          <path d="M4 7h6M14 7h6M4 17h10M18 17h2M4 12h3M11 12h9" />
+          <circle cx="12" cy="7" r="2" />
+          <circle cx="16" cy="17" r="2" />
+          <circle cx="9" cy="12" r="2" />
+        </svg>
+      );
+    case "more":
+      return (
+        <svg {...common}>
+          <rect x="4" y="4" width="6" height="6" rx="1.5" />
+          <rect x="14" y="4" width="6" height="6" rx="1.5" />
+          <rect x="4" y="14" width="6" height="6" rx="1.5" />
+          <rect x="14" y="14" width="6" height="6" rx="1.5" />
+        </svg>
+      );
+  }
+}
+
 export default function App() {
   const [screen, setScreen] = useState<Screen>("pipeline");
   const [session, setSession] = useState<boolean>(() => Boolean(getToken()));
@@ -2124,6 +2234,7 @@ export default function App() {
                   onClick={() => setScreen(item.id)}
                   title={item.hint}
                 >
+                  <span className="nav-icon" aria-hidden="true"><NavIcon name={item.id} /></span>
                   <span>{item.label}</span>
                 </button>
               ))}
@@ -2147,10 +2258,12 @@ export default function App() {
               onClick={() => setScreen(item.id)}
               title={item.hint}
             >
+              <span className="nav-icon" aria-hidden="true"><NavIcon name={item.id} /></span>
               <span>{item.label}</span>
             </button>
           ))}
           <button className={`nav-item${mobileNavOpen ? " active" : ""}`} type="button" onClick={() => setMobileNavOpen(true)}>
+            <span className="nav-icon" aria-hidden="true"><NavIcon name="more" /></span>
             <span>More</span>
           </button>
         </div>
@@ -2177,8 +2290,11 @@ export default function App() {
                     type="button"
                     onClick={() => { setScreen(item.id); setMobileNavOpen(false); }}
                   >
-                    <span>{item.label}</span>
-                    <span className="small muted">{item.hint}</span>
+                    <span className="nav-icon" aria-hidden="true"><NavIcon name={item.id} /></span>
+                    <span className="mobile-sheet-copy">
+                      <span>{item.label}</span>
+                      <span className="small muted">{item.hint}</span>
+                    </span>
                   </button>
                 ))}
               </div>
