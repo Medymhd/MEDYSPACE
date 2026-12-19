@@ -942,6 +942,7 @@ model ConceptProject {
   briefJson         Json      @default("{}") @map("brief_json")
   storyboardJson    Json      @default("{}") @map("storyboard_json")
   tokensJson        Json      @default("{}") @map("tokens_json")
+  copyJson          Json      @default("{}") @map("copy_json")
   modelRoutingJson  Json      @default("{}") @map("model_routing_json")
   memoryJson        Json      @default("{}") @map("memory_json")
   similarityJson    Json      @default("{}") @map("similarity_json")
@@ -957,6 +958,35 @@ model ConceptProject {
   @@index([workspaceId, leadId])
   @@index([workspaceId, category])
   @@map("concept_projects")
+}
+
+/// Immutable snapshot of a concept project before a revision/restore.
+model ConceptRevision {
+  id               String   @id @default(uuid())
+  workspaceId      String   @map("workspace_id")
+  projectId        String   @map("project_id")
+  version          Int
+  title            String
+  artDirection     String   @map("art_direction")
+  signatureMoment  String   @map("signature_moment")
+  tier             String   @default("signature")
+  storyboardJson   Json     @default("{}") @map("storyboard_json")
+  tokensJson       Json     @default("{}") @map("tokens_json")
+  copyJson         Json     @default("{}") @map("copy_json")
+  modelRoutingJson Json     @default("{}") @map("model_routing_json")
+  memoryJson       Json     @default("{}") @map("memory_json")
+  similarityJson   Json     @default("{}") @map("similarity_json")
+  qaJson           Json     @default("{}") @map("qa_json")
+  feedbackJson     Json     @default("{}") @map("feedback_json")
+  previewHtml      String   @default("") @map("preview_html")
+  instruction      String?
+  reason           String?
+  createdBy        String?  @map("created_by")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([projectId, version])
+  @@index([workspaceId, projectId])
+  @@map("concept_revisions")
 }
 
 /// Progress of the daily screening queue shown in the Desk.

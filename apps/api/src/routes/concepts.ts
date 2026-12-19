@@ -5,7 +5,7 @@
  * Nothing here sends anything to a lead. Approval only marks a concept as
  * approved-to-share; sharing remains a separate explicit action.
  */
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { prepareUploadImage } from "@app/ai-runtime";
 import { completeWithChain, completeWithModel, configuredProviders, type ConfiguredProvider } from "../agents/composer.js";
@@ -113,6 +113,24 @@ function compactProject(row: Record<string, unknown>) {
   };
 }
 
+function compactRevision(row: Record<string, unknown>) {
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    version: row.version,
+    title: row.title,
+    artDirection: row.artDirection,
+    signatureMoment: row.signatureMoment,
+    tier: row.tier,
+    instruction: row.instruction ?? null,
+    reason: row.reason ?? null,
+    qaJson: row.qaJson ?? {},
+    createdBy: row.createdBy ?? null,
+    createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt ?? null,
+    hasPreview: Boolean(String(row.previewHtml ?? "").length),
+  };
+}
+
 function briefList(value: unknown, max = 12, itemMax = 120): string[] | null {
   if (typeof value === "string") {
     const vals = value.split(/[,;\n]/).map((v) => v.trim().slice(0, itemMax)).filter(Boolean).slice(0, max);
@@ -135,8 +153,10 @@ async function generateConceptCopy(input: {
   directionLabel: string;
   directionMood: string;
   route: ModelSelection;
-}): Promise<{ copy: ConceptCopy; routeUsed: ModelSelection; status: "model" | "fallback_chain" | "fallback_deterministic"; error?: string }> {
-  const fallback = buildFallbackCopy({ business: input.business, category: input.category, city: input.city });
+  previousCopy?: ConceptCopy | null;
+  revisionInstruction?: string | null;
+}): Promise<{ copy: ConceptCopy; routeUsed: ModelSelection; status: "model" | "fallback_chain" | "fallback_deterministic" | "fallback_previous"; error?: string }> {
+  const fallback = input.previousCopy ?? buildFallbackCopy({ business: input.business, category: input.category, city: input.city });
   const { system, user } = buildConceptCopyPrompts({
     business: input.business,
     category: input.category,
@@ -148,6 +168,8 @@ async function generateConceptCopy(input: {
     bannedClaims: input.bannedClaims,
     directionLabel: input.directionLabel,
     directionMood: input.directionMood,
+    previousCopy: input.previousCopy ?? null,
+    revisionInstruction: input.revisionInstruction ?? null,
   });
 
   if (input.route.provider && input.route.model) {
@@ -184,9 +206,58 @@ async function generateConceptCopy(input: {
       };
     }
   } catch (error) {
-    return { copy: fallback, routeUsed: input.route, status: "fallback_deterministic", error: String((error as Error)?.message ?? error).slice(0, 160) };
+    return { copy: fallback, routeUsed: input.route, status: input.previousCopy ? "fallback_previous" : "fallback_deterministic", error: String((error as Error)?.message ?? error).slice(0, 160) };
   }
-  return { copy: fallback, routeUsed: input.route, status: "fallback_deterministic" };
+  return { copy: fallback, routeUsed: input.route, status: input.previousCopy ? "fallback_previous" : "fallback_deterministic" };
+}
+
+async function snapshotConceptProject(
+  db: PrismaClient,
+  project: Record<string, unknown>,
+  opts: { reason: string; instruction?: string | null; createdBy?: string | null },
+) {
+  const projectId = String(project.id);
+  const last = await db.conceptRevision.findFirst({ where: { projectId }, orderBy: { version: "desc" }, select: { version: true } });
+  const version = (last?.version ?? 0) + 1;
+  const existingCopy = asRecord(project.copyJson);
+  const snapshotCopy = typeof existingCopy.headline === "string" && Array.isArray(existingCopy.services)
+    ? existingCopy
+    : buildFallbackCopy({
+        business: str(project.business, 160) || "Business",
+        category: project.category != null ? str(project.category, 120) : null,
+        city: project.city != null ? str(project.city, 120) : null,
+      });
+  return db.conceptRevision.create({
+    data: {
+      workspaceId: String(project.workspaceId),
+      projectId,
+      version,
+      title: str(project.title, 240) || "Untitled concept",
+      artDirection: str(project.artDirection, 60) || "monochrome_precision",
+      signatureMoment: str(project.signatureMoment, 60) || "spatial_orbit",
+      tier: str(project.tier, 30) || "signature",
+      storyboardJson: (project.storyboardJson ?? {}) as never,
+      tokensJson: (project.tokensJson ?? {}) as never,
+      copyJson: snapshotCopy as never,
+      modelRoutingJson: (project.modelRoutingJson ?? {}) as never,
+      memoryJson: (project.memoryJson ?? {}) as never,
+      similarityJson: (project.similarityJson ?? {}) as never,
+      qaJson: (project.qaJson ?? {}) as never,
+      feedbackJson: (project.feedbackJson ?? {}) as never,
+      previewHtml: String(project.previewHtml ?? ""),
+      instruction: opts.instruction ?? null,
+      reason: opts.reason,
+      createdBy: opts.createdBy ?? "owner",
+    },
+  });
+}
+
+function previewSecurityHeaders(reply: FastifyReply): FastifyReply {
+  return reply
+    .header("content-type", "text/html; charset=utf-8")
+    .header("x-content-type-options", "nosniff")
+    .header("referrer-policy", "no-referrer")
+    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
 }
 
 export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
@@ -591,6 +662,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
           assets: previewAssets.map((a) => ({ id: a.id, kind: a.kind, filename: a.filename, width: a.width, height: a.height })),
         } as never,
         storyboardJson: storyboard as never,
+        copyJson: copy as never,
         tokensJson: tokens as never,
         modelRoutingJson: {
           scorecardHealth: scoreBoardHealth(scoreRows),
@@ -667,6 +739,207 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
       .header("referrer-policy", "no-referrer")
       .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
       .send(row.previewHtml);
+  });
+
+  /** Revise an existing concept using owner instruction + conversation/project memory. Creates a new unapproved draft. */
+  app.post("/v1/concepts/projects/:id/revise", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const project = await db.conceptProject.findFirst({ where: { id, workspaceId } });
+    if (!project) return reply.status(404).send({ error: "concept_not_found" });
+    const instruction = str(body.instruction, 1200);
+    if (!instruction) return reply.status(400).send({ error: "instruction_required", hint: "Describe what to change, e.g. shorter hero, warmer tone, different section order." });
+
+    const requestedDirection = str(body.artDirection, 60);
+    const requestedMoment = str(body.signatureMoment, 60);
+    const directionKey = isArtDirectionKey(requestedDirection) ? requestedDirection : project.artDirection;
+    const momentKey = isSignatureMomentKey(requestedMoment) ? requestedMoment : project.signatureMoment;
+    if (!isArtDirectionKey(directionKey) || !isSignatureMomentKey(momentKey)) {
+      return reply.status(400).send({ error: "invalid_direction" });
+    }
+    const requestedTier = str(body.tier, 30);
+    const tier = requestedTier === "flagship" ? "flagship" : requestedTier === "signature" ? "signature" : project.tier === "flagship" ? "flagship" : "signature";
+    const direction = ART_DIRECTIONS[directionKey]!;
+
+    const brief = asRecord(project.briefJson);
+    const business = str(brief.business, 160) || project.business;
+    const category = str(brief.category, 120) || project.category || null;
+    const city = str(brief.city, 120) || project.city || null;
+    const summary = str(brief.summary, 400);
+    const findings = (Array.isArray(brief.findings) ? brief.findings : []).map((v) => str(v, 240)).filter(Boolean).slice(0, 6);
+    const evidence = (Array.isArray(brief.evidence) ? brief.evidence : []).map((v) => str(v, 280)).filter(Boolean).slice(0, 5);
+    const email = str(brief.email, 160) || null;
+    const phone = str(brief.phone, 60) || null;
+    const website = str(brief.website, 300) || null;
+
+    const existingCopyRaw = asRecord(project.copyJson);
+    const previousCopy = typeof existingCopyRaw.headline === "string" && Array.isArray(existingCopyRaw.services)
+      ? (existingCopyRaw as unknown as ConceptCopy)
+      : null;
+
+    const routing = asRecord(project.modelRoutingJson);
+    const tasks = asRecord(routing.tasks);
+    let route = tasks["concept.copy"] as ModelSelection | undefined;
+    if (!route || typeof route !== "object") {
+      const scoreRows = (await db.conceptModelScore.findMany({ where: { workspaceId } })) as unknown as ConceptModelScoreRow[];
+      route = selectBestModel("concept.copy", scoreRows, { available: availableConceptProviders() });
+    }
+    const profile = await loadProfile(db, workspaceId).catch(() => null);
+    const generated = await generateConceptCopy({
+      business, category, city, summary, findings, evidence,
+      tone: profile?.tone ?? [], bannedClaims: profile?.bannedClaims ?? [],
+      directionLabel: direction.label, directionMood: direction.mood,
+      route: route as ModelSelection,
+      previousCopy,
+      revisionInstruction: instruction,
+    });
+    const copy = generated.copy;
+    const routeUsed: ModelSelection = {
+      ...generated.routeUsed,
+      notes: `${generated.routeUsed.notes} Revised with owner instruction (${generated.status}).`,
+    };
+
+    const snapshot = await snapshotConceptProject(db, project as unknown as Record<string, unknown>, {
+      reason: "before_revision",
+      instruction,
+      createdBy: (req as unknown as { user?: { userId?: string } }).user?.userId ?? "owner",
+    });
+
+    const selectedAssetIds = asArray(body.assetIds).map((v) => str(v, 80)).filter(Boolean).slice(0, 12);
+    let assetRows = selectedAssetIds.length
+      ? await db.conceptAsset.findMany({ where: { workspaceId, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
+      : await db.conceptAsset.findMany({ where: { workspaceId, projectId: id }, orderBy: { createdAt: "asc" }, take: 12 });
+    if (!assetRows.length && project.leadId) {
+      assetRows = await db.conceptAsset.findMany({ where: { workspaceId, leadId: project.leadId }, orderBy: { createdAt: "asc" }, take: 12 });
+    }
+    const orderedAssets = [...assetRows].sort((a, b) => (Number(b.kind === "logo") - Number(a.kind === "logo")) || a.createdAt.getTime() - b.createdAt.getTime());
+    const previewAssets = orderedAssets.slice(0, 8).map((a) => ({
+      id: a.id, kind: a.kind, filename: a.filename, width: a.width, height: a.height,
+      dataUrl: `data:${a.mimeType || "image/webp"};base64,${Buffer.from(a.data).toString("base64")}`,
+    }));
+    const html = buildConceptPreviewHtml({
+      business, category, city, email, phone, website, direction, momentKey, copy,
+      conceptLabel: "Concept preview · revised", tier, assets: previewAssets,
+    });
+    const qa = inspectConceptPreview(html, copy, momentKey, { tier, assetCount: previewAssets.length });
+    const storyboard = {
+      order: ["hero", "statement", "services", "approach", "editorial_band", "contact", "footer"],
+      sectionLibrary: SECTION_LIBRARY.map((s) => s.key),
+      signatureMoment: momentKey,
+      signatureMomentLabel: SIGNATURE_MOMENTS[momentKey]!.label,
+      hero: { headline: copy.headline, headlineAccent: copy.headlineAccent, subheadline: copy.subheadline, cta: copy.primaryCta },
+      services: copy.services,
+      approach: copy.approach,
+      direction: directionKey,
+      layout: { heroAlign: direction.hero.align, reveal: direction.motion.reveal, pace: direction.motion.pace, cards: copy.services.length, steps: copy.approach.length },
+    };
+    const tokens = {
+      direction: directionKey,
+      fonts: { display: direction.fonts.display, body: direction.fonts.body, mono: direction.fonts.mono ?? null },
+      palette: direction.palette, shape: direction.shape, motion: direction.motion, motifs: direction.motifs,
+    };
+    const prevFeedback = asRecord(project.feedbackJson);
+    const nextFeedback = {
+      ...prevFeedback,
+      lastRevisionInstruction: instruction,
+      lastRevisedAt: new Date().toISOString(),
+      revisionCount: Number(prevFeedback.revisionCount ?? 0) + 1,
+    };
+    const updated = await db.conceptProject.update({
+      where: { id },
+      data: {
+        business, category, city,
+        title: `${business} — ${copy.headline} ${copy.headlineAccent}`.replace(/\s+/g, " ").trim(),
+        artDirection: directionKey, signatureMoment: momentKey, tier,
+        status: "draft", shareStatus: "not_shared", approvedAt: null, approvedBy: null,
+        copyJson: copy as never,
+        storyboardJson: storyboard as never,
+        tokensJson: tokens as never,
+        modelRoutingJson: {
+          ...routing,
+          tasks: { ...tasks, "concept.copy": routeUsed },
+          revision: { instruction, directionKey, momentKey, generatedAt: new Date().toISOString(), snapshotVersion: snapshot.version },
+        } as never,
+        qaJson: qa as never,
+        feedbackJson: nextFeedback as never,
+        previewHtml: html,
+      },
+    });
+    if (previewAssets.length) {
+      await db.conceptAsset.updateMany({ where: { workspaceId, id: { in: previewAssets.map((a) => a.id) } }, data: { projectId: id } }).catch(() => null);
+    }
+    return reply.send({
+      project: compactProject(updated as unknown as Record<string, unknown>),
+      revision: compactRevision(snapshot as unknown as Record<string, unknown>),
+      copyGenerationStatus: generated.status,
+      note: "Revised concept saved as a new draft. Owner approval is required again before sharing; nothing was auto-sent.",
+    });
+  });
+
+  /** Version history for one concept project (newest first). */
+  app.get("/v1/concepts/projects/:id/revisions", async (req, reply) => {
+    const workspaceId = workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const project = await db.conceptProject.findFirst({ where: { id, workspaceId }, select: { id: true } });
+    if (!project) return reply.status(404).send({ error: "concept_not_found" });
+    const rows = await db.conceptRevision.findMany({ where: { workspaceId, projectId: id }, orderBy: { version: "desc" }, take: 50 });
+    return reply.send({ revisions: rows.map((row) => compactRevision(row as unknown as Record<string, unknown>)) });
+  });
+
+  /** Raw HTML of a historical revision (owner-only). */
+  app.get("/v1/concepts/projects/:id/revisions/:version/preview", async (req, reply) => {
+    const workspaceId = workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const version = Number((req.params as { version?: string })?.version);
+    if (!Number.isFinite(version) || version < 1) return reply.status(400).send({ error: "invalid_version" });
+    const row = await db.conceptRevision.findFirst({ where: { workspaceId, projectId: id, version: Math.round(version) }, select: { previewHtml: true } });
+    if (!row) return reply.status(404).send({ error: "revision_not_found" });
+    return previewSecurityHeaders(reply).send(row.previewHtml);
+  });
+
+  /** Restore a historical revision into the project as a fresh unapproved draft. */
+  app.post("/v1/concepts/projects/:id/revisions/:version/restore", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const version = Number((req.params as { version?: string })?.version);
+    if (!Number.isFinite(version) || version < 1) return reply.status(400).send({ error: "invalid_version" });
+    const project = await db.conceptProject.findFirst({ where: { id, workspaceId } });
+    if (!project) return reply.status(404).send({ error: "concept_not_found" });
+    const revision = await db.conceptRevision.findFirst({ where: { workspaceId, projectId: id, version: Math.round(version) } });
+    if (!revision) return reply.status(404).send({ error: "revision_not_found" });
+    await snapshotConceptProject(db, project as unknown as Record<string, unknown>, {
+      reason: `before_restore_v${revision.version}`,
+      createdBy: (req as unknown as { user?: { userId?: string } }).user?.userId ?? "owner",
+    });
+    const currentFeedback = asRecord(project.feedbackJson);
+    const feedback = {
+      ...asRecord(revision.feedbackJson),
+      ...(currentFeedback.outcome ? { outcome: currentFeedback.outcome, outcomeAt: currentFeedback.outcomeAt } : {}),
+      restoredAt: new Date().toISOString(),
+      restoredFromVersion: revision.version,
+    };
+    const updated = await db.conceptProject.update({
+      where: { id },
+      data: {
+        title: revision.title, artDirection: revision.artDirection, signatureMoment: revision.signatureMoment, tier: revision.tier,
+        storyboardJson: revision.storyboardJson as never, tokensJson: revision.tokensJson as never,
+        copyJson: revision.copyJson as never, modelRoutingJson: revision.modelRoutingJson as never,
+        memoryJson: revision.memoryJson as never, similarityJson: revision.similarityJson as never,
+        qaJson: revision.qaJson as never, feedbackJson: feedback as never, previewHtml: revision.previewHtml,
+        status: "draft", shareStatus: "not_shared", approvedAt: null, approvedBy: null,
+      },
+    });
+    return reply.send({
+      project: compactProject(updated as unknown as Record<string, unknown>),
+      restoredVersion: revision.version,
+      note: "Revision restored as a new draft. Owner approval is required again before sharing.",
+    });
   });
 
   /** Static design system metadata for the studio UI. */

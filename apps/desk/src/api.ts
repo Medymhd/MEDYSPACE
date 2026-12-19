@@ -841,6 +841,22 @@ export interface ConceptProject {
   hasPreview?: boolean;
 }
 
+export interface ConceptRevision {
+  id: string;
+  projectId: string;
+  version: number;
+  title: string;
+  artDirection: string;
+  signatureMoment: string;
+  tier: string;
+  instruction?: string | null;
+  reason?: string | null;
+  qaJson?: { passed?: boolean; checks?: Array<{ id: string; label: string; passed: boolean; detail: string }> };
+  createdBy?: string | null;
+  createdAt?: string | null;
+  hasPreview: boolean;
+}
+
 export interface ConceptSignatureMomentOption {
   key: string;
   label: string;
@@ -911,6 +927,50 @@ export async function generateConceptProject(input: {
   } catch {
     return { error: "network_error" };
   }
+}
+
+export async function listConceptRevisions(projectId: string): Promise<ConceptRevision[] | null> {
+  const data = await request<{ revisions: ConceptRevision[] }>(`/v1/concepts/projects/${encodeURIComponent(projectId)}/revisions?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.revisions ?? null;
+}
+
+export async function reviseConceptProject(projectId: string, input: { instruction: string; artDirection?: string; signatureMoment?: string; tier?: "signature" | "flagship" }): Promise<{ project?: ConceptProject; revision?: ConceptRevision; note?: string; copyGenerationStatus?: string; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/revise`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), ...input }),
+    });
+    const data = (await res.json().catch(() => null)) as { project?: ConceptProject; revision?: ConceptRevision; note?: string; copyGenerationStatus?: string; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? { error: "revision_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function restoreConceptRevision(projectId: string, version: number): Promise<{ project?: ConceptProject; restoredVersion?: number; note?: string; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(String(version))}/restore`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws() }),
+    });
+    const data = (await res.json().catch(() => null)) as { project?: ConceptProject; restoredVersion?: number; note?: string; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? { error: "restore_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export function conceptRevisionPreviewUrl(projectId: string, version: number): string | null {
+  if (!API_URL) return null;
+  const token = getToken();
+  if (!token) return null;
+  return `${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(String(version))}/preview?workspaceId=${encodeURIComponent(ws())}&token=${encodeURIComponent(token)}`;
 }
 
 export async function approveConceptProject(id: string, approved: boolean, notes?: string): Promise<{ project?: ConceptProject; note?: string; error?: string }> {
