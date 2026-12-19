@@ -180,7 +180,7 @@ async function draftSendGuard(
       ? db.deskMessage.findMany({
           where: { threadId: { in: threadIds }, direction: "inbound" },
           orderBy: { sentAt: "desc" },
-          take: 1,
+          take: 30,
         })
       : Promise.resolve([]),
     db.deskDraft.findMany({
@@ -190,7 +190,15 @@ async function draftSendGuard(
     }),
   ]);
 
-  const inbound = inboundRows[0];
+  // Automated acknowledgements/OOO/bounces are not human replies and must not
+  // block or justify sending a reply. Legacy rows without the flag are checked
+  // by content too.
+  const looksAutomated = (row: DbRow): boolean => {
+    if (row.isAutomated === true) return true;
+    const body = String(row.body ?? "").slice(0, 1400);
+    return /reference\s+(?:number|no\.?|#)\s+for this\s+(?:matter|request|enquiry|inquiry|email|issue|case)|thank you for contacting[\s\S]{0,200}(?:reference|ticket|case|team will|get back)|this is an? (?:automat(?:ed|ic)|auto[- ]?generated)|out of (?:the )?office|do not reply to this\s+(?:e-?mail|message)|mailbox is not monitored|we (?:have )?received your (?:email|message|enquiry|inquiry|request|application)|\bticket\s+(?:has been|was)\s+(?:created|opened)/i.test(body);
+  };
+  const inbound = inboundRows.find((row) => !looksAutomated(row));
   const outbound = outboundRows[0];
   const fallbackSent = !outbound
     ? sentDrafts.find((d) => String(d.id) !== String(draft.id))
@@ -213,6 +221,20 @@ async function draftSendGuard(
   }
   const awaitingReply = lastOutboundAt > 0 && (lastInboundAt === 0 || lastOutboundAt > lastInboundAt);
   const kind = str(draft.kind) || "new";
+  if (kind === "reply") {
+    if (!(lastInboundAt > 0 && lastInboundAt > lastOutboundAt)) {
+      return {
+        error: "no_human_reply",
+        hint: "There is no newer human reply to answer. Automated acknowledgements, out-of-office replies and bounces are not treated as replies.",
+      };
+    }
+    if (lastOutboundAt > 0 && draftCreatedAt > 0 && draftCreatedAt < lastOutboundAt) {
+      return {
+        error: "stale_reply",
+        hint: "This reply draft predates your latest message. Draft a fresh in-thread reply from the latest human message.",
+      };
+    }
+  }
   if (awaitingReply && kind !== "follow_up") {
     return {
       error: "awaiting_reply",

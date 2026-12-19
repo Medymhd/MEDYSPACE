@@ -10,11 +10,14 @@ import type { PrismaClient } from "@prisma/client";
 import { loadProfile } from "./profile.js";
 import {
   dueFollowUpStep,
+  loadConversationHistory,
   loadConversationState,
+  loadLatestHumanInbound,
   rejectOpenEmailDrafts,
   singleOpenEmailDraft,
 } from "./lifecycle.js";
 import { followUpTemplate, type OutreachFinding } from "./outreach.js";
+import { classifyReply, draftConversationReply } from "./conversation.js";
 import type { Persona } from "./persona.js";
 import { isEmailSuppressed } from "./suppression.js";
 
@@ -201,6 +204,11 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     signature: profile.signature,
     offers: profile.offers,
   };
+  const facts = await db.workspaceFact.findMany({
+    where: { workspaceId, active: true },
+    orderBy: [{ kind: "asc" }, { title: "asc" }],
+    take: 40,
+  });
   const leads = await db.deskLead.findMany({
     where: { workspaceId, stage: { notIn: ["Won", "Lost"] } },
     orderBy: { createdAt: "asc" },
@@ -276,20 +284,96 @@ export async function runPipeline(db: PrismaClient, workspaceId: string) {
     }
 
     // Never create cold first-touch drafts here: new outreach is grounded and
-    // created on purpose. The pipeline only answers replies and follows up.
+    // created on purpose. The pipeline only answers real human replies and
+    // follows up. Replies use the conversation model + history + memory; never
+    // a stale template and never an automated acknowledgement.
     if (state.needsReply) {
+      const inbound = await loadLatestHumanInbound(db, workspaceId, lead.id);
+      if (!inbound) {
+        stats.skippedAwaitingReply += 1;
+        if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
+        continue;
+      }
+      const replyClass = classifyReply(inbound.body);
+      if (replyClass.automated) {
+        stats.skippedAwaitingReply += 1;
+        if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
+        continue;
+      }
+      if (replyClass.suppress) {
+        await db.deskLead.update({ where: { id: lead.id }, data: { optOut: true, escalated: false, escalationReason: null } });
+        await rejectOpenEmailDrafts(db, workspaceId, lead.id);
+        stats.skippedOptOut += 1;
+        continue;
+      }
+      if (replyClass.stop) {
+        await db.deskLead.update({ where: { id: lead.id }, data: { stage: "Lost", escalated: false, escalationReason: null } });
+        await rejectOpenEmailDrafts(db, workspaceId, lead.id);
+        continue;
+      }
       const field = nextQuestion(lead);
-      const reply = receptionReplyDraft({
+      const qualification = (lead.qualificationJson ?? {}) as Qualification & { persona?: unknown };
+      const recon = (qualification.recon ?? {}) as Record<string, unknown>;
+      const evidence = Array.isArray(recon.evidenceClaims)
+        ? recon.evidenceClaims.filter((c): c is string => typeof c === "string" && c.trim().length > 0).slice(0, 8)
+        : [];
+      const findings: OutreachFinding[] = Array.isArray(recon.findings)
+        ? recon.findings
+            .filter((f): f is Record<string, unknown> => typeof f === "object" && f !== null)
+            .map((f) => ({
+              code: typeof f.code === "string" ? f.code : undefined,
+              title: typeof f.title === "string" ? f.title : undefined,
+              category: typeof f.category === "string" ? f.category : undefined,
+              severity: typeof f.severity === "string" ? f.severity : undefined,
+              plainImpact: typeof f.plainImpact === "string" ? f.plainImpact : undefined,
+              claim: typeof f.claim === "string" ? f.claim : undefined,
+            }))
+        : [];
+      const persona = qualification.persona && typeof qualification.persona === "object"
+        ? (qualification.persona as Persona)
+        : null;
+      const history = await loadConversationHistory(db, workspaceId, lead.id, { limit: 10 });
+      const reply = await draftConversationReply({
         business: lead.business,
-        subject: state.lastInboundSubject ?? "",
-        field,
-        identity,
+        contactName: lead.contactName ?? null,
+        category: lead.category ?? null,
+        area: lead.area ?? null,
+        website: lead.website ?? null,
+        inboundSubject: inbound.subject ?? state.lastInboundSubject ?? null,
+        inboundBody: inbound.body,
+        classification: replyClass,
+        nextQuestion: field?.question ?? null,
+        profile: {
+          companyName: profile.companyName,
+          description: profile.description,
+          offers: profile.offers,
+          website: profile.website,
+          signature: profile.signature,
+          bookingLink: profile.bookingLink,
+        },
+        facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
+        evidence,
+        findings,
+        offer: typeof recon.offer === "string" ? recon.offer : null,
+        rationale: typeof recon.rationale === "string" ? recon.rationale : null,
+        summary: typeof recon.summary === "string" ? recon.summary : null,
+        persona,
+        opportunityScore: typeof recon.opportunity === "number" ? recon.opportunity : null,
+        websiteScore: typeof recon.websiteScore === "number" ? recon.websiteScore : null,
+        accountTier: typeof recon.accountTier === "string" ? recon.accountTier : null,
+        history,
+        knownQualification: qualification as unknown as Record<string, unknown>,
       });
+      if (reply.fallbackReason === "automated_not_a_reply") {
+        stats.skippedAwaitingReply += 1;
+        if (Object.keys(update).length) await db.deskLead.update({ where: { id: lead.id }, data: update });
+        continue;
+      }
       await db.deskDraft.create({
         data: {
           workspaceId,
           leadId: lead.id,
-          threadId: state.lastInboundThreadId,
+          threadId: inbound.threadId ?? state.lastInboundThreadId,
           channel,
           subject: reply.subject,
           body: reply.body,

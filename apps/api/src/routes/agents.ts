@@ -8,6 +8,7 @@ import { detectPersona } from "../agents/persona.js";
 import { loadActivePlaybook, loadProfile } from "../agents/profile.js";
 import { isEmailSuppressed } from "../agents/suppression.js";
 import { classifyReply, draftConversationReply } from "../agents/conversation.js";
+import { repairAutomatedInbox } from "../agents/automatedInboxRepair.js";
 import {
   loadAutopilotPolicy,
   policyDayBounds,
@@ -17,7 +18,9 @@ import {
 import { resendSender } from "../integrations/resend.js";
 import {
   dueFollowUpStep,
+  loadConversationHistory,
   loadConversationState,
+  loadLatestHumanInbound,
   rejectOpenEmailDrafts,
   singleOpenEmailDraft,
   type DraftKind,
@@ -64,15 +67,25 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
     const workspaceId = env.intakeWorkspace || env.telegramWorkspace;
     if (!workspaceId) return reply.status(409).send({ error: "no_workspace_configured" });
 
+    const repaired = await repairAutomatedInbox(db, workspaceId);
     const result = await runPipeline(db, workspaceId);
     const sender = env.resendApiKey ? resendSender(env.resendApiKey, env.emailFrom, env.emailReplyTo) : null;
     const autopilot = await runAutopilot(db, workspaceId, sender);
     const sentAnything = autopilot.stats.mode !== "manual";
     return reply.send({
-      stats: { ...result.stats, autopilot: autopilot.stats },
+      stats: { ...result.stats, autopilot: autopilot.stats, repairedAutomatedMessages: repaired.flaggedMessages },
       summary: sentAnything ? `${result.summary} ${autopilot.summary}` : result.summary,
       autopilot: { mode: autopilot.policy.mode, stats: autopilot.stats, summary: autopilot.summary },
     });
+  });
+
+  /** One-time/idempotent workspace repair: flag legacy automated inbound notices, restore stages and reject stale reply drafts. */
+  app.post("/v1/agents/repair-automated", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const repaired = await repairAutomatedInbox(db, workspaceId);
+    return reply.send({ ok: true, repaired });
   });
 
   /**
@@ -146,18 +159,11 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
           .filter((line) => line.length > 24)
           .slice(0, 5);
 
-    // Read the latest inbound reply (if any) to adapt tone to who is reading.
-    const leadThreads = await db.deskThread.findMany({
-      where: { workspaceId, leadId: lead.id },
-      select: { id: true },
-      take: 20,
-    });
-    const threadIds = leadThreads.map((t) => t.id);
-    const latestInbound = threadIds.length
-      ? await db.deskMessage.findFirst({
-          where: { threadId: { in: threadIds }, direction: "inbound" },
-          orderBy: { sentAt: "desc" },
-        })
+    // Read the latest HUMAN inbound reply (automated acks/OOO/bounces are
+    // excluded) to adapt tone to who is reading and ground the reply.
+    const latestHumanInbound = await loadLatestHumanInbound(db, workspaceId, lead.id);
+    const latestInbound = latestHumanInbound
+      ? { body: latestHumanInbound.body, threadId: latestHumanInbound.threadId, subject: latestHumanInbound.subject }
       : null;
     // Only human communication (inbound replies / last message) tells us how
     // technical the reader is. Recon notes contain machine claims and must not
@@ -236,8 +242,18 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
       agentId = "reception";
       threadId = state.lastInboundThreadId;
       const field = missingFields(lead)[0] ?? null;
-      const inboundBody = latestInbound?.body ?? (typeof qualification.lastMessage === "string" ? qualification.lastMessage : "");
+      const inboundBody = latestInbound?.body ?? "";
       replyClassification = classifyReply(inboundBody);
+      if (!inboundBody || replyClassification.automated) {
+        await db.deskLead.update({
+          where: { id: lead.id },
+          data: { escalated: true, escalationReason: "no_human_inbound_to_reply_to" },
+        });
+        return reply.status(409).send({
+          error: "no_human_inbound",
+          hint: "There is no human reply to answer (automated acknowledgements are ignored). Nothing was drafted.",
+        });
+      }
       if (replyClassification.suppress) {
         await db.deskLead.update({
           where: { id: lead.id },
@@ -254,13 +270,14 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
         await rejectOpenEmailDrafts(db, workspaceId, lead.id);
         return reply.status(409).send({ error: "lead_not_interested", hint: "The lead declined. Open drafts were rejected." });
       }
+      const history = await loadConversationHistory(db, workspaceId, lead.id, { limit: 10 });
       drafted = await draftConversationReply({
         business: lead.business,
         contactName: lead.contactName ?? null,
         category: lead.category ?? null,
         area: lead.area ?? null,
         website: lead.website ?? null,
-        inboundSubject: state.lastInboundSubject ?? null,
+        inboundSubject: latestInbound?.subject ?? state.lastInboundSubject ?? null,
         inboundBody,
         classification: replyClassification,
         nextQuestion: field?.question ?? null,
@@ -282,6 +299,8 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
         opportunityScore: outreachInput.opportunityScore,
         websiteScore: outreachInput.websiteScore,
         accountTier: outreachInput.accountTier,
+        history,
+        knownQualification: qualification,
       });
     } else if (state.awaitingReply) {
       kind = "follow_up";

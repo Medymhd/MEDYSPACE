@@ -7,6 +7,7 @@
  * response. Nothing here sends; every draft still waits for a human.
  */
 import type { PrismaClient } from "@prisma/client";
+import { detectAutomatedEmail } from "./automatedEmail.js";
 
 export const DAY_MS = 86_400_000;
 export const FOLLOWUP_DELAY_DAYS = [3, 7, 14] as const;
@@ -23,6 +24,15 @@ export interface ConversationState {
   outboundSinceInbound: number;
   awaitingReply: boolean;
   needsReply: boolean;
+  /** Last automated inbound notice (auto-ack/OOO/bounce) — never drives reply state. */
+  lastAutomatedInboundAt?: Date | null;
+}
+
+export interface ConversationHistoryMessage {
+  direction: "inbound" | "outbound" | "note";
+  body: string;
+  sentAt: string | null;
+  automated: boolean;
 }
 
 export interface DueFollowUp {
@@ -76,7 +86,7 @@ export async function loadConversationState(
         where: { threadId: { in: threadIds } },
         orderBy: { sentAt: "desc" },
         take: 500,
-        select: { id: true, threadId: true, direction: true, body: true, sentAt: true },
+        select: { id: true, threadId: true, direction: true, body: true, sentAt: true, isAutomated: true },
       })
     : [];
 
@@ -85,12 +95,19 @@ export async function loadConversationState(
     .map((m) => ({ ...m, when: dateOf(m.sentAt) }))
     .filter((m): m is typeof m & { when: Date } => Boolean(m.when))
     .sort((a, b) => b.when.getTime() - a.when.getTime());
-  const inboundMessages = messages
+  // Automated acks / OOO / bounces are not human replies. Legacy rows created
+  // before the isAutomated column existed are screened with the same detector.
+  const isAutomatedMessage = (m: { isAutomated?: boolean | null; body?: string | null }) =>
+    m.isAutomated === true || detectAutomatedEmail({ body: m.body ?? "" }).automated;
+  const allInboundMessages = messages
     .filter((m) => m.direction === "inbound")
-    .map((m) => ({ ...m, when: dateOf(m.sentAt) }))
+    .map((m) => ({ ...m, when: dateOf(m.sentAt), automated: isAutomatedMessage(m) }))
     .filter((m): m is typeof m & { when: Date } => Boolean(m.when))
     .sort((a, b) => b.when.getTime() - a.when.getTime());
+  const automatedInbound = allInboundMessages.filter((m) => m.automated);
+  const inboundMessages = allInboundMessages.filter((m) => !m.automated);
 
+  const lastAutomatedInboundAt = automatedInbound[0]?.when ?? null;
   const lastInboundAt = inboundMessages[0]?.when ?? null;
   const lastInboundThreadId = inboundMessages[0]?.threadId ?? null;
 
@@ -144,7 +161,79 @@ export async function loadConversationState(
     outboundSinceInbound,
     awaitingReply,
     needsReply,
+    lastAutomatedInboundAt,
   };
+}
+
+/**
+ * Recent human conversation history, oldest-to-newest, for grounded replies.
+ * Automated notices are excluded by default (and labelled if requested) so a
+ * draft is grounded in the real exchange and memory, not a stale template.
+ */
+export async function loadConversationHistory(
+  db: PrismaClient,
+  workspaceId: string,
+  leadId: string,
+  opts: { limit?: number; includeAutomated?: boolean } = {},
+): Promise<ConversationHistoryMessage[]> {
+  const limit = Math.max(1, Math.min(30, opts.limit ?? 10));
+  const threads = await db.deskThread.findMany({
+    where: { workspaceId, leadId, channel: "email" },
+    select: { id: true },
+    orderBy: { lastActivityAt: "desc" },
+    take: 10,
+  });
+  if (!threads.length) return [];
+  const rows = await db.deskMessage.findMany({
+    where: { threadId: { in: threads.map((t) => t.id) }, direction: { in: ["inbound", "outbound"] } },
+    orderBy: { sentAt: "desc" },
+    take: Math.min(100, limit * 4),
+    select: { direction: true, body: true, sentAt: true, isAutomated: true },
+  });
+  const mapped = rows.map((m) => {
+    const automated = m.isAutomated === true || (m.direction === "inbound" && detectAutomatedEmail({ body: m.body }).automated);
+    const when = dateOf(m.sentAt);
+    return {
+      direction: m.direction as "inbound" | "outbound",
+      body: String(m.body ?? "").slice(0, 1200),
+      sentAt: when ? when.toISOString() : null,
+      automated,
+      ms: when ? when.getTime() : 0,
+    };
+  }).filter((m) => opts.includeAutomated || !m.automated)
+    .sort((a, b) => a.ms - b.ms)
+    .slice(-limit);
+  return mapped.map(({ direction, body, sentAt, automated }) => ({ direction, body, sentAt, automated }));
+}
+
+/** Latest human inbound email (ignores automated acknowledgements). */
+export async function loadLatestHumanInbound(
+  db: PrismaClient,
+  workspaceId: string,
+  leadId: string,
+): Promise<{ subject: string | null; body: string; threadId: string; sentAt: Date } | null> {
+  const threads = await db.deskThread.findMany({
+    where: { workspaceId, leadId, channel: "email" },
+    select: { id: true, subject: true },
+    orderBy: { lastActivityAt: "desc" },
+    take: 20,
+  });
+  if (!threads.length) return null;
+  const subjectByThread = new Map(threads.map((t) => [t.id, t.subject ?? null]));
+  const rows = await db.deskMessage.findMany({
+    where: { threadId: { in: threads.map((t) => t.id) }, direction: "inbound" },
+    orderBy: { sentAt: "desc" },
+    take: 40,
+    select: { body: true, sentAt: true, threadId: true, isAutomated: true },
+  });
+  for (const row of rows) {
+    if (row.isAutomated === true) continue;
+    if (detectAutomatedEmail({ body: row.body }).automated) continue;
+    const when = dateOf(row.sentAt);
+    if (!when) continue;
+    return { subject: subjectByThread.get(row.threadId) ?? null, body: row.body, threadId: row.threadId, sentAt: when };
+  }
+  return null;
 }
 
 /**
