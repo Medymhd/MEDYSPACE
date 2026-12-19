@@ -17,6 +17,12 @@ import {
   generateConceptProject,
   generateContract,
   generateQuotation,
+  getClosing,
+  saveClosing,
+  confirmClosingScope,
+  issueClosingPortal,
+  sendClosingEmail,
+  setClosingStatus,
   getAutopilot,
   getBusinessProfile,
   getConceptModels,
@@ -65,6 +71,7 @@ import {
   type AutopilotActivity,
   type AutopilotPolicy,
   type BusinessProfile,
+  type ClosingWorkflow,
   type ConceptAsset,
   type ConceptModelScore,
   type ConceptModelsInfo,
@@ -461,6 +468,18 @@ export default function App() {
   const [demoMode, setDemoMode] = useState(false);
   const [leads, setLeads] = useState<Lead[] | null>(null);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
+  const [closing, setClosing] = useState<ClosingWorkflow | null>(null);
+  const [closingBusy, setClosingBusy] = useState<string | null>(null);
+  const [closingPortalUrl, setClosingPortalUrl] = useState<string | null>(null);
+  const [closingForm, setClosingForm] = useState({
+    packageKey: "starter",
+    carePlan: "essential",
+    fee: "",
+    depositPct: "50",
+    timelineWeeks: "",
+    paymentLink: "",
+    paymentInstructions: "",
+  });
   const [draftingLeadId, setDraftingLeadId] = useState<string | null>(null);
   const [draftingCardId, setDraftingCardId] = useState<string | null>(null);
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
@@ -580,6 +599,34 @@ export default function App() {
   const [miOffset, setMiOffset] = useState(0);
   const [miWeightsBusy, setMiWeightsBusy] = useState(false);
   const [qualAnswers, setQualAnswers] = useState<Record<string, string>>({});
+
+  function applyClosingState(c: ClosingWorkflow | null) {
+    setClosing(c);
+    if (c) {
+      setClosingForm({
+        packageKey: c.packageKey || "starter",
+        carePlan: c.carePlan || "essential",
+        fee: c.fee != null ? String(c.fee) : "",
+        depositPct: String(c.depositPct || 50),
+        timelineWeeks: c.timelineWeeks ?? "",
+        paymentLink: c.paymentLink ?? "",
+        paymentInstructions: c.paymentInstructions ?? "",
+      });
+    }
+  }
+
+  useEffect(() => {
+    let alive = true;
+    setClosing(null);
+    setClosingPortalUrl(null);
+    if (!selectedLeadId || !apiEnabled() || !getToken()) return;
+    void getClosing(selectedLeadId).then((result) => {
+      if (!alive) return;
+      if (result.ok && result.closing) applyClosingState(result.closing);
+      else applyClosingState(null);
+    });
+    return () => { alive = false; };
+  }, [selectedLeadId]);
 
   const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards));
 
@@ -1008,6 +1055,108 @@ export default function App() {
         ? `Quotation ready for ${lead.business}. Use Save / print PDF in the new tab.`
         : `Contract ready for ${lead.business}. Use Save / print PDF in the new tab.`,
     );
+  }
+
+  function closingPayload() {
+    const fee = closingForm.fee.trim() === "" ? undefined : Number(closingForm.fee);
+    return {
+      packageKey: closingForm.packageKey,
+      carePlan: closingForm.carePlan,
+      ...(fee != null && Number.isFinite(fee) ? { fee } : {}),
+      depositPct: Number(closingForm.depositPct) || 50,
+      ...(closingForm.timelineWeeks.trim() ? { timelineWeeks: closingForm.timelineWeeks.trim() } : {}),
+      ...(closingForm.paymentLink.trim() ? { paymentLink: closingForm.paymentLink.trim() } : {}),
+      ...(closingForm.paymentInstructions.trim() ? { paymentInstructions: closingForm.paymentInstructions.trim() } : {}),
+    };
+  }
+
+  function closingErrorText(code: string | undefined): string {
+    if (!code) return "unknown error";
+    const map: Record<string, string> = {
+      scope_not_confirmed: "Confirm the scope first before sending a quotation or agreement.",
+      quote_must_be_sent_before_contract: "Send the quotation first; then send the service agreement.",
+      email_not_configured: "Email sending is not configured on the API (Resend key missing).",
+      lead_email_missing: "This lead has no valid email address on file.",
+      lead_opted_out: "This lead opted out; closing emails are blocked.",
+      email_bounced: "This email previously bounced; fix the address before sending.",
+      email_complained: "This email previously complained; sending is blocked.",
+      api_not_configured: "API URL is not configured for this Desk build.",
+      network_error: "Network error — check your connection and try again.",
+    };
+    return map[code] ?? code;
+  }
+
+  async function onSaveClosing(lead: Lead) {
+    setClosingBusy(`save:${lead.id}`);
+    const result = await saveClosing(lead.id, closingPayload());
+    setClosingBusy(null);
+    if (!result.ok || !result.closing) {
+      setNotice(`Could not save closing details: ${closingErrorText(result.error)}`);
+      return;
+    }
+    applyClosingState(result.closing);
+    setNotice(`Closing details saved for ${lead.business}. Quote ${result.closing.quoteNumber} and agreement ${result.closing.agreementNumber} regenerated.`);
+  }
+
+  async function onConfirmClosing(lead: Lead, autoSend: boolean) {
+    setClosingBusy(`${autoSend ? "confirm-send" : "confirm"}:${lead.id}`);
+    const result = await confirmClosingScope(lead.id, { ...closingPayload(), autoSend });
+    setClosingBusy(null);
+    if (!result.ok || !result.closing) {
+      setNotice(`Could not confirm scope: ${closingErrorText(result.error)}`);
+      return;
+    }
+    applyClosingState(result.closing);
+    if (autoSend) {
+      if (result.autoSend?.ok) setNotice(`Scope confirmed and quotation ${result.closing.quoteNumber} emailed to ${lead.email}.`);
+      else setNotice(`Scope confirmed, but quotation email was not sent: ${closingErrorText(result.autoSend?.error)}. You can send it from the closing panel.`);
+    } else {
+      setNotice(`Scope confirmed for ${lead.business}. Quote ${result.closing.quoteNumber} is ready; sending is unlocked.`);
+    }
+  }
+
+  async function onIssueClosingPortal(lead: Lead) {
+    setClosingBusy(`portal:${lead.id}`);
+    const result = await issueClosingPortal(lead.id, 14);
+    setClosingBusy(null);
+    if (!result.ok || !result.portalUrl) {
+      setNotice(`Could not issue client portal link: ${closingErrorText(result.error)}`);
+      return;
+    }
+    if (result.closing) applyClosingState(result.closing);
+    setClosingPortalUrl(result.portalUrl);
+    try { await navigator.clipboard.writeText(result.portalUrl); } catch { /* clipboard may be blocked */ }
+    setNotice(`Client portal link issued for ${lead.business} (expires ${result.expiresAt ? shortDate(result.expiresAt) : "in 14 days"}) and copied to clipboard. Share only with the client.`);
+  }
+
+  async function onSendClosing(lead: Lead, kind: "assets" | "quote" | "contract" | "deposit") {
+    setClosingBusy(`send-${kind}:${lead.id}`);
+    const result = await sendClosingEmail(lead.id, kind);
+    setClosingBusy(null);
+    if (!result.ok) {
+      setNotice(`Email not sent: ${closingErrorText(result.error)}`);
+      return;
+    }
+    if (result.closing) applyClosingState(result.closing);
+    if (result.portalUrl) setClosingPortalUrl(result.portalUrl);
+    const labels: Record<string, string> = { assets: "asset request", quote: "quotation", contract: "service agreement", deposit: "deposit instructions" };
+    setNotice(`${labels[kind]} emailed to ${lead.email}. A secure client portal link was included; the client can upload assets and e-sign there.`);
+  }
+
+  async function onSetClosingStatus(lead: Lead, status: string) {
+    setClosingBusy(`status:${lead.id}`);
+    const result = await setClosingStatus(lead.id, status);
+    setClosingBusy(null);
+    if (!result.ok || !result.closing) {
+      setNotice(`Could not update closing status: ${closingErrorText(result.error)}`);
+      return;
+    }
+    applyClosingState(result.closing);
+    setNotice(status === "won" ? `${lead.business} marked Won.` : status === "lost" ? `${lead.business} marked Lost.` : `Closing status updated to ${status}.`);
+    if (status === "won" || status === "lost") {
+      const fresh = await listLeads();
+      if (fresh) setLeads(fresh);
+    }
   }
 
   async function onDeleteDraft(draft: Draft) {
@@ -2034,6 +2183,116 @@ export default function App() {
                         </button>
                       </div>
                       <span className="small muted">Guide rates are indicative and subjective to scope and the client&rsquo;s needs. The new tab opens print-ready so you can save or print a PDF.</span>
+                    </div>
+                    <div className="card col" style={{ gap: 10, border: "1px solid rgba(11,95,255,0.22)" }}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
+                        <div className="col" style={{ gap: 3 }}>
+                          <span className="kicker">Closing workflow · portal, quote &amp; e-sign</span>
+                          <b>{closing ? `${closing.quoteNumber} · ${closing.agreementNumber}` : "Not started yet"}</b>
+                        </div>
+                        {closing && (
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            <Pill tone={closing.status === "signed" || closing.status === "won" ? "good" : closing.status === "lost" ? "warn" : "info"}>{closing.status.replace(/_/g, " ")}</Pill>
+                            {closing.scopeConfirmedAt && <Pill tone="good">scope confirmed</Pill>}
+                            {closing.signedAt && <Pill tone="good">signed {shortDate(closing.signedAt)}</Pill>}
+                            {closing.portalTokenActive && <Pill tone="info">portal link active</Pill>}
+                          </div>
+                        )}
+                      </div>
+                      <span className="small muted">
+                        Confirm the scope, then send the standard quotation and service agreement. The secure client portal lets the client upload logos/photos, read approved concept previews, view payment instructions and e-sign. Quotation and agreement emails are blocked until scope is confirmed. Contract wording still needs review by a Kenyan advocate before broad use.
+                      </span>
+                      <div className="fd-grid fd-grid--2" style={{ gap: 8 }}>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Package</span>
+                          <select value={closingForm.packageKey} onChange={(e) => setClosingForm({ ...closingForm, packageKey: e.target.value })}>
+                            <option value="landing">Landing Page — KES 30,000</option>
+                            <option value="starter">Presence Starter — KES 45,000</option>
+                            <option value="growth">Business Growth — KES 75,000</option>
+                          </select>
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Care plan</span>
+                          <select value={closingForm.carePlan} onChange={(e) => setClosingForm({ ...closingForm, carePlan: e.target.value })}>
+                            <option value="essential">Essential Care — KES 10,000/mo</option>
+                            <option value="landing_lite">Landing Care Lite — KES 5,000/mo</option>
+                            <option value="none">No monthly care</option>
+                          </select>
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Agreed fee override (KES, optional)</span>
+                          <input type="number" min={0} value={closingForm.fee} onChange={(e) => setClosingForm({ ...closingForm, fee: e.target.value })} placeholder="Blank = guide rate for package" />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Deposit %</span>
+                          <input type="number" min={5} max={100} value={closingForm.depositPct} onChange={(e) => setClosingForm({ ...closingForm, depositPct: e.target.value })} />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Timeline note</span>
+                          <input value={closingForm.timelineWeeks} onChange={(e) => setClosingForm({ ...closingForm, timelineWeeks: e.target.value })} placeholder="e.g. 3–4 weeks" />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Payment link (optional)</span>
+                          <input value={closingForm.paymentLink} onChange={(e) => setClosingForm({ ...closingForm, paymentLink: e.target.value })} placeholder="https://… payment/deposit link" />
+                        </label>
+                      </div>
+                      <label className="col" style={{ gap: 3 }}>
+                        <span className="small muted">Payment instructions shown in the client portal (bank / M-Pesa details — never card numbers)</span>
+                        <textarea rows={2} value={closingForm.paymentInstructions} onChange={(e) => setClosingForm({ ...closingForm, paymentInstructions: e.target.value })} placeholder="Deposit payable to … after the quotation is signed." />
+                      </label>
+                      <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <button className="ghost" type="button" disabled={!live || Boolean(closingBusy)} onClick={() => void onSaveClosing(lead)}>
+                          {closingBusy === `save:${lead.id}` ? "Saving…" : closing ? "Save & regenerate docs" : "Start closing workflow"}
+                        </button>
+                        {!closing?.scopeConfirmedAt && (
+                          <button className="primary" type="button" disabled={!live || Boolean(closingBusy)} onClick={() => void onConfirmClosing(lead, false)}>
+                            {closingBusy === `confirm:${lead.id}` ? "Confirming…" : "Confirm scope"}
+                          </button>
+                        )}
+                        <button className="ghost" type="button" disabled={!live || Boolean(closingBusy) || !lead.email} onClick={() => void onConfirmClosing(lead, true)}>
+                          {closingBusy === `confirm-send:${lead.id}` ? "Sending…" : "Confirm scope & send quote"}
+                        </button>
+                        <button className="ghost" type="button" disabled={!live || Boolean(closingBusy)} onClick={() => void onIssueClosingPortal(lead)}>
+                          {closingBusy === `portal:${lead.id}` ? "Issuing…" : "Issue client portal link"}
+                        </button>
+                        <button className="ghost" type="button" disabled={!live || Boolean(closingBusy) || !lead.email} onClick={() => void onSendClosing(lead, "assets")}>
+                          {closingBusy === `send-assets:${lead.id}` ? "Sending…" : "Email asset request"}
+                        </button>
+                        <button className="ghost" type="button" disabled={!live || Boolean(closingBusy) || !lead.email || !closing?.scopeConfirmedAt} onClick={() => void onSendClosing(lead, "quote")}>
+                          {closingBusy === `send-quote:${lead.id}` ? "Sending…" : "Email quotation"}
+                        </button>
+                        <button className="ghost" type="button" disabled={!live || Boolean(closingBusy) || !lead.email || !closing?.quoteSentAt} onClick={() => void onSendClosing(lead, "contract")}>
+                          {closingBusy === `send-contract:${lead.id}` ? "Sending…" : "Email service agreement"}
+                        </button>
+                        <button className="ghost" type="button" disabled={!live || Boolean(closingBusy) || !lead.email} onClick={() => void onSendClosing(lead, "deposit")}>
+                          {closingBusy === `send-deposit:${lead.id}` ? "Sending…" : "Email deposit instructions"}
+                        </button>
+                        {closing && closing.status !== "won" && closing.status !== "lost" && (
+                          <>
+                            <button className="ghost" type="button" disabled={!live || Boolean(closingBusy)} onClick={() => void onSetClosingStatus(lead, "won")}>{closingBusy === `status:${lead.id}` ? "Saving…" : "Mark won"}</button>
+                            <button className="ghost" type="button" disabled={!live || Boolean(closingBusy)} onClick={() => void onSetClosingStatus(lead, "lost")}>Mark lost</button>
+                          </>
+                        )}
+                      </div>
+                      {closingPortalUrl && (
+                        <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                          <span className="small muted">Client portal link:</span>
+                          <a className="small" href={closingPortalUrl} target="_blank" rel="noreferrer">{closingPortalUrl}</a>
+                        </div>
+                      )}
+                      {closing?.signedAt && (
+                        <span className="small">Signed electronically by <b>{closing.signedByName}</b> ({closing.signedByEmail}) on {shortDate(closing.signedAt)}. Signature evidence, IP and document hashes are stored in the audit log.</span>
+                      )}
+                      {closing?.audit && closing.audit.length > 0 && (
+                        <details>
+                          <summary className="small muted">Closing audit trail ({closing.audit.length})</summary>
+                          <div className="col" style={{ gap: 2, marginTop: 4 }}>
+                            {closing.audit.slice(-8).reverse().map((event, index) => (
+                              <span key={`${event.at}-${index}`} className="small muted">{shortDate(event.at)} · {event.event} · {event.actor}</span>
+                            ))}
+                          </div>
+                        </details>
+                      )}
                     </div>
                     {latestDraft && latestDraft.status === "approved" && (
                       <span className="small muted">This draft is approved but not sent yet. Open Approvals and press Send now.</span>

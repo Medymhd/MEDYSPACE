@@ -1180,6 +1180,117 @@ export async function selectBestFreeModel(task = "concept.copy", autoScan = true
   }
 }
 
+export interface ClosingAuditEvent {
+  at: string;
+  event: string;
+  actor: string;
+  detail?: unknown;
+}
+
+export interface ClosingWorkflow {
+  id: string;
+  leadId: string;
+  status: string;
+  packageKey: "landing" | "starter" | "growth" | string;
+  carePlan: "essential" | "landing_lite" | "none" | string;
+  fee?: number | null;
+  timelineWeeks?: string | null;
+  projectName?: string | null;
+  notes?: string | null;
+  scopeJson?: Record<string, unknown>;
+  quoteNumber: string;
+  agreementNumber: string;
+  hasQuote: boolean;
+  hasContract: boolean;
+  portalTokenActive: boolean;
+  portalTokenIssuedAt?: string | null;
+  portalTokenExpiresAt?: string | null;
+  scopeConfirmedAt?: string | null;
+  quoteSentAt?: string | null;
+  contractSentAt?: string | null;
+  assetsRequestedAt?: string | null;
+  signedAt?: string | null;
+  signedByName?: string | null;
+  signedByEmail?: string | null;
+  signatureJson?: Record<string, unknown>;
+  depositPct: number;
+  paymentInstructions?: string | null;
+  paymentLink?: string | null;
+  audit?: ClosingAuditEvent[];
+  createdAt?: string;
+  updatedAt?: string;
+  error?: string;
+}
+
+export interface ClosingResult {
+  ok: boolean;
+  error?: string;
+  closing?: ClosingWorkflow | null;
+  portalUrl?: string;
+  expiresAt?: string;
+  emailId?: string;
+  autoSend?: { ok: boolean; error?: string; emailId?: string } | null;
+}
+
+async function closingCall(path: string, init: RequestInit = {}): Promise<ClosingResult> {
+  if (!API_URL) return { ok: false, error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}${path}`, {
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok) return { ok: false, error: String(data?.error ?? `http_${res.status}`) };
+    return { ok: true, ...(data ?? {}) } as ClosingResult;
+  } catch {
+    return { ok: false, error: "network_error" };
+  }
+}
+
+export async function getClosing(leadId: string): Promise<ClosingResult> {
+  const data = await closingCall(`/v1/closing/${encodeURIComponent(leadId)}?workspaceId=${encodeURIComponent(ws())}`);
+  return data;
+}
+
+export async function saveClosing(leadId: string, input: Record<string, unknown>): Promise<ClosingResult> {
+  return closingCall(`/v1/closing/${encodeURIComponent(leadId)}`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), ...input }),
+  });
+}
+
+export async function confirmClosingScope(leadId: string, input: Record<string, unknown>): Promise<ClosingResult> {
+  return closingCall(`/v1/closing/${encodeURIComponent(leadId)}/confirm-scope`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), ...input }),
+  });
+}
+
+export async function issueClosingPortal(leadId: string, expiryDays = 14): Promise<ClosingResult> {
+  return closingCall(`/v1/closing/${encodeURIComponent(leadId)}/portal-token`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), expiryDays }),
+  });
+}
+
+export async function sendClosingEmail(leadId: string, kind: "assets" | "quote" | "contract" | "deposit"): Promise<ClosingResult> {
+  return closingCall(`/v1/closing/${encodeURIComponent(leadId)}/send`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), kind }),
+  });
+}
+
+export async function setClosingStatus(leadId: string, status: string): Promise<ClosingResult> {
+  return closingCall(`/v1/closing/${encodeURIComponent(leadId)}/status`, {
+    method: "POST",
+    body: JSON.stringify({ workspaceId: ws(), status }),
+  });
+}
+
 export function conceptPreviewUrl(projectId: string): string | null {
   if (!API_URL) return null;
   const token = getToken();
