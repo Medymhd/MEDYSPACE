@@ -25,6 +25,7 @@ import { workspaceProfileRoutes } from "./routes/workspaceProfile.js";
 import { documentRoutes } from "./routes/documents.js";
 import { conceptRoutes } from "./routes/concepts.js";
 import { modelIntelligenceRoutes } from "./routes/modelIntelligence.js";
+import { closingRoutes } from "./routes/closing.js";
 import { contextRoutes } from "./routes/contexts.js";
 import { startModelProbeScheduler } from "./ai/modelProbeScheduler.js";
 import { registerRealtime, bootWarmStt } from "./realtime/ws.js";
@@ -135,6 +136,7 @@ async function buildApp() {
   documentRoutes(app, prisma);
   conceptRoutes(app, prisma);
   modelIntelligenceRoutes(app, prisma);
+  closingRoutes(app, prisma);
 
   workspaceRoutes(app, prisma);
   providerRoutes(app, prisma);

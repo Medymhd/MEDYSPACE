@@ -299,7 +299,11 @@ async function discoverOpenAICompatible(def: ProviderDefinition): Promise<Discov
       else throw error;
     } else throw error;
   }
-  return rows.map((row) => {
+  const CHAT_EXCLUDE = /(whisper|tts|orpheus|speech|audio|guard|safeguard|embed|rerank|transcribe|realtime|moderation|video|image|dall-?e|imagen|veo)/i;
+  return rows.filter((row) => {
+    const id = String(row.id ?? "").trim();
+    return Boolean(id) && !CHAT_EXCLUDE.test(id);
+  }).map((row) => {
     const id = String(row.id ?? "").trim();
     const context = Number(row.context_window ?? row.context_length ?? row.max_context_length);
     const ownedBy = String(row.owned_by ?? row.owned ?? "").trim();
@@ -331,7 +335,11 @@ async function discoverGemini(def: ProviderDefinition): Promise<DiscoveredEndpoi
   const key = envOf("GEMINI_API_KEY");
   const { body } = await fetchJson(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=100`);
   const rows = Array.isArray((body as { models?: unknown[] })?.models) ? (body as { models: Record<string, unknown>[] }).models : [];
-  return rows.map((row) => {
+  return rows.filter((row) => {
+    const rawName = String(row.name ?? "").replace(/^models\//, "");
+    const methods = Array.isArray(row.supportedGenerationMethods) ? (row.supportedGenerationMethods as string[]) : [];
+    return Boolean(rawName) && methods.includes("generateContent") && !/(tts|embedding|aqa|imagen|veo|learnlm)/i.test(rawName);
+  }).map((row) => {
     const rawName = String(row.name ?? "").replace(/^models\//, "");
     const methods = Array.isArray(row.supportedGenerationMethods) ? (row.supportedGenerationMethods as string[]) : [];
     const inputTokens = Number(row.inputTokenLimit);
@@ -360,7 +368,8 @@ async function discoverCloudflare(def: ProviderDefinition): Promise<DiscoveredEn
     headers: { authorization: `Bearer ${token}` },
   });
   const rows = Array.isArray((body as { result?: unknown[] })?.result) ? (body as { result: Record<string, unknown>[] }).result : [];
-  return rows.map((row) => {
+  const CHAT_EXCLUDE = /(whisper|tts|orpheus|speech|audio|guard|safeguard|embed|rerank|transcribe|realtime|moderation|video|image|dall-?e|imagen|veo)/i;
+  return rows.filter((row) => Boolean(String(row.id ?? row.name ?? "").trim()) && !CHAT_EXCLUDE.test(String(row.id ?? row.name ?? ""))).map((row) => {
     const id = String(row.id ?? row.name ?? "").trim();
     return {
       modelId: id,

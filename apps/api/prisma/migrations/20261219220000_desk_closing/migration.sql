@@ -1,0 +1,40 @@
+-- Closing workflow: scope confirmation, quote/contract drafts, client portal token,
+-- e-signature record and payment instructions per lead.
+CREATE TABLE "desk_closings" (
+    "id" TEXT NOT NULL,
+    "workspace_id" TEXT NOT NULL,
+    "lead_id" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'collecting_assets',
+    "package_key" TEXT NOT NULL DEFAULT 'starter',
+    "care_plan" TEXT NOT NULL DEFAULT 'essential',
+    "fee" INTEGER,
+    "timeline_weeks" TEXT,
+    "project_name" TEXT,
+    "notes" TEXT,
+    "scope_json" JSONB NOT NULL DEFAULT '{}',
+    "quote_number" TEXT NOT NULL,
+    "agreement_number" TEXT NOT NULL,
+    "quote_html" TEXT NOT NULL DEFAULT '',
+    "contract_html" TEXT NOT NULL DEFAULT '',
+    "portal_token_hash" TEXT,
+    "portal_token_issued_at" TIMESTAMPTZ(6),
+    "portal_token_expires_at" TIMESTAMPTZ(6),
+    "scope_confirmed_at" TIMESTAMPTZ(6),
+    "quote_sent_at" TIMESTAMPTZ(6),
+    "contract_sent_at" TIMESTAMPTZ(6),
+    "assets_requested_at" TIMESTAMPTZ(6),
+    "signed_at" TIMESTAMPTZ(6),
+    "signed_by_name" TEXT,
+    "signed_by_email" TEXT,
+    "signature_json" JSONB NOT NULL DEFAULT '{}',
+    "deposit_pct" INTEGER NOT NULL DEFAULT 50,
+    "payment_instructions" TEXT,
+    "payment_link" TEXT,
+    "audit_json" JSONB NOT NULL DEFAULT '[]',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    CONSTRAINT "desk_closings_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX "desk_closings_workspace_id_lead_id_key" ON "desk_closings"("workspace_id", "lead_id");
+CREATE INDEX "desk_closings_workspace_id_status_idx" ON "desk_closings"("workspace_id", "status");
+CREATE INDEX "desk_closings_portal_token_hash_idx" ON "desk_closings"("portal_token_hash");

@@ -496,6 +496,48 @@ model DeskDraft {
   @@map("desk_drafts")
 }
 
+/// Closing workflow: scope confirmation, quote/contract documents, client portal
+/// token for secure asset uploads and e-signature, plus payment instructions.
+model DeskClosing {
+  id                  String    @id @default(uuid())
+  workspaceId         String    @map("workspace_id")
+  leadId              String    @map("lead_id")
+  status              String    @default("collecting_assets") // collecting_assets | scope_confirmed | quote_ready | quote_sent | contract_ready | contract_sent | signed | won | lost
+  packageKey          String    @default("starter") @map("package_key")
+  carePlan            String    @default("essential") @map("care_plan")
+  fee                 Int?
+  timelineWeeks       String?   @map("timeline_weeks")
+  projectName         String?   @map("project_name")
+  notes               String?
+  scopeJson           Json      @default("{}") @map("scope_json")
+  quoteNumber         String    @map("quote_number")
+  agreementNumber     String    @map("agreement_number")
+  quoteHtml           String    @default("") @map("quote_html")
+  contractHtml        String    @default("") @map("contract_html")
+  portalTokenHash     String?   @map("portal_token_hash")
+  portalTokenIssuedAt DateTime? @map("portal_token_issued_at") @db.Timestamptz
+  portalTokenExpiresAt DateTime? @map("portal_token_expires_at") @db.Timestamptz
+  scopeConfirmedAt    DateTime? @map("scope_confirmed_at") @db.Timestamptz
+  quoteSentAt         DateTime? @map("quote_sent_at") @db.Timestamptz
+  contractSentAt      DateTime? @map("contract_sent_at") @db.Timestamptz
+  assetsRequestedAt   DateTime? @map("assets_requested_at") @db.Timestamptz
+  signedAt            DateTime? @map("signed_at") @db.Timestamptz
+  signedByName        String?   @map("signed_by_name")
+  signedByEmail       String?   @map("signed_by_email")
+  signatureJson       Json      @default("{}") @map("signature_json")
+  depositPct          Int       @default(50) @map("deposit_pct")
+  paymentInstructions String?   @map("payment_instructions")
+  paymentLink         String?   @map("payment_link")
+  auditJson           Json      @default("[]") @map("audit_json")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([workspaceId, leadId])
+  @@index([workspaceId, status])
+  @@index([portalTokenHash])
+  @@map("desk_closings")
+}
+
 model DeskCampaign {
   id          String   @id @default(uuid())
   workspaceId String   @map("workspace_id")
