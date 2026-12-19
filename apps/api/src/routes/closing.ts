@@ -601,6 +601,15 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
     });
     if (status === "won" || status === "lost") {
       await db.deskLead.update({ where: { id: leadId }, data: { stage: status === "won" ? "Won" : "Lost" } }).catch(() => null);
+      // Close the outcome loop: tag the latest concept for this lead with the result.
+      const latestConcept = await db.conceptProject.findFirst({ where: { workspaceId, leadId }, orderBy: { createdAt: "desc" }, select: { id: true, feedbackJson: true } }).catch(() => null);
+      if (latestConcept) {
+        const previous = (latestConcept.feedbackJson && typeof latestConcept.feedbackJson === "object" ? latestConcept.feedbackJson : {}) as Record<string, unknown>;
+        await db.conceptProject.update({
+          where: { id: latestConcept.id },
+          data: { feedbackJson: { ...previous, outcome: status, outcomeAt: new Date().toISOString(), outcomeSource: "closing_workflow" } as never },
+        }).catch(() => null);
+      }
     }
     return reply.send({ closing: serializeClosing(updated as unknown as Record<string, unknown>) });
   });
