@@ -33,6 +33,7 @@ export interface PreviewAsset {
   id?: string;
   kind: string;
   dataUrl: string;
+  mimeType?: string | null;
   filename?: string | null;
   width?: number | null;
   height?: number | null;
@@ -60,12 +61,57 @@ export interface QaResult {
 }
 
 function validAsset(asset: PreviewAsset): boolean {
-  return typeof asset?.dataUrl === "string" && /^data:image\/(webp|png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/.test(asset.dataUrl);
+  return typeof asset?.dataUrl === "string"
+    && /^(?:data:image\/(webp|png|jpeg|jpg)|data:video\/(mp4|webm));base64,[A-Za-z0-9+/=]+$/.test(asset.dataUrl);
+}
+
+function isVideoAsset(asset: PreviewAsset): boolean {
+  return asset.kind === "video" || /^data:video\/(mp4|webm);base64,/i.test(asset.dataUrl);
 }
 
 function assetAlt(asset: PreviewAsset, business: string): string {
   const raw = String(asset.filename ?? "").replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ").trim();
+  if (isVideoAsset(asset)) return raw ? `${business} video — ${raw.slice(0, 80)}` : `${business} video`;
   return raw ? `${asset.kind === "logo" ? `${business} logo` : `${business} — ${raw.slice(0, 80)}`}` : `${business} visual`;
+}
+
+/** Deterministic layered generative SVG artwork seeded from the business + direction. */
+export function generativeHeroArt(input: { seed: string; direction: string; momentKey: string; category?: string | null }): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.seed.length; i += 1) {
+    hash ^= input.seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const rand = () => {
+    hash ^= hash << 13; hash ^= hash >>> 17; hash ^= hash << 5;
+    return Math.abs(hash % 1000) / 1000;
+  };
+  const shapes: string[] = [];
+  const blobs = 3 + Math.floor(rand() * 3);
+  for (let i = 0; i < blobs; i += 1) {
+    const cx = 60 + Math.round(rand() * 400);
+    const cy = 60 + Math.round(rand() * 400);
+    const r = 70 + Math.round(rand() * 130);
+    shapes.push(`<circle cx="${cx}" cy="${cy}" r="${r}" fill="url(#genGlow${i % 2})" opacity="${(0.16 + rand() * 0.22).toFixed(2)}" class="gen-float gen-float--${i % 3}"/>`);
+  }
+  const rings = 3 + Math.floor(rand() * 3);
+  for (let i = 0; i < rings; i += 1) {
+    shapes.push(`<ellipse cx="${220 + Math.round((rand() - 0.5) * 140)}" cy="${240 + Math.round((rand() - 0.5) * 140)}" rx="${120 + i * 44}" ry="${60 + i * 26}" fill="none" stroke="var(--accent)" stroke-width="${(0.7 + rand() * 1.2).toFixed(2)}" opacity="${(0.14 + rand() * 0.22).toFixed(2)}" transform="rotate(${Math.round(rand() * 120 - 60)} 240 240)"/>`);
+  }
+  const dots = 26;
+  for (let i = 0; i < dots; i += 1) {
+    shapes.push(`<circle cx="${Math.round(rand() * 520)}" cy="${Math.round(rand() * 520)}" r="${(1 + rand() * 3.4).toFixed(1)}" fill="var(--ink)" opacity="${(0.08 + rand() * 0.22).toFixed(2)}"/>`);
+  }
+  const styleVariant = input.direction === "editorial_luxury" ? "gen-grid gen-grid--editorial" : input.direction === "bold_pioneer" ? "gen-grid gen-grid--bold" : "gen-grid";
+  return `<div class="gen-art ${styleVariant}" data-gen-art="true" data-moment="${esc(input.momentKey)}" aria-hidden="true"><svg viewBox="0 0 520 520" xmlns="http://www.w3.org/2000/svg" focusable="false">
+  <defs>
+    <radialGradient id="genGlow0" cx="35%" cy="30%" r="75%"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".9"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/></radialGradient>
+    <radialGradient id="genGlow1" cx="65%" cy="70%" r="70%"><stop offset="0%" stop-color="var(--ink)" stop-opacity=".55"/><stop offset="100%" stop-color="var(--ink)" stop-opacity="0"/></radialGradient>
+    <pattern id="genLines" width="32" height="32" patternUnits="userSpaceOnUse" patternTransform="rotate(${Math.round(rand() * 60 - 30)})"><path d="M0 0H32M0 16H32" stroke="var(--ink)" stroke-opacity=".06" stroke-width="1"/></pattern>
+  </defs>
+  <rect width="520" height="520" fill="url(#genLines)"/>
+  ${shapes.join("\n  ")}
+</svg></div>`;
 }
 
 function esc(value: unknown): string {
@@ -366,31 +412,47 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
   const tier = input.tier === "flagship" ? "flagship" : "signature";
   const safeAssets = (Array.isArray(input.assets) ? input.assets : []).filter(validAsset).slice(0, 8);
   const theme = themeDetails(input.category);
-  const logoAsset = safeAssets.find((a) => a.kind === "logo") ?? safeAssets.find((a) => a.kind === "brand");
-  const photoAssets = safeAssets.filter((a) => a !== logoAsset && a.kind !== "logo").slice(0, 6);
+  const videoAssets = safeAssets.filter(isVideoAsset).slice(0, 2);
+  const imageAssets = safeAssets.filter((a) => !isVideoAsset(a));
+  const logoAsset = imageAssets.find((a) => a.kind === "logo") || imageAssets.find((a) => a.kind === "brand");
+  const photoAssets = imageAssets.filter((a) => a !== logoAsset && a.kind !== "logo").slice(0, 6);
+  const genArt = generativeHeroArt({ seed: `${business}|${input.category ?? ""}|${d.key}`, direction: d.key, momentKey, category: input.category });
   const momentMarkup = momentKey === "kinetic_type" ? kineticMarkup(copy) : momentKey === "editorial_collage" ? collageMarkup(copy) : orbitMarkup();
   const heroPhoto = photoAssets[0]
     ? `<figure class="hero-photo"><img src="${esc(photoAssets[0]!.dataUrl)}" alt="${esc(assetAlt(photoAssets[0]!, business))}" decoding="async"></figure>`
-    : "";
+    : videoAssets[0]
+      ? `<figure class="hero-photo hero-video"><video src="${esc(videoAssets[0].dataUrl)}" muted loop playsinline controls preload="metadata" aria-label="${esc(assetAlt(videoAssets[0], business))}"></video></figure>`
+      : "";
   const brandMark = logoAsset
     ? `<span class="brand-mark brand-mark--asset"><img src="${esc(logoAsset.dataUrl)}" alt="${esc(business)} logo"></span>`
     : `<span class="brand-mark">${esc(business.slice(0, 1).toUpperCase())}</span>`;
+  const sectionOrder = [
+    "quick",
+    "facts",
+    ...(d.key === "editorial_luxury"
+      ? ["story", "gallery", "services", "experience", "approach", "faq", "editorial"]
+      : d.key === "bold_pioneer"
+        ? ["services", "story", "approach", "experience", "faq", "gallery", "editorial"]
+        : ["story", "experience", "services", "approach", "gallery", "faq", "editorial"]),
+    "closing",
+  ];
+  const secNo = (key: string) => String(Math.max(1, sectionOrder.indexOf(key) + 1)).padStart(2, "0");
   const galleryPhotos = photoAssets.slice(0, 5);
-  const themePanels = theme.panels.slice(0, Math.min(3, Math.max(1, 3 - galleryPhotos.length)));
-  const closingIndex = "07";
+  const themePanels = theme.panels.slice(0, Math.min(3, Math.max(1, 3 - Math.min(3, galleryPhotos.length + videoAssets.length))));
   const galleryPhotoMarkup = galleryPhotos.map((asset, i) => `<figure class="gallery-item gallery-item--${i} reveal" style="--delay:${i * 60}ms"><img src="${esc(asset.dataUrl)}" alt="${esc(assetAlt(asset, business))}" loading="lazy" decoding="async"></figure>`).join("");
   const galleryThemeMarkup = themePanels.map((panel, i) => `<figure class="gallery-item gallery-item--theme gallery-item--theme-${i} reveal" style="--delay:${(galleryPhotos.length + i) * 70}ms">${panel.svg}<figcaption><b>${esc(panel.title)}</b><span>${esc(panel.caption)}</span></figcaption></figure>`).join("");
+  const galleryVideoMarkup = videoAssets.map((asset, i) => `<figure class="gallery-item gallery-item--video reveal" style="--delay:${i * 70}ms"><video src="${esc(asset.dataUrl)}" controls muted loop playsinline preload="metadata" aria-label="${esc(assetAlt(asset, business))}"></video></figure>`).join("");
   const galleryMarkup = `
   <section class="section section-rule" id="gallery" aria-labelledby="gallery-title">
     <div class="wrap">
       <div class="section-head reveal">
         <div>
-          <div class="kicker-row"><span class="mono index">05</span><span class="mono">${esc(theme.label)} · in detail</span></div>
+          <div class="kicker-row"><span class="mono index">${secNo("gallery")}</span><span class="mono">${esc(theme.label)} · in detail</span></div>
           <h2 id="gallery-title">${esc(theme.galleryTitle)}</h2>
         </div>
         <p>${esc(theme.galleryIntro)}</p>
       </div>
-      <div class="gallery-grid">${galleryPhotoMarkup}${galleryThemeMarkup}</div>
+      <div class="gallery-grid">${galleryVideoMarkup}${galleryPhotoMarkup}${galleryThemeMarkup}</div>
     </div>
   </section>`;
 
@@ -405,7 +467,7 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
     <div class="wrap">
       <div class="section-head reveal">
         <div>
-          <div class="kicker-row"><span class="mono index">03</span><span class="mono">The experience</span></div>
+          <div class="kicker-row"><span class="mono index">${secNo("experience")}</span><span class="mono">The experience</span></div>
           <h2 id="experience-title">${esc(theme.experienceTitle)}</h2>
         </div>
         <p>${esc(theme.experienceIntro)}</p>
@@ -420,7 +482,7 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
     <div class="wrap">
       <div class="section-head reveal">
         <div>
-          <div class="kicker-row"><span class="mono index">06</span><span class="mono">Good to know</span></div>
+          <div class="kicker-row"><span class="mono index">${secNo("faq")}</span><span class="mono">Good to know</span></div>
           <h2 id="faq-title">${esc(theme.faqTitle)}</h2>
         </div>
         <p>Clear answers before you reach out. Still unsure? Send a short question and the team will help.</p>
@@ -451,6 +513,95 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
             <div><h3>${esc(a.title)}</h3><p>${esc(a.body)}</p></div>
           </div>`).join("");
   const metaBits = [input.category ? displayName(input.category) : "", input.city ?? ""].filter(Boolean).map(esc);
+  const useServiceTabs = d.key === "bold_pioneer" || (tier === "flagship" && d.key !== "editorial_luxury");
+  const serviceTabs = copy.services.slice(0, 4).map((s, i) => `<button type="button" role="tab" id="svc-tab-${i}" aria-controls="svc-panel-${i}" aria-selected="${i === 0 ? "true" : "false"}" tabindex="${i === 0 ? "0" : "-1"}" class="svc-tab${i === 0 ? " is-active" : ""}"><span class="mono">${String(i + 1).padStart(2, "0")}</span> ${esc(s.title)}</button>`).join("");
+  const servicePanels = copy.services.slice(0, 4).map((s, i) => `<article role="tabpanel" id="svc-panel-${i}" aria-labelledby="svc-tab-${i}" class="svc-panel reveal"${i === 0 ? "" : " hidden"}><span class="card-icon">${cardIcon(input.category, i)}</span><div><h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></div></article>`).join("");
+  const servicesInner = useServiceTabs
+    ? `<div class="service-tabs" role="tablist" aria-label="Services">${serviceTabs}</div><div class="service-panels">${servicePanels}</div>`
+    : `<div class="services-grid">${serviceCards}</div>`;
+  const quickActionsMarkup = (email || phone || website)
+    ? `<section class="quick-actions" aria-label="Quick actions"><div class="wrap quick-actions-row"><span class="mono">Reach ${esc(business)}</span><div class="row quick-actions-links">${email ? `<a class="quick-link" href="mailto:${esc(email)}">Email us</a>` : ""}${phone ? `<a class="quick-link" href="tel:${esc(phone.replace(/[^\d+]/g, ""))}">Call ${esc(phone)}</a>` : ""}${website ? `<a class="quick-link" href="${esc(safeUrl(website, "#"))}" target="_blank" rel="noreferrer">Visit website</a>` : ""}</div></div></section>`
+    : "";
+  const factBits: string[] = [];
+  if (input.category) factBits.push(`<div><span class="mono">Category</span><b>${esc(displayName(input.category))}</b></div>`);
+  if (input.city) factBits.push(`<div><span class="mono">Location</span><b>${esc(String(input.city))}</b></div>`);
+  if (email) factBits.push(`<div><span class="mono">Email</span><b>${esc(email)}</b></div>`);
+  if (phone) factBits.push(`<div><span class="mono">Phone</span><b>${esc(phone)}</b></div>`);
+  const factsMarkup = factBits.length >= 2
+    ? `<section class="facts-strip" aria-label="Business facts"><div class="wrap facts-row">${factBits.join("")}</div></section>`
+    : "";
+  const sectionHtml: Record<string, string> = {
+    quick: quickActionsMarkup,
+    facts: factsMarkup,
+    story: `
+  <section class="section section-rule" id="story" aria-labelledby="story-title">
+    <div class="wrap split">
+      <div class="reveal">
+        <div class="kicker-row"><span class="mono index">${secNo("story")}</span><span class="mono">The idea</span></div>
+        <h2 class="statement-title" id="story-title">${esc(copy.statementTitle)}</h2>
+      </div>
+      <div class="reveal" style="--delay:100ms">
+        <p class="statement-body">${esc(copy.statementBody)}</p>
+        <div class="contact-links">${contactLinks}</div>
+      </div>
+    </div>
+  </section>`,
+    services: `
+  <section class="section" id="services" aria-labelledby="services-title">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div>
+          <div class="kicker-row"><span class="mono index">${secNo("services")}</span><span class="mono">What we do</span></div>
+          <h2 id="services-title">${esc(copy.servicesTitle)}</h2>
+        </div>
+        <p>${esc(copy.servicesIntro)}</p>
+      </div>
+      ${servicesInner}
+    </div>
+  </section>`,
+    experience: experienceMarkup,
+    approach: `
+  <section class="section section-rule" id="approach" aria-labelledby="approach-title">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div>
+          <div class="kicker-row"><span class="mono index">${secNo("approach")}</span><span class="mono">How it works</span></div>
+          <h2 id="approach-title">${esc(copy.approachTitle)}</h2>
+        </div>
+        <p>${esc(copy.approachIntro)}</p>
+      </div>
+      <div class="approach-list approach-list--${esc(d.key)}">${approachRows}
+      </div>
+    </div>
+  </section>`,
+    gallery: galleryMarkup,
+    faq: faqMarkup,
+    editorial: `
+  <section class="editorial-band" aria-label="Brand statement">
+    <div class="wrap">
+      <p class="big reveal">${esc(copy.headline)} <em>${esc(copy.headlineAccent)}</em></p>
+      <p class="small-note reveal">${esc(copy.eyebrow)} · ${esc(business)}</p>
+    </div>
+  </section>`,
+    closing: `
+  <section class="closing" id="contact" aria-labelledby="closing-title">
+    <div class="wrap closing-inner">
+      <div class="reveal">
+        <div class="kicker-row"><span class="mono index">${secNo("closing")}</span><span class="mono">Next step</span></div>
+        <h2 id="closing-title">${esc(copy.closingTitle)}</h2>
+      </div>
+      <div class="reveal" style="--delay:110ms">
+        <p>${esc(copy.closingBody)}</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">→</span></a>
+          ${website ? `<a class="btn btn-ghost" href="${esc(safeUrl(website, "#"))}" target="_blank" rel="noreferrer">Visit website</a>` : ""}
+        </div>
+        <div class="contact-links">${contactLinks}</div>
+      </div>
+    </div>
+  </section>`,
+  };
+  const mainSections = sectionOrder.map((key) => sectionHtml[key] ?? "").filter(Boolean).join("\n");
 
   const html = `<!doctype html>
 <html lang="en" data-theme="paper">
@@ -629,6 +780,45 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
 .tier-flagship .service-card:hover::after{opacity:.85}
 .cursor-glow{display:none}
 .tier-flagship .cursor-glow{display:block;position:fixed;left:0;top:0;width:460px;height:460px;margin:-230px 0 0 -230px;border-radius:50%;pointer-events:none;z-index:12;background:radial-gradient(circle,color-mix(in srgb,var(--accent) 22%,transparent),transparent 62%);mix-blend-mode:soft-light;opacity:.75;will-change:transform}
+.gen-art{position:absolute;inset:-6%;z-index:0;opacity:.9;pointer-events:none}
+.gen-art svg{width:100%;height:100%;display:block;overflow:visible}
+.gen-art .gen-float{animation:genDrift 13s ease-in-out infinite alternate;transform-origin:center}
+.gen-art .gen-float--1{animation-duration:17s;animation-direction:alternate-reverse}
+.gen-art .gen-float--2{animation-duration:21s}
+.gen-grid--editorial{opacity:.78;filter:saturate(.9)}
+.gen-grid--bold{opacity:.72}
+@keyframes genDrift{from{transform:translate3d(-8px,5px,0) scale(1)}to{transform:translate3d(10px,-10px,0) scale(1.07)}}
+.hero-visual .orbit-stage,.hero-visual .collage-stage,.hero-visual .kinetic-stage{position:relative;z-index:1}
+.hero-visual .hero-photo{z-index:3}
+.hero-photo.hero-video video{width:100%;height:100%;object-fit:cover;display:block;background:#000}
+.gallery-item--video{grid-column:span 6;aspect-ratio:16/9;background:#000}
+.gallery-item--video video{width:100%;height:100%;object-fit:cover;display:block}
+.quick-actions{background:var(--surface);border-bottom:1px solid var(--line)}
+.quick-actions-row{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;align-items:center;padding:16px 0}
+.quick-actions-row .mono{color:var(--muted)}
+.quick-actions-links{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.quick-link{display:inline-flex;align-items:center;padding:8px 13px;border:1px solid var(--line);border-radius:999px;font-size:.8rem;font-weight:600;transition:border-color .2s,transform .2s}
+.quick-link:hover{border-color:var(--accent);transform:translateY(-1px)}
+.facts-strip{border-bottom:1px solid var(--line)}
+.facts-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;padding:20px 0}
+.facts-row span{display:block;font-size:.62rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:3px}
+.facts-row b{font-size:.92rem;font-weight:600;word-break:break-word}
+.service-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-top:42px}
+.svc-tab{display:inline-flex;align-items:center;gap:8px;padding:12px 16px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer;font-weight:600;font-size:.86rem;transition:border-color .2s,background .2s,transform .2s}
+.svc-tab .mono{color:var(--accent);font-size:.62rem}
+.svc-tab.is-active,.svc-tab[aria-selected="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.svc-tab.is-active .mono,.svc-tab[aria-selected="true"] .mono{color:var(--accent)}
+.svc-tab:hover{transform:translateY(-1px)}
+.service-panels{margin-top:30px}
+.svc-panel{display:grid;grid-template-columns:auto minmax(0,1fr);gap:22px;align-items:start;background:var(--surface);border:1px solid var(--line);border-radius:var(--card-radius);padding:30px;min-height:170px}
+.svc-panel[hidden]{display:none}
+.svc-panel h3{font-family:var(--display);font-size:clamp(1.5rem,2.5vw,2.2rem);letter-spacing:-.035em;line-height:1.08;margin:0 0 8px;font-weight:600}
+.svc-panel p{margin:0;color:var(--muted);line-height:1.68;max-width:50rem}
+.sound-toggle{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:color-mix(in srgb,var(--surface) 72%,transparent);color:var(--ink);padding:10px 12px;border-radius:var(--btn-radius);font:600 .7rem/1 var(--mono);letter-spacing:.05em;text-transform:uppercase;cursor:pointer;transition:border-color .25s,transform .25s var(--ease)}
+.sound-toggle:hover{border-color:var(--accent);transform:translateY(-1px)}
+.sound-toggle[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+.sound-dot{width:8px;height:8px;border-radius:50%;border:1px solid currentColor}
+.sound-toggle[aria-pressed="true"] .sound-dot{background:var(--accent)}
 .tier-flagship .editorial-band .big{background:linear-gradient(100deg,var(--ink) 15%,var(--accent) 55%,var(--ink) 95%);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
 :focus-visible{outline:2px solid var(--accent);outline-offset:4px}
 /* Direction-specific composition */
@@ -723,6 +913,7 @@ ${tier === "flagship" ? '<div class="cursor-glow" aria-hidden="true"></div>' : "
       <a href="#contact">Contact</a>
     </nav>
     <div class="row" style="display:flex;align-items:center;gap:8px">
+      ${tier === "flagship" ? '<button class="sound-toggle" type="button" aria-label="Toggle generative ambient sound" aria-pressed="false"><span class="sound-dot" aria-hidden="true"></span><span class="sound-label">Ambient sound: off</span></button>' : ""}
       <button class="theme-toggle" type="button" aria-label="Switch between paper and dark theme" aria-pressed="false"><span class="theme-dot" aria-hidden="true"></span><span class="theme-label">Dark</span></button>
       <a class="nav-cta" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">↗</span></a>
     </div>
@@ -742,80 +933,15 @@ ${tier === "flagship" ? '<div class="cursor-glow" aria-hidden="true"></div>' : "
         <div class="hero-meta">${metaBits.map((b) => `<span>${b}</span>`).join("")}</div>
       </div>
       <div class="hero-visual${heroPhoto ? " has-photo" : ""}" aria-label="Signature visual">
+        ${genArt}
         ${heroPhoto}
         ${momentMarkup}
       </div>
     </div>
   </section>
-
-  <section class="section section-rule" id="story" aria-labelledby="story-title">
-    <div class="wrap split">
-      <div class="reveal">
-        <div class="kicker-row"><span class="mono index">01</span><span class="mono">The idea</span></div>
-        <h2 class="statement-title" id="story-title">${esc(copy.statementTitle)}</h2>
-      </div>
-      <div class="reveal" style="--delay:100ms">
-        <p class="statement-body">${esc(copy.statementBody)}</p>
-        <div class="contact-links">${contactLinks}</div>
-      </div>
-    </div>
-  </section>
-
-  <section class="section" id="services" aria-labelledby="services-title">
-    <div class="wrap">
-      <div class="section-head reveal">
-        <div>
-          <div class="kicker-row"><span class="mono index">02</span><span class="mono">What we do</span></div>
-          <h2 id="services-title">${esc(copy.servicesTitle)}</h2>
-        </div>
-        <p>${esc(copy.servicesIntro)}</p>
-      </div>
-      <div class="services-grid">${serviceCards}
-      </div>
-    </div>
-  </section>
-${experienceMarkup}
-
-  <section class="section section-rule" id="approach" aria-labelledby="approach-title">
-    <div class="wrap">
-      <div class="section-head reveal">
-        <div>
-          <div class="kicker-row"><span class="mono index">04</span><span class="mono">How it works</span></div>
-          <h2 id="approach-title">${esc(copy.approachTitle)}</h2>
-        </div>
-        <p>${esc(copy.approachIntro)}</p>
-      </div>
-      <div class="approach-list">${approachRows}
-      </div>
-    </div>
-  </section>
-${galleryMarkup}
-${faqMarkup}
-
-  <section class="editorial-band" aria-label="Brand statement">
-    <div class="wrap">
-      <p class="big reveal">${esc(copy.headline)} <em>${esc(copy.headlineAccent)}</em></p>
-      <p class="small-note reveal">${esc(copy.eyebrow)} · ${esc(business)}</p>
-    </div>
-  </section>
-
-  <section class="closing" id="contact" aria-labelledby="closing-title">
-    <div class="wrap closing-inner">
-      <div class="reveal">
-        <div class="kicker-row"><span class="mono index">${closingIndex}</span><span class="mono">Next step</span></div>
-        <h2 id="closing-title">${esc(copy.closingTitle)}</h2>
-      </div>
-      <div class="reveal" style="--delay:110ms">
-        <p>${esc(copy.closingBody)}</p>
-        <div class="hero-actions">
-          <a class="btn btn-primary" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">→</span></a>
-          ${website ? `<a class="btn btn-ghost" href="${esc(safeUrl(website, "#"))}" target="_blank" rel="noreferrer">Visit website</a>` : ""}
-        </div>
-        <div class="contact-links">${contactLinks}</div>
-      </div>
-    </div>
-  </section>
+${mainSections}
 </main>
+
 <footer class="site-footer">
   <div class="wrap footer-row">
     <span>© ${new Date().getFullYear()} ${esc(business)}. Concept preview.</span>
@@ -857,6 +983,63 @@ ${faqMarkup}
       entries.forEach((entry) => { if (entry.isIntersecting) { entry.target.classList.add('in'); io.unobserve(entry.target); } });
     }, { threshold: 0.14, rootMargin: '0px 0px -6% 0px' });
     reveals.forEach((el) => io.observe(el));
+  }
+
+  document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    const selectTab = (active) => {
+      tabs.forEach((tab) => {
+        const on = tab === active;
+        tab.setAttribute('aria-selected', String(on));
+        tab.tabIndex = on ? 0 : -1;
+        tab.classList.toggle('is-active', on);
+        const panel = document.getElementById(tab.getAttribute('aria-controls') || '');
+        if (panel) panel.hidden = !on;
+      });
+    };
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+        e.preventDefault();
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (idx + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+        tabs[next].focus();
+        selectTab(tabs[next]);
+      });
+    });
+  });
+
+  const soundBtn = document.querySelector('.sound-toggle');
+  if (soundBtn) {
+    let audioCtx = null, soundNodes = [], soundOn = false;
+    const updateSoundLabel = () => {
+      const label = soundBtn.querySelector('.sound-label');
+      if (label) label.textContent = soundOn ? 'Ambient sound: on' : 'Ambient sound: off';
+      soundBtn.setAttribute('aria-pressed', String(soundOn));
+    };
+    const stopSound = () => {
+      soundNodes.forEach((n) => { try { n.stop?.(); n.disconnect?.(); } catch (e) { /* already stopped */ } });
+      soundNodes = [];
+      if (audioCtx) { try { audioCtx.close(); } catch (e) { /* closed */ } audioCtx = null; }
+      soundOn = false; updateSoundLabel();
+    };
+    soundBtn.addEventListener('click', () => {
+      if (soundOn) { stopSound(); return; }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      try {
+        audioCtx = new AC();
+        const master = audioCtx.createGain(); master.gain.value = 0.032; master.connect(audioCtx.destination); soundNodes.push(master);
+        [220, 277.18, 329.63].forEach((freq, i) => {
+          const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(), lfo = audioCtx.createOscillator(), lfoGain = audioCtx.createGain();
+          osc.type = i === 0 ? 'sine' : 'triangle'; osc.frequency.value = freq; gain.gain.value = 0.3;
+          lfo.frequency.value = 0.05 + i * 0.02; lfoGain.gain.value = 0.12;
+          lfo.connect(lfoGain); lfoGain.connect(gain.gain); osc.connect(gain); gain.connect(master);
+          osc.start(); lfo.start(); soundNodes.push(osc, gain, lfo, lfoGain);
+        });
+        soundOn = true; updateSoundLabel();
+      } catch (e) { stopSound(); }
+    });
   }
 
   const stages = document.querySelectorAll('[data-parallax]');
@@ -969,17 +1152,18 @@ export function inspectConceptPreview(
   add("theme_switch", "Paper-first theme + dark toggle", has(/class="theme-toggle"/) && has(/html\[data-theme="dark"\]/) && has(/localStorage\.getItem\('medyspace-concept-theme'\)/), "Paper palette is default with a persistent client paper/dark switcher.");
   add("contact", "Contact route", has(/mailto:|tel:|href="#contact"/), "At least one working next-step route exists.");
   add("motion", "Signature motion", has(new RegExp(`moment-${momentKey}`)), `Signature moment ${momentKey} wired into the preview.`);
+  add("generative_art", "Generative artwork layer", has(/data-gen-art="true"/) && has(/gen-art/), "Deterministic generative SVG artwork is layered into the hero visual.");
   add("copy", "Approved copy checks", validateConceptCopy(copy).ok, "Copy passed risky-claim, price, placeholder and length checks.");
   add("no_ext_js", "Performance hygiene", !/<script[^>]+src=/i.test(html), "No external JavaScript runtime dependencies.");
   add("escaped", "Content safety", !/<script>alert\(/i.test(html), "Generated text is escaped before rendering.");
   if ((opts.assetCount ?? 0) > 0) {
-    const imgTags = (html.match(/<img\b/g) ?? []).length;
-    const assetOk = imgTags >= Math.min(1, opts.assetCount ?? 0) && has(/alt="[^"]+"/) && !/data:image\/svg\+xml;base64/i.test(html);
-    add("assets", "Client assets used safely", assetOk, `${imgTags} validated raster image element(s) with alt text.`);
+    const mediaTags = (html.match(/<(?:img|video)\b/g) ?? []).length;
+    const assetOk = mediaTags >= Math.min(1, opts.assetCount ?? 0) && has(/(?:<img[^>]+alt="[^"]+"|<video[^>]+aria-label="[^"]+")/) && !/data:image\/svg\+xml;base64/i.test(html);
+    add("assets", "Client assets used safely", assetOk, `${mediaTags} validated image/video element(s) with accessible labels.`);
   }
   if (opts.tier === "flagship") {
-    const flagshipOk = has(/tier-flagship/) && has(/cursor-glow/) && has(/tier-flagship \.service-card/);
-    add("flagship", "Flagship layer", flagshipOk, "Pointer light, 3D hero tilt and card sheen enabled with reduced-motion fallback.");
+    const flagshipOk = has(/tier-flagship/) && has(/cursor-glow/) && has(/tier-flagship \.service-card/) && has(/sound-toggle/) && has(/AudioContext/);
+    add("flagship", "Flagship layer", flagshipOk, "Pointer light, 3D hero tilt, card sheen and opt-in generative ambient sound with reduced-motion fallback.");
   }
   const passedCount = checks.filter((c) => c.passed).length;
   const passed = checks.every((c) => c.passed);

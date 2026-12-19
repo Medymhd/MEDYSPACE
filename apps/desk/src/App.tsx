@@ -21,6 +21,7 @@ import {
   saveClosing,
   confirmClosingScope,
   issueClosingPortal,
+  closingDocumentUrl,
   sendClosingEmail,
   setClosingStatus,
   getAutopilot,
@@ -1732,7 +1733,8 @@ export default function App() {
           reader.readAsDataURL(file);
         });
         const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, "");
-        const kind = /logo/i.test(file.name) ? "logo" : assetKind;
+        const isVideo = /^video\//i.test(file.type) || /\.(mp4|webm)$/i.test(file.name);
+        const kind = isVideo ? "video" : /logo/i.test(file.name) ? "logo" : assetKind;
         const result = await uploadConceptAsset({ leadId: conceptLeadId, kind, filename: file.name, base64 });
         if (result.asset) ok += 1;
         else {
@@ -1749,7 +1751,7 @@ export default function App() {
     if (fresh) setConceptAssets(fresh);
     setNotice(ok
       ? `${ok} asset${ok === 1 ? "" : "s"} validated and optimised${failed ? `; ${failed} failed (${lastError})` : ""}. They will be used automatically in the next concept for this lead.`
-      : `No assets uploaded${lastError ? ` (${lastError})` : ""}. Use JPG, PNG, WebP or AVIF images.`);
+      : `No assets uploaded${lastError ? ` (${lastError})` : ""}. Use JPG, PNG, WebP or AVIF images, or MP4/WebM video up to 8MB.`);
   }
 
   async function onDeleteConceptAsset(asset: ConceptAsset) {
@@ -2328,22 +2330,19 @@ export default function App() {
                           <span className="small muted">Agreed fee override (KES, optional)</span>
                           <input type="number" min={0} value={closingForm.fee} onChange={(e) => setClosingForm({ ...closingForm, fee: e.target.value })} placeholder="Blank = guide rate for package" />
                         </label>
-                        <label className="col" style={{ gap: 3 }}>
-                          <span className="small muted">Deposit %</span>
-                          <input type="number" min={5} max={100} value={closingForm.depositPct} onChange={(e) => setClosingForm({ ...closingForm, depositPct: e.target.value })} />
-                        </label>
+                        <div className="col" style={{ gap: 3, padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.12)" }}>
+                          <span className="small muted">Payment schedule</span>
+                          <b className="small">50% deposit to start · 50% on delivery</b>
+                          <span className="small muted">Bank transfer or M-PESA only</span>
+                        </div>
                         <label className="col" style={{ gap: 3 }}>
                           <span className="small muted">Timeline note</span>
                           <input value={closingForm.timelineWeeks} onChange={(e) => setClosingForm({ ...closingForm, timelineWeeks: e.target.value })} placeholder="e.g. 3–4 weeks" />
                         </label>
-                        <label className="col" style={{ gap: 3 }}>
-                          <span className="small muted">Payment link (optional)</span>
-                          <input value={closingForm.paymentLink} onChange={(e) => setClosingForm({ ...closingForm, paymentLink: e.target.value })} placeholder="https://… payment/deposit link" />
-                        </label>
                       </div>
                       <label className="col" style={{ gap: 3 }}>
-                        <span className="small muted">Payment instructions shown in the client portal (bank / M-Pesa details — never card numbers)</span>
-                        <textarea rows={2} value={closingForm.paymentInstructions} onChange={(e) => setClosingForm({ ...closingForm, paymentInstructions: e.target.value })} placeholder="Deposit payable to … after the quotation is signed." />
+                        <span className="small muted">Bank transfer / M-PESA instructions shown in the client portal (never card numbers or PINs)</span>
+                        <textarea rows={3} value={closingForm.paymentInstructions} onChange={(e) => setClosingForm({ ...closingForm, paymentInstructions: e.target.value })} placeholder="Bank name & account name, account number, M-PESA paybill/till number. 50% deposit to start, 50% on delivery." />
                       </label>
                       <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                         <button className="ghost" type="button" disabled={!live || Boolean(closingBusy)} onClick={() => void onSaveClosing(lead)}>
@@ -2386,7 +2385,11 @@ export default function App() {
                         </div>
                       )}
                       {closing?.signedAt && (
-                        <span className="small">Signed electronically by <b>{closing.signedByName}</b> ({closing.signedByEmail}) on {shortDate(closing.signedAt)}. Signature evidence, IP and document hashes are stored in the audit log.</span>
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                          <span className="small">Signed electronically by <b>{closing.signedByName}</b> ({closing.signedByEmail}) on {shortDate(closing.signedAt)}. Signature evidence, IP and document hashes are stored in the audit log.</span>
+                          {closingDocumentUrl(lead.id, "contract") && <a className="ghost" href={closingDocumentUrl(lead.id, "contract")!} target="_blank" rel="noreferrer" style={{ padding: "4px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", fontSize: 12 }}>Signed agreement</a>}
+                          {closingDocumentUrl(lead.id, "quote") && <a className="ghost" href={closingDocumentUrl(lead.id, "quote")!} target="_blank" rel="noreferrer" style={{ padding: "4px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", fontSize: 12 }}>Signed quotation</a>}
+                        </div>
                       )}
                       {closing?.audit && closing.audit.length > 0 && (
                         <details>
@@ -3676,12 +3679,13 @@ export default function App() {
                             <option value="photo">Photo</option>
                             <option value="logo">Logo</option>
                             <option value="brand">Brand mark</option>
+                            <option value="video">Short video (MP4/WebM)</option>
                           </select>
                           <label className="ghost" style={{ display: "inline-flex", alignItems: "center", padding: "7px 12px", borderRadius: 8, cursor: conceptLeadId && !assetBusy ? "pointer" : "not-allowed", border: "1px solid rgba(0,0,0,0.15)", fontSize: 12 }}>
-                            {assetBusy ? "Uploading…" : "Upload images"}
+                            {assetBusy ? "Uploading…" : "Upload assets"}
                             <input
                               type="file"
-                              accept="image/png,image/jpeg,image/webp,image/avif"
+                              accept="image/png,image/jpeg,image/webp,image/avif,video/mp4,video/webm"
                               multiple
                               disabled={!conceptLeadId || assetBusy}
                               onChange={(event) => void onUploadConceptAssets(event)}
@@ -3689,7 +3693,7 @@ export default function App() {
                             />
                           </label>
                           <span className="small muted">
-                            {!conceptLeadId ? "Choose a lead first" : leadAssets.length ? `${leadAssets.length} asset${leadAssets.length === 1 ? "" : "s"} ready for this lead` : "JPG/PNG/WebP/AVIF · max 8MB · auto-optimised"}
+                            {!conceptLeadId ? "Choose a lead first" : leadAssets.length ? `${leadAssets.length} asset${leadAssets.length === 1 ? "" : "s"} ready for this lead` : "Images or MP4/WebM video · max 8MB each"}
                           </span>
                         </div>
                         {leadAssets.length > 0 && (
@@ -3700,7 +3704,7 @@ export default function App() {
                               return (
                                 <div key={asset.id} className="col" style={{ gap: 3, width: 108 }}>
                                   <div style={{ position: "relative", width: 108, height: 78, borderRadius: 8, overflow: "hidden", border: "1px solid rgba(127,127,127,0.25)", background: "rgba(127,127,127,0.12)" }}>
-                                    {url ? <img src={url} alt={asset.filename} style={{ width: "100%", height: "100%", objectFit: asset.kind === "logo" || asset.kind === "brand" ? "contain" : "cover" }} /> : null}
+                                    {url ? (asset.kind === "video" || String(asset.mimeType ?? "").startsWith("video/") ? <video src={url} muted loop playsInline controls style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <img src={url} alt={asset.filename} style={{ width: "100%", height: "100%", objectFit: asset.kind === "logo" || asset.kind === "brand" ? "contain" : "cover" }} />) : null}
                                     <button
                                       type="button"
                                       aria-label={`Delete ${asset.filename}`}
@@ -3711,7 +3715,7 @@ export default function App() {
                                       ×
                                     </button>
                                   </div>
-                                  <span className="small muted" style={{ fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={asset.filename}>{asset.kind} · {asset.width}×{asset.height}</span>
+                                  <span className="small muted" style={{ fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={asset.filename}>{asset.kind} · {asset.kind === "video" ? `${Math.round((asset.sizeBytes || 0) / 1024)}KB` : `${asset.width ?? "?"}×${asset.height ?? "?"}`}</span>
                                   {warnings.length > 0 && <span className="small" style={{ fontSize: 10, color: "#ffb340" }} title={warnings.join(" ")}>Small / soft</span>}
                                 </div>
                               );

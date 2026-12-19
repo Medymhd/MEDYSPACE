@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { ART_DIRECTIONS, DIRECTION_KEYS, MOMENT_KEYS, SIGNATURE_MOMENTS, directionForCategory } from "./designSystem.js";
 import { CONCEPT_TASKS, selectBestModel, type ConceptModelScoreRow } from "./modelRouter.js";
 import { buildDifferentiationPlan, findSimilarProjects, chooseDirectionAndMoment, type MemoryProject } from "./memory.js";
-import { buildConceptPreviewHtml, buildFallbackCopy, inspectConceptPreview, validateConceptCopy } from "./previewBuilder.js";
+import { buildConceptPreviewHtml, buildFallbackCopy, generativeHeroArt, inspectConceptPreview, validateConceptCopy } from "./previewBuilder.js";
+import { SECTION_LIBRARY } from "./designSystem.js";
+import { prepareUploadVideo, isVideoUpload } from "./videoAssets.js";
 import { buildConceptCopyPrompts } from "./copy.js";
 
 function score(overrides: Partial<ConceptModelScoreRow>): ConceptModelScoreRow {
@@ -33,6 +35,40 @@ test("concept studio ships three art directions, three signature moments and cat
   assert.equal(directionForCategory("dental"), "monochrome_precision");
   assert.equal(directionForCategory("interior design"), "editorial_luxury");
   assert.equal(directionForCategory("school"), "bold_pioneer");
+  assert.ok(SECTION_LIBRARY.length >= 30, "section library should offer 30+ composable sections/variants");
+});
+
+test("generative art, video assets, flagship ambient sound and section composition are wired", () => {
+  const art = generativeHeroArt({ seed: "Vimak Dental|dental|editorial_luxury", direction: "editorial_luxury", momentKey: "editorial_collage" });
+  assert.match(art, /data-gen-art="true"/);
+  assert.match(art, /<svg/);
+  const copy = buildFallbackCopy({ business: "Vimak Dental Centre", category: "dental", city: "Westlands" });
+  const html = buildConceptPreviewHtml({
+    business: "Vimak Dental Centre", category: "dental", city: "Westlands", email: "hello@vimak.co.ke",
+    direction: ART_DIRECTIONS.editorial_luxury!, momentKey: "editorial_collage", copy, tier: "flagship",
+    assets: [{ kind: "video", filename: "clinic.mp4", dataUrl: "data:video/mp4;base64,AAAA" }],
+  });
+  assert.match(html, /<video[^>]+aria-label="[^"]+"/);
+  assert.match(html, /data-gen-art="true"/);
+  assert.match(html, /sound-toggle/);
+  assert.match(html, /class="quick-actions"/);
+  assert.match(html, /class="facts-strip"/);
+  const qa = inspectConceptPreview(html, copy, "editorial_collage", { tier: "flagship", assetCount: 1 });
+  assert.ok(qa.checks.find((c) => c.id === "assets")?.passed);
+  assert.ok(qa.checks.find((c) => c.id === "flagship")?.passed);
+  assert.ok(qa.checks.find((c) => c.id === "generative_art")?.passed);
+});
+
+test("video uploads validate MP4/WebM magic bytes and reject disguised content", () => {
+  const mp4 = Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0]);
+  const prepared = prepareUploadVideo(mp4.toString("base64"));
+  assert.equal(prepared.mimeType, "video/mp4");
+  assert.equal(prepared.format, "mp4");
+  assert.equal(isVideoUpload({ filename: "clip.mp4" }), true);
+  assert.equal(isVideoUpload({ filename: "logo.png" }), false);
+  const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]);
+  assert.equal(prepareUploadVideo(webm.toString("base64")).mimeType, "video/webm");
+  assert.throws(() => prepareUploadVideo(Buffer.from("<svg></svg>").toString("base64")), /invalid_video_format/);
 });
 
 test("concept revision prompts include the previous copy and owner instruction", () => {
