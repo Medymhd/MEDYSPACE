@@ -5,14 +5,16 @@
  * never cached here: API calls (same-origin /v1 or the cross-origin API host)
  * always go to the network, and non-GET requests are never intercepted.
  */
-const VERSION = "medyspace-desk-v35";
+const VERSION = "medyspace-desk-v36";
 const SHELL = [
   "/",
   "/index.html",
   "/manifest.webmanifest",
   "/brand-mark.svg",
+  "/icons/favicon-32.png",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
+  "/icons/icon-maskable-512.png",
   "/icons/apple-touch-icon.png",
 ];
 const STATIC_PREFIXES = ["/assets/", "/icons/"];
