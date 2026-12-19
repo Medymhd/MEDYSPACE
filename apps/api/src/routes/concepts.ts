@@ -157,7 +157,7 @@ async function generateConceptCopy(input: {
         system,
         user,
         temperature: 0.72,
-        maxTokens: 1800,
+        maxTokens: 4200,
       });
       const copy = parseAndCleanConceptCopy(completion.text, fallback);
       if (copy) return { copy, routeUsed: input.route, status: "model" };
@@ -166,7 +166,7 @@ async function generateConceptCopy(input: {
     }
   }
   try {
-    const completion = await completeWithChain({ system, user, temperature: 0.72, maxTokens: 1800 });
+    const completion = await completeWithChain({ system, user, temperature: 0.72, maxTokens: 4200 });
     const chosen = input.route;
     const copy = parseAndCleanConceptCopy(completion.text, fallback);
     if (copy) {

@@ -53,7 +53,7 @@ function parseArgs(argv) {
     password: ENV.DESK_PASSWORD || "",
     models: "",
     briefs: 3,
-    maxTokens: 1800,
+    maxTokens: 4200,
     delayMs: 3000,
     dryRun: false,
     out: join(ROOT, ".data", "concept-benchmark"),
@@ -72,7 +72,7 @@ function parseArgs(argv) {
     else if (token === "--password") args.password = next();
     else if (token === "--models") args.models = next();
     else if (token === "--briefs") args.briefs = Math.max(1, Number(next()) || 3);
-    else if (token === "--max-tokens") args.maxTokens = Math.max(300, Number(next()) || 1800);
+    else if (token === "--max-tokens") args.maxTokens = Math.max(300, Number(next()) || 4200);
     else if (token === "--delay-ms") args.delayMs = Math.max(0, Number(next()) || 0);
     else if (token === "--out") args.out = resolve(next());
     else if (token === "--chrome") args.chrome = next();
@@ -227,6 +227,12 @@ function loadSharp() {
   return require(resolved);
 }
 
+function loadPlaywright() {
+  try { return require("playwright-core"); } catch { /* resolve workspace package */ }
+  const resolved = require.resolve("playwright-core", { paths: [join(ROOT, "verticals", "work-assistant")] });
+  return require(resolved);
+}
+
 function findChrome(explicit) {
   const candidates = [
     explicit,
@@ -321,11 +327,175 @@ async function criticScreenshot(sharp, filePath, expectedWidth) {
   };
 }
 
+/**
+ * Browser lab: renders one preview in Chromium, captures desktop + reduced-motion
+ * mobile screenshots, runs real interaction/accessibility/responsiveness checks.
+ */
+async function runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath) {
+  const url = pathToFileURL(htmlPath).href;
+  const errors = [];
+  const collectErrors = (page) => {
+    page.on("pageerror", (err) => errors.push(`pageerror:${String(err?.message ?? err).slice(0, 180)}`));
+    page.on("console", (msg) => {
+      if (msg.type() !== "error") return;
+      const text = msg.text();
+      if (/fonts\.(googleapis|gstatic)\.com|net::ERR|Failed to load resource/i.test(text)) return;
+      errors.push(`console:${text.slice(0, 180)}`);
+    });
+  };
+  const evaluatePage = async (page) => page.evaluate(() => {
+    const visible = (el) => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none";
+    };
+    const nameOf = (el) => (el.getAttribute("aria-label") || el.textContent || el.getAttribute("title") || "").trim();
+    const anchors = [...document.querySelectorAll("a[href]")];
+    const internal = anchors.filter((a) => (a.getAttribute("href") || "").startsWith("#") && (a.getAttribute("href") || "").length > 1);
+    const missingTargets = internal.map((a) => a.getAttribute("href")).filter((href) => href && !document.getElementById(href.slice(1)));
+    const images = [...document.images];
+    const interactive = [...document.querySelectorAll("a[href],button,summary")].filter(visible);
+    const unnamed = interactive.filter((el) => !nameOf(el)).length;
+    const reveals = [...document.querySelectorAll(".reveal")];
+    const revealHidden = reveals.filter((el) => Number(getComputedStyle(el).opacity) < 0.95).length;
+    return {
+      title: document.title || "",
+      lang: document.documentElement.lang || "",
+      h1: document.querySelectorAll("h1").length,
+      headings: document.querySelectorAll("h1,h2,h3").length,
+      skipLink: Boolean(document.querySelector(".skip-link")),
+      externalScripts: document.querySelectorAll("script[src]").length,
+      images: images.length,
+      imagesWithoutAlt: images.filter((img) => !img.hasAttribute("alt") || !img.getAttribute("alt")?.trim()).length,
+      internalAnchorCount: internal.length,
+      missingTargets,
+      overflow: Math.round(Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth),
+      interactiveCount: interactive.length,
+      unnamedInteractive: unnamed,
+      textLength: (document.body.innerText || "").trim().length,
+      faqCount: document.querySelectorAll(".faq-item").length,
+      detailedCount: document.querySelectorAll("details").length,
+      themeToggle: Boolean(document.querySelector(".theme-toggle")),
+      themeBefore: document.documentElement.getAttribute("data-theme") || "paper",
+      bgBefore: getComputedStyle(document.body).backgroundColor,
+      hasCta: anchors.some((a) => /^(mailto:|tel:)/.test(a.getAttribute("href") || "") || a.getAttribute("href") === "#contact"),
+      revealHidden,
+    };
+  });
+
+  const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
+  const desktopPage = await desktopCtx.newPage();
+  collectErrors(desktopPage);
+  await desktopPage.goto(url, { waitUntil: "load", timeout: 30_000 });
+  await desktopPage.waitForTimeout(500);
+  await desktopPage.screenshot({ path: desktopPath, fullPage: false });
+  const desktop = await evaluatePage(desktopPage);
+
+  let themeToggleOk = false;
+  let themeChanged = false;
+  if (desktop.themeToggle) {
+    await desktopPage.locator(".theme-toggle").first().click();
+    await desktopPage.waitForTimeout(120);
+    const after = await desktopPage.evaluate(() => ({
+      theme: document.documentElement.getAttribute("data-theme"),
+      bg: getComputedStyle(document.body).backgroundColor,
+      pressed: document.querySelector(".theme-toggle")?.getAttribute("aria-pressed"),
+    }));
+    themeChanged = Boolean(after.theme === "dark" && after.pressed === "true" && after.bg !== desktop.bgBefore);
+    await desktopPage.locator(".theme-toggle").first().click();
+    await desktopPage.waitForTimeout(80);
+    const restored = await desktopPage.evaluate(() => document.documentElement.getAttribute("data-theme"));
+    themeToggleOk = themeChanged && restored === desktop.themeBefore;
+  }
+  let faqToggleOk = false;
+  if (desktop.faqCount > 0) {
+    const first = desktopPage.locator(".faq-item").first();
+    const before = await first.evaluate((el) => el.open);
+    await desktopPage.locator(".faq-item summary").first().click();
+    await desktopPage.waitForTimeout(80);
+    const after = await first.evaluate((el) => el.open);
+    faqToggleOk = after !== before;
+  }
+  await desktopCtx.close();
+
+  const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, reducedMotion: "reduce" });
+  const mobilePage = await mobileCtx.newPage();
+  collectErrors(mobilePage);
+  await mobilePage.goto(url, { waitUntil: "load", timeout: 30_000 });
+  await mobilePage.waitForTimeout(500);
+  await mobilePage.screenshot({ path: mobilePath, fullPage: false });
+  const mobile = await evaluatePage(mobilePage);
+  await mobileCtx.close();
+
+  const desktopCritic = await criticScreenshot(sharp, desktopPath, 1440);
+  const mobileCritic = await criticScreenshot(sharp, mobilePath, 390);
+  const functionalChecks = [
+    desktop.title.trim().length >= 8,
+    desktop.h1 === 1,
+    desktop.headings >= 4,
+    desktop.textLength > 400,
+    desktop.hasCta,
+    desktop.internalAnchorCount > 0 && desktop.missingTargets.length === 0,
+    desktop.externalScripts === 0,
+    !desktop.themeToggle || themeToggleOk,
+    desktop.faqCount === 0 || faqToggleOk,
+    errors.length === 0,
+  ];
+  const accessibilityChecks = [
+    desktop.lang.toLowerCase().startsWith("en"),
+    desktop.title.trim().length >= 8,
+    desktop.h1 === 1,
+    desktop.skipLink,
+    desktop.imagesWithoutAlt === 0,
+    desktop.unnamedInteractive === 0,
+    desktop.themeToggle ? themeToggleOk : true,
+    desktop.textLength > 400,
+    mobile.imagesWithoutAlt === 0,
+  ];
+  const usabilityChecks = [
+    desktop.overflow <= 2,
+    mobile.overflow <= 2,
+    desktop.missingTargets.length === 0,
+    desktop.themeToggle ? themeToggleOk : true,
+    desktop.faqCount === 0 || faqToggleOk,
+    mobile.revealHidden === 0,
+    errCount(errors) === 0,
+  ];
+  const scoreOf = (checks) => Math.round((checks.filter(Boolean).length / Math.max(1, checks.length)) * 100);
+  const functionalScore = scoreOf(functionalChecks);
+  const accessibilityScore = scoreOf(accessibilityChecks);
+  const usabilityScore = scoreOf(usabilityChecks);
+  const mobileOk = mobile.overflow <= 2 && mobile.h1 === 1 && mobile.imagesWithoutAlt === 0 && mobile.revealHidden === 0;
+  const responsivenessScore = Math.round(0.6 * (mobileOk ? 100 : 45) + 0.4 * clamp(mobileCritic.score / Math.max(1, desktopCritic.score * 0.85)) * 100);
+  return {
+    desktop: desktopCritic,
+    mobile: mobileCritic,
+    metrics: { desktop, mobile },
+    errors,
+    functionalChecks,
+    accessibilityChecks,
+    usabilityChecks,
+    themeToggleOk,
+    themeChanged,
+    faqToggleOk,
+    functionalScore,
+    accessibilityScore,
+    usabilityScore,
+    responsivenessScore,
+  };
+}
+
+function errCount(errors) {
+  return Array.isArray(errors) ? errors.length : 0;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const sharp = loadSharp();
   const chrome = findChrome(args.chrome);
   if (!chrome) throw new Error("Chrome/Edge not found. Pass --chrome PATH or CHROME_PATH.");
+  const { chromium } = loadPlaywright();
+  const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ["--no-sandbox", "--disable-gpu"] });
   const { ART_DIRECTIONS, SIGNATURE_MOMENTS } = await import(pathToFileURL(join(ROOT, "apps/api/dist/concepts/designSystem.js")).href);
   const { buildConceptPreviewHtml, buildFallbackCopy, inspectConceptPreview } = await import(pathToFileURL(join(ROOT, "apps/api/dist/concepts/previewBuilder.js")).href);
   const { buildConceptCopyPrompts, parseAndCleanConceptCopy } = await import(pathToFileURL(join(ROOT, "apps/api/dist/concepts/copy.js")).href);
@@ -389,20 +559,31 @@ async function main() {
         const desktopPath = `${base}--desktop.png`;
         const mobilePath = `${base}--mobile.png`;
         writeFileSync(htmlPath, html, "utf8");
-        await captureScreenshot(chrome, htmlPath, desktopPath, 1440, 1000);
-        await captureScreenshot(chrome, htmlPath, mobilePath, 390, 844);
-        const desktop = await criticScreenshot(sharp, desktopPath, 1440);
-        const mobile = await criticScreenshot(sharp, mobilePath, 390);
-        const visual = Math.round(desktop.score * 0.6 + mobile.score * 0.4);
+        const lab = await runBrowserLab(browser, sharp, htmlPath, desktopPath, mobilePath);
+        const desktop = lab.desktop.score;
+        const mobile = lab.mobile.score;
+        const visual = Math.round(desktop * 0.6 + mobile * 0.4);
         const qaScores = qa.scores;
-        const qaAvg = (qaScores.accessibility + qaScores.structure + qaScores.performance + qaScores.grounding) / 4;
-        const itemUiUx = Math.round(0.70 * visual + 0.18 * (qa.passed ? qaAvg : qaAvg * 0.6) + 0.12 * (qtSafe(mobile.score, desktop.score)));
+        const performanceScore = Math.round(Number(qaScores.performance));
+        const reliabilityScore = lab.errors.length === 0 && qa.passed && lab.functionalScore >= 70 ? 100 : qa.passed ? 80 : 40;
+        const itemUiUx = Math.round(
+          0.58 * visual +
+          0.17 * lab.functionalScore +
+          0.10 * lab.usabilityScore +
+          0.10 * lab.accessibilityScore +
+          0.05 * performanceScore,
+        );
         items.push({
-          brief: brief.id, ok: true, uiUx: itemUiUx, visual, desktop: desktop.score, mobile: mobile.score,
-          qaPassed: qa.passed, qaScores, desktopStats: desktop, mobileStats: mobile,
+          brief: brief.id, ok: true, uiUx: itemUiUx, visual, desktop, mobile,
+          qaPassed: qa.passed, qaScores, performanceScore,
+          functionalScore: lab.functionalScore, accessibilityScore: lab.accessibilityScore,
+          usabilityScore: lab.usabilityScore, responsivenessScore: lab.responsivenessScore,
+          reliabilityScore, themeToggleOk: lab.themeToggleOk, faqToggleOk: lab.faqToggleOk,
+          browserErrors: lab.errors, browserMetrics: lab.metrics,
+          desktopStats: lab.desktop, mobileStats: lab.mobile,
           latencyMs: Date.now() - itemStart, htmlPath, desktopPath, mobilePath,
         });
-        console.log(`  ${candidate.spec} · ${brief.id}: UI/UX ${itemUiUx} (visual ${visual}; desktop ${desktop.score}, mobile ${mobile.score}; qa ${qa.passed})`);
+        console.log(`  ${candidate.spec} · ${brief.id}: UI/UX ${itemUiUx} (visual ${visual}; function ${lab.functionalScore}; a11y ${lab.accessibilityScore}; usability ${lab.usabilityScore}; qa ${qa.passed})`);
       } catch (error) {
         items.push({ brief: brief.id, ok: false, error: String(error?.message ?? error).slice(0, 240), latencyMs: Date.now() - itemStart });
         console.log(`  ${candidate.spec} · ${brief.id}: FAILED (${String(error?.message ?? error).slice(0, 160)})`);
@@ -414,23 +595,27 @@ async function main() {
     const avg = (fn) => ok.length ? ok.reduce((a, b) => a + fn(b), 0) / ok.length : 0;
     const uiUxScore = Math.round(avg((i) => i.uiUx) * (0.75 + 0.25 * successRate));
     const reliabilityScore = Math.round(100 * successRate);
-    const accessibilityScore = Math.round(avg((i) => i.qaScores.accessibility));
-    const performanceScore = Math.round(avg((i) => Number(i.qaScores.performance)));
-    const responsivenessScore = Math.round(avg((i) => Math.round((i.mobile / Math.max(1, i.desktop)) * 100)));
-    const notes = `Screenshot critic v1: visual avg ${Math.round(avg((i) => i.visual))} (desktop ${Math.round(avg((i) => i.desktop))}, mobile ${Math.round(avg((i) => i.mobile))}); QA avg ${Math.round(avg((i) => (i.qaScores.accessibility + i.qaScores.structure + i.qaScores.performance + i.qaScores.grounding) / 4))}; failures ${items.length - ok.length}/${items.length}; avg ${Math.round(avg((i) => i.latencyMs))}ms.`;
+    const accessibilityScore = Math.round(avg((i) => i.accessibilityScore));
+    const performanceScore = Math.round(avg((i) => i.performanceScore));
+    const responsivenessScore = Math.round(avg((i) => i.responsivenessScore));
+    const functionalScore = Math.round(avg((i) => i.functionalScore));
+    const usabilityScore = Math.round(avg((i) => i.usabilityScore));
+    const notes = `Browser lab v2: visual avg ${Math.round(avg((i) => i.visual))} (desktop ${Math.round(avg((i) => i.desktop))}, mobile ${Math.round(avg((i) => i.mobile))}); functional ${functionalScore}; usability ${usabilityScore}; a11y ${accessibilityScore}; responsive ${responsivenessScore}; QA failures ${items.length - ok.length}/${items.length}; avg ${Math.round(avg((i) => i.latencyMs))}ms.`;
     results.push({
       task: "concept.copy", provider: candidate.provider, model: candidate.model,
       uiUxScore, reliabilityScore, accessibilityScore, performanceScore, responsivenessScore,
+      functionalScore, usabilityScore,
       sampleCount: briefs.length, latencyMs: Math.round(avg((i) => i.latencyMs)),
-      evaluatorVersion: "concept-screenshot-bench-v1", notes, active: true,
+      evaluatorVersion: "concept-lab-v2", notes, active: true,
       items, durationMs: Date.now() - startedAt,
     });
-    console.log(`=> ${candidate.spec}: UI/UX ${uiUxScore}, reliability ${reliabilityScore}, a11y ${accessibilityScore}, perf ${performanceScore}, mobile ${responsivenessScore}`);
+    console.log(`=> ${candidate.spec}: UI/UX ${uiUxScore}, reliability ${reliabilityScore}, functional ${functionalScore}, a11y ${accessibilityScore}, usability ${usabilityScore}, mobile ${responsivenessScore}`);
     await sleep(350);
   }
+  await browser.close();
 
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const artifact = { generatedAt: new Date().toISOString(), evaluatorVersion: "concept-screenshot-bench-v1", briefs: briefs.map((b) => b.id), results };
+  const artifact = { generatedAt: new Date().toISOString(), evaluatorVersion: "concept-lab-v2", briefs: briefs.map((b) => b.id), results };
   const artifactPath = join(args.out, `benchmark-${timestamp}.json`);
   writeFileSync(artifactPath, JSON.stringify(artifact, null, 2), "utf8");
   console.log(`[bench] saved ${artifactPath}`);
@@ -460,6 +645,36 @@ async function main() {
   const putBody = await put.json().catch(() => null);
   console.log(`[bench] uploaded ${putBody?.saved ?? 0}/${scores.length} score rows to ${args.api} (HTTP ${put.status})`);
   if (!put.ok) throw new Error(`upload_failed:${put.status}:${JSON.stringify(putBody).slice(0, 240)}`);
+
+  // Also ingest task-level UI/UX benchmark evidence for transparent ranking/confidence bounds.
+  const runs = results.filter((r) => r.reliabilityScore > 0).flatMap((r) => r.items.filter((i) => i.ok).map((i) => ({
+    task: "ui_ux", providerKey: r.provider, modelId: r.model, suiteVersion: "concept-lab-v2", status: "completed",
+    scores: {
+      visualDesign: i.visual,
+      codeQuality: i.qaScores.structure,
+      functionality: i.functionalScore,
+      usability: i.usabilityScore,
+      responsiveness: i.responsivenessScore,
+      accessibility: i.accessibilityScore,
+      reliability: i.reliabilityScore,
+      speed: Math.max(20, Math.min(100, Math.round(100 - i.latencyMs / 80))),
+    },
+    overallScore: i.uiUx,
+    latencyMs: i.latencyMs,
+    criticalFailure: !i.qaPassed || i.functionalScore < 50,
+    metadata: { brief: i.brief, themeToggleOk: i.themeToggleOk, faqToggleOk: i.faqToggleOk, browserErrors: i.browserErrors, evaluatorVersion: "concept-lab-v2" },
+    completedAt: new Date().toISOString(),
+  })));
+  if (runs.length) {
+    const post = await fetch(`${args.api}/v1/model-intelligence/benchmark-runs`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${login.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: login.workspaceId, runs }),
+    });
+    const postBody = await post.json().catch(() => null);
+    console.log(`[bench] ingested ${postBody?.saved ?? 0}/${runs.length} UI/UX benchmark runs (HTTP ${post.status})`);
+    if (!post.ok) console.warn(`[bench] benchmark-run ingest failed: ${JSON.stringify(postBody).slice(0, 220)}`);
+  }
 }
 
 function qtSafe(a, b) {
