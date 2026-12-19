@@ -186,6 +186,43 @@ importers:
         specifier: ^6.0.5
         version: 6.4.3(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.12)
 
+  apps/medydesk-api:
+    dependencies:
+      '@app/ai-runtime':
+        specifier: workspace:*
+        version: link:../../packages/ai-runtime
+      '@app/observability':
+        specifier: workspace:*
+        version: link:../../packages/observability
+      '@app/security':
+        specifier: workspace:*
+        version: link:../../packages/security
+      '@fastify/cors':
+        specifier: ^10.0.1
+        version: 10.1.0
+      '@prisma/client':
+        specifier: ^6.2.1
+        version: 6.19.3(prisma@6.19.3(typescript@5.9.3))(typescript@5.9.3)
+      fastify:
+        specifier: ^5.2.1
+        version: 5.12.1
+      jsonwebtoken:
+        specifier: ^9.0.2
+        version: 9.0.3
+    devDependencies:
+      '@types/jsonwebtoken':
+        specifier: ^9.0.7
+        version: 9.0.10
+      '@types/node':
+        specifier: ^22.10.5
+        version: 22.20.1
+      tsx:
+        specifier: ^4.19.2
+        version: 4.23.12
+      typescript:
+        specifier: ^5.7.3
+        version: 5.9.3
+
   apps/web:
     dependencies:
       '@app/ui':

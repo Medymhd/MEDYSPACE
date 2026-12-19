@@ -1,0 +1,33 @@
+{
+  "name": "@app/medydesk-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/deskServer.js",
+  "exports": {
+    ".": "./dist/deskServer.js",
+    "./db": "./dist/db.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch --env-file-if-exists=../../.env src/deskServer.ts",
+    "start": "node --env-file-if-exists=../../.env dist/deskServer.js",
+    "test": "node --test dist/**/*.test.js"
+  },
+  "dependencies": {
+    "@app/ai-runtime": "workspace:*",
+    "@app/observability": "workspace:*",
+    "@app/security": "workspace:*",
+    "@fastify/cors": "^10.0.1",
+    "@prisma/client": "^6.2.1",
+    "fastify": "^5.2.1",
+    "jsonwebtoken": "^9.0.2"
+  },
+  "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.7",
+    "@types/node": "^22.10.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
