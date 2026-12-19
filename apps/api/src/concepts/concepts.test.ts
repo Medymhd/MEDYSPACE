@@ -4,6 +4,7 @@ import { ART_DIRECTIONS, DIRECTION_KEYS, MOMENT_KEYS, SIGNATURE_MOMENTS, directi
 import { CONCEPT_TASKS, selectBestModel, type ConceptModelScoreRow } from "./modelRouter.js";
 import { buildDifferentiationPlan, findSimilarProjects, chooseDirectionAndMoment, type MemoryProject } from "./memory.js";
 import { buildConceptPreviewHtml, buildFallbackCopy, inspectConceptPreview, validateConceptCopy } from "./previewBuilder.js";
+import { buildConceptCopyPrompts } from "./copy.js";
 
 function score(overrides: Partial<ConceptModelScoreRow>): ConceptModelScoreRow {
   return {
@@ -32,6 +33,22 @@ test("concept studio ships three art directions, three signature moments and cat
   assert.equal(directionForCategory("dental"), "monochrome_precision");
   assert.equal(directionForCategory("interior design"), "editorial_luxury");
   assert.equal(directionForCategory("school"), "bold_pioneer");
+});
+
+test("concept revision prompts include the previous copy and owner instruction", () => {
+  const previous = buildFallbackCopy({ business: "Vimak Dental Centre", category: "dental", city: "Westlands" });
+  const prompts = buildConceptCopyPrompts({
+    business: "Vimak Dental Centre", category: "dental", city: "Westlands",
+    summary: "Family dental clinic", findings: [], evidence: [], tone: [], bannedClaims: [],
+    directionLabel: ART_DIRECTIONS.monochrome_precision!.label,
+    directionMood: ART_DIRECTIONS.monochrome_precision!.mood,
+    previousCopy: previous,
+    revisionInstruction: "Make the hero shorter and warmer; keep the paper palette.",
+  });
+  assert.match(prompts.system, /REVISION MODE/i);
+  assert.match(prompts.system, /CURRENT COPY TO REVISE/i);
+  assert.match(prompts.system, /"headline"/);
+  assert.match(prompts.user, /Make the hero shorter and warmer/);
 });
 
 test("model routing chooses highest measured UI/UX score above quality floors and availability", () => {

@@ -63,6 +63,10 @@ import {
   updateDraft,
   conceptAssetUrl,
   conceptPreviewUrl,
+  conceptRevisionPreviewUrl,
+  listConceptRevisions,
+  reviseConceptProject,
+  restoreConceptRevision,
   deleteConceptAsset,
   listConceptAssets,
   uploadConceptAsset,
@@ -76,6 +80,7 @@ import {
   type ConceptModelScore,
   type ConceptModelsInfo,
   type ConceptProject,
+  type ConceptRevision,
   type ConceptSystemInfo,
   type Draft,
   type ModelIntelligenceOverview,
@@ -574,6 +579,13 @@ export default function App() {
   const [conceptPreferFree, setConceptPreferFree] = useState(false);
   const [miFreeBusy, setMiFreeBusy] = useState(false);
   const [conceptApprovingId, setConceptApprovingId] = useState<string | null>(null);
+  const [conceptRevisionFor, setConceptRevisionFor] = useState<string | null>(null);
+  const [conceptRevisionText, setConceptRevisionText] = useState("");
+  const [conceptRevisionDirection, setConceptRevisionDirection] = useState("");
+  const [conceptRevisionMoment, setConceptRevisionMoment] = useState("");
+  const [conceptRevisionTier, setConceptRevisionTier] = useState("");
+  const [conceptRevisionBusy, setConceptRevisionBusy] = useState<string | null>(null);
+  const [conceptRevisions, setConceptRevisions] = useState<Record<string, ConceptRevision[]>>({});
   const [scoreForm, setScoreForm] = useState({
     task: "concept.copy",
     provider: "groq",
@@ -1555,6 +1567,64 @@ export default function App() {
       return;
     }
     window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  async function onLoadConceptRevisions(project: ConceptProject) {
+    setConceptRevisionBusy(`history:${project.id}`);
+    const rows = await listConceptRevisions(project.id);
+    setConceptRevisionBusy(null);
+    if (!rows) {
+      setNotice("Could not load revision history.");
+      return;
+    }
+    setConceptRevisions((prev) => ({ ...prev, [project.id]: rows }));
+  }
+
+  async function onReviseConcept(project: ConceptProject) {
+    const instruction = conceptRevisionText.trim();
+    if (!instruction) {
+      setNotice("Describe what to change before applying a revision.");
+      return;
+    }
+    setConceptRevisionBusy(`revise:${project.id}`);
+    const result = await reviseConceptProject(project.id, {
+      instruction,
+      ...(conceptRevisionDirection ? { artDirection: conceptRevisionDirection } : {}),
+      ...(conceptRevisionMoment ? { signatureMoment: conceptRevisionMoment } : {}),
+      ...(conceptRevisionTier ? { tier: conceptRevisionTier as "signature" | "flagship" } : {}),
+    });
+    setConceptRevisionBusy(null);
+    if (!result.project) {
+      setNotice(`Revision failed (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    setConceptProjects((prev) => (prev ? prev.map((p) => (p.id === project.id ? result.project! : p)) : prev));
+    setConceptRevisionFor(null);
+    setConceptRevisionText("");
+    setConceptRevisionDirection("");
+    setConceptRevisionMoment("");
+    setConceptRevisionTier("");
+    const revisions = await listConceptRevisions(project.id);
+    if (revisions) setConceptRevisions((prev) => ({ ...prev, [project.id]: revisions }));
+    setNotice(`Revised concept saved for ${project.business}. It is a new draft and needs owner approval again before sharing.`);
+  }
+
+  async function onLoadRevisionRevisionsIfOpen(project: ConceptProject) {
+    await onLoadConceptRevisions(project);
+  }
+
+  async function onRestoreRevision(project: ConceptProject, version: number) {
+    setConceptRevisionBusy(`restore:${project.id}:${version}`);
+    const result = await restoreConceptRevision(project.id, version);
+    setConceptRevisionBusy(null);
+    if (!result.project) {
+      setNotice(`Could not restore version ${version} (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    setConceptProjects((prev) => (prev ? prev.map((p) => (p.id === project.id ? result.project! : p)) : prev));
+    const revisions = await listConceptRevisions(project.id);
+    if (revisions) setConceptRevisions((prev) => ({ ...prev, [project.id]: revisions }));
+    setNotice(`Restored version ${version} for ${project.business} as a new draft. Approval is required again.`);
   }
 
   async function onSaveConceptScore(event: FormEvent) {
@@ -3894,6 +3964,71 @@ export default function App() {
                             </button>
                           )}
                         </div>
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                          <button className="ghost" type="button" disabled={!live || Boolean(conceptRevisionBusy)} onClick={() => setConceptRevisionFor(conceptRevisionFor === project.id ? null : project.id)}>
+                            {conceptRevisionFor === project.id ? "Close revision" : "Revise concept"}
+                          </button>
+                          <button className="ghost" type="button" disabled={!live || Boolean(conceptRevisionBusy)} onClick={() => void onLoadConceptRevisions(project)}>
+                            {conceptRevisionBusy === `history:${project.id}` ? "Loading history…" : "Version history"}
+                          </button>
+                        </div>
+                        {conceptRevisionFor === project.id && (
+                          <div className="col" style={{ gap: 6, padding: 10, borderRadius: 10, border: "1px solid rgba(11,95,255,0.22)" }}>
+                            <span className="small muted">Revision instruction (uses conversation/project memory; no invented claims or prices)</span>
+                            <textarea
+                              rows={3}
+                              value={conceptRevisionText}
+                              onChange={(event) => setConceptRevisionText(event.target.value)}
+                              placeholder="e.g. Make the hero shorter and warmer; lead with same-day emergency appointments; keep the paper palette."
+                            />
+                            <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                              <select value={conceptRevisionDirection} onChange={(event) => setConceptRevisionDirection(event.target.value)} aria-label="Revision art direction">
+                                <option value="">Keep direction</option>
+                                {(conceptSystem?.directions ?? []).map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+                              </select>
+                              <select value={conceptRevisionMoment} onChange={(event) => setConceptRevisionMoment(event.target.value)} aria-label="Revision signature moment">
+                                <option value="">Keep signature moment</option>
+                                {(conceptSystem?.moments ?? []).map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+                              </select>
+                              <select value={conceptRevisionTier} onChange={(event) => setConceptRevisionTier(event.target.value)} aria-label="Revision tier">
+                                <option value="">Keep tier</option>
+                                <option value="signature">Signature concept</option>
+                                <option value="flagship">Bespoke flagship</option>
+                              </select>
+                              <button className="primary" type="button" disabled={!live || Boolean(conceptRevisionBusy)} onClick={() => void onReviseConcept(project)}>
+                                {conceptRevisionBusy === `revise:${project.id}` ? "Revising…" : "Apply revision"}
+                              </button>
+                              <span className="small muted">Creates a new draft and re-requires owner approval. Never auto-shares.</span>
+                            </div>
+                          </div>
+                        )}
+                        {conceptRevisions[project.id] && (
+                          <div className="col" style={{ gap: 4 }}>
+                            <span className="kicker">Version history</span>
+                            {conceptRevisions[project.id]!.length === 0 ? (
+                              <span className="small muted">No saved revisions yet. Revising the concept saves the current version here first.</span>
+                            ) : (
+                              conceptRevisions[project.id]!.map((rev) => {
+                                const previewUrl = conceptRevisionPreviewUrl(project.id, rev.version);
+                                return (
+                                  <div key={rev.id} className="row" style={{ justifyContent: "space-between", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                    <span className="small">
+                                      <b>v{rev.version}</b> · {rev.title}
+                                      {rev.instruction ? ` — ${rev.instruction.slice(0, 100)}` : rev.reason ? ` — ${rev.reason.replace(/_/g, " ")}` : ""}
+                                      {rev.createdAt ? ` · ${shortDate(rev.createdAt)}` : ""}
+                                    </span>
+                                    <span className="row" style={{ gap: 6 }}>
+                                      {rev.hasPreview && previewUrl && <a className="small" href={previewUrl} target="_blank" rel="noreferrer">Preview</a>}
+                                      <button className="ghost" type="button" disabled={!live || Boolean(conceptRevisionBusy)} onClick={() => void onRestoreRevision(project, rev.version)} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>
+                                        {conceptRevisionBusy === `restore:${project.id}:${rev.version}` ? "Restoring…" : "Restore"}
+                                      </button>
+                                    </span>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
                         <span className="small muted">
                           {approved
                             ? "Approved for sharing only — nothing was sent. Share the preview link manually with the lead when ready."
