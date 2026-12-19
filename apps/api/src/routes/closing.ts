@@ -559,14 +559,14 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!["assets", "quote", "contract", "deposit"].includes(kind)) return reply.status(400).send({ error: "invalid_kind", hint: "assets | quote | contract | deposit" });
     const blocked = leadEmailBlocked(lead as unknown as Record<string, unknown>);
     if (blocked) return reply.status(409).send({ error: blocked });
-    const emailSender = sender();
-    if (!emailSender) return reply.status(503).send({ error: "email_not_configured" });
     let closing = (await ensureClosing(db, workspaceId, lead as unknown as Json)) as unknown as Record<string, unknown>;
     if (kind === "quote" && !closing.scopeConfirmedAt) return reply.status(409).send({ error: "scope_not_confirmed", hint: "Confirm scope before sending the quotation." });
     if (kind === "contract") {
       if (!closing.scopeConfirmedAt) return reply.status(409).send({ error: "scope_not_confirmed" });
       if (!closing.quoteSentAt) return reply.status(409).send({ error: "quote_must_be_sent_before_contract" });
     }
+    const emailSender = sender();
+    if (!emailSender) return reply.status(503).send({ error: "email_not_configured" });
     try {
       const { token, updated: withToken } = await issuePortalToken(db, closing, 14);
       const { sent, updated } = await sendClosingEmail({
