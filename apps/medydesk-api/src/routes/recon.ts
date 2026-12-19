@@ -482,7 +482,15 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (offer) where.offer = offer;
     const status = str(query.status);
     if (status) where.status = status;
-    if (str(query.q)) where.name = { contains: str(query.q), mode: "insensitive" };
+    const q = str(query.q);
+    if (q) {
+      where.OR = [
+        { name: { contains: q, mode: "insensitive" } },
+        { categoryGroup: { contains: q, mode: "insensitive" } },
+        { area: { contains: q, mode: "insensitive" } },
+        { summary: { contains: q, mode: "insensitive" } },
+      ];
+    }
     const minGap = Number(query.minGap);
     if (Number.isFinite(minGap) && minGap > 0) where.gap = { gte: Math.floor(minGap) };
     const minPriority = Number(query.minPriority);

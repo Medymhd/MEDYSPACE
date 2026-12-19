@@ -2651,7 +2651,7 @@ export default function App() {
                   <form className="candidate-toolbar" onSubmit={onSearchCards}>
                     <input
                       type="search"
-                      placeholder="Search candidates by business name"
+                      placeholder="Search candidates by name, category or area"
                       aria-label="Search candidates by business name"
                       value={cardSearch}
                       onChange={(event) => setCardSearch(event.target.value)}
