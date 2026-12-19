@@ -839,6 +839,8 @@ export interface ConceptProject {
   createdAt?: string;
   updatedAt?: string;
   hasPreview?: boolean;
+  shareLinkActive?: boolean;
+  shareLinkExpiresAt?: string | null;
 }
 
 export interface ConceptRevision {
@@ -924,6 +926,37 @@ export async function generateConceptProject(input: {
     const data = (await res.json().catch(() => null)) as { project?: ConceptProject; error?: string } | null;
     if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
     return data ?? { error: "generation_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function issueConceptShareLink(projectId: string, expiryDays = 14): Promise<{ project?: ConceptProject; shareUrl?: string; expiresAt?: string; note?: string; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/share-link`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), expiryDays }),
+    });
+    const data = (await res.json().catch(() => null)) as { project?: ConceptProject; shareUrl?: string; expiresAt?: string; note?: string; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? { error: "share_link_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function revokeConceptShareLink(projectId: string): Promise<{ project?: ConceptProject; ok?: boolean; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/share-link?workspaceId=${encodeURIComponent(ws())}`, {
+      method: "DELETE",
+      headers: { ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+    });
+    const data = (await res.json().catch(() => null)) as { project?: ConceptProject; ok?: boolean; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? {};
   } catch {
     return { error: "network_error" };
   }

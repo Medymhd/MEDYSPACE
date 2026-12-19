@@ -7,6 +7,8 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
+import { createHash, randomBytes } from "node:crypto";
+import { env } from "../env.js";
 import { prepareUploadImage } from "@app/ai-runtime";
 import { completeWithChain, completeWithModel, configuredProviders, type ConfiguredProvider } from "../agents/composer.js";
 import { configuredProviderKeys } from "../modelIntelligence/providers.js";
@@ -83,6 +85,11 @@ function scoreInt(raw: unknown, fallback = 0): number {
 }
 
 function compactProject(row: Record<string, unknown>) {
+  const shareExpires = row.shareTokenExpiresAt instanceof Date
+    ? row.shareTokenExpiresAt
+    : row.shareTokenExpiresAt
+      ? new Date(String(row.shareTokenExpiresAt))
+      : null;
   return {
     id: row.id,
     leadId: row.leadId ?? null,
@@ -110,6 +117,8 @@ function compactProject(row: Record<string, unknown>) {
     createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt,
     updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : row.updatedAt,
     hasPreview: Boolean(String(row.previewHtml ?? "").length),
+    shareLinkActive: Boolean(row.shareStatus === "approved_to_share" && row.shareTokenHash && shareExpires && Number.isFinite(shareExpires.getTime()) && shareExpires.getTime() > Date.now()),
+    shareLinkExpiresAt: shareExpires && Number.isFinite(shareExpires.getTime()) ? shareExpires.toISOString() : null,
   };
 }
 
@@ -421,6 +430,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
         approvedAt: true, approvedBy: true, briefJson: true, storyboardJson: true, tokensJson: true,
         modelRoutingJson: true, memoryJson: true, similarityJson: true, qaJson: true,
         feedbackJson: true, createdAt: true, updatedAt: true, previewHtml: true,
+        shareTokenHash: true, shareTokenExpiresAt: true,
       },
     });
     return reply.send({ projects: rows.map((row) => compactProject(row as unknown as Record<string, unknown>)), total: rows.length });
@@ -691,6 +701,79 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     return reply.send({ project: compactProject(row as unknown as Record<string, unknown>) });
   });
 
+  /** Issue a client-facing preview share link for an OWNER-APPROVED concept only. */
+  app.post("/v1/concepts/projects/:id/share-link", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const row = await db.conceptProject.findFirst({ where: { id, workspaceId } });
+    if (!row) return reply.status(404).send({ error: "concept_not_found" });
+    if (row.status !== "approved" || row.shareStatus !== "approved_to_share") {
+      return reply.status(409).send({ error: "not_approved_to_share", hint: "Approve the concept before creating a client share link." });
+    }
+    const expiryDays = Number.isFinite(Number(body.expiryDays)) ? Math.max(1, Math.min(60, Math.round(Number(body.expiryDays)))) : 14;
+    const token = randomBytes(24).toString("base64url");
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + expiryDays * 86_400_000);
+    const feedback = {
+      ...asRecord(row.feedbackJson),
+      shareLinkIssuedAt: now.toISOString(),
+      shareLinkExpiresAt: expiresAt.toISOString(),
+      shareLinkIssuedBy: (req as unknown as { user?: { userId?: string } }).user?.userId ?? "owner",
+    };
+    const updated = await db.conceptProject.update({
+      where: { id },
+      data: {
+        shareTokenHash: tokenHash,
+        shareTokenIssuedAt: now,
+        shareTokenExpiresAt: expiresAt,
+        feedbackJson: feedback as never,
+      },
+    });
+    const base = env.publicUrl.replace(/\/+$/, "");
+    return reply.send({
+      project: compactProject(updated as unknown as Record<string, unknown>),
+      shareUrl: `${base}/client/concept/${encodeURIComponent(token)}`,
+      expiresAt: expiresAt.toISOString(),
+      note: "Share this link manually with the client. It opens the approved preview read-only; regenerate or revise to invalidate it. Nothing was sent automatically.",
+    });
+  });
+
+  /** Revoke an existing client share link. */
+  app.delete("/v1/concepts/projects/:id/share-link", async (req, reply) => {
+    const workspaceId = workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const row = await db.conceptProject.findFirst({ where: { id, workspaceId }, select: { id: true } });
+    if (!row) return reply.status(404).send({ error: "concept_not_found" });
+    const updated = await db.conceptProject.update({
+      where: { id },
+      data: { shareTokenHash: null, shareTokenIssuedAt: null, shareTokenExpiresAt: null },
+    });
+    return reply.send({ project: compactProject(updated as unknown as Record<string, unknown>), ok: true });
+  });
+
+  /** Public read-only client preview for an approved concept with an active share token. */
+  app.get("/client/concept/:token", async (req, reply) => {
+    const token = String((req.params as { token?: string })?.token ?? "").trim();
+    if (!token || token.length < 16) return reply.status(404).type("text/plain").send("This preview link is invalid or has expired.");
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    const now = Date.now();
+    const row = await db.conceptProject.findFirst({
+      where: {
+        shareTokenHash: tokenHash,
+        status: "approved",
+        shareStatus: "approved_to_share",
+        shareTokenExpiresAt: { gt: new Date(now) },
+      },
+      select: { previewHtml: true },
+    });
+    if (!row || !row.previewHtml) return reply.status(404).type("text/plain").send("This preview link is invalid or has expired.");
+    return previewSecurityHeaders(reply).header("cache-control", "no-store").send(row.previewHtml);
+  });
+
   /** Owner approval / rejection. Never shares or sends anything. */
   app.post("/v1/concepts/projects/:id/approve", async (req, reply) => {
     const body = bodyOf(req);
@@ -854,6 +937,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
         title: `${business} — ${copy.headline} ${copy.headlineAccent}`.replace(/\s+/g, " ").trim(),
         artDirection: directionKey, signatureMoment: momentKey, tier,
         status: "draft", shareStatus: "not_shared", approvedAt: null, approvedBy: null,
+        shareTokenHash: null, shareTokenIssuedAt: null, shareTokenExpiresAt: null,
         copyJson: copy as never,
         storyboardJson: storyboard as never,
         tokensJson: tokens as never,
@@ -933,6 +1017,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
         memoryJson: revision.memoryJson as never, similarityJson: revision.similarityJson as never,
         qaJson: revision.qaJson as never, feedbackJson: feedback as never, previewHtml: revision.previewHtml,
         status: "draft", shareStatus: "not_shared", approvedAt: null, approvedBy: null,
+        shareTokenHash: null, shareTokenIssuedAt: null, shareTokenExpiresAt: null,
       },
     });
     return reply.send({
