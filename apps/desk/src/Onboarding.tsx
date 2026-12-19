@@ -587,7 +587,12 @@ export default function Onboarding({ theme, onToggleTheme, onSignedIn, onPreview
               <label className="ob-field ob-field--website">
                 <span>Your website</span>
                 <div className="ob-url-row">
-                  <span className="ob-url-icon" aria-hidden="true">⌘</span>
+                  <span className="ob-url-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.7 1.7" />
+                      <path d="M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7" />
+                    </svg>
+                  </span>
                   <input
                     value={website}
                     onChange={(e) => setWebsite(e.target.value)}
