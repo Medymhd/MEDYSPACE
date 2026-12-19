@@ -28,6 +28,7 @@ jobs:
       JWT_SECRET: ci-only-secret
       SECRET_MASTER_KEY: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
       RELAY_HMAC_SECRET: ci-only-relay-secret
+      SHARP_IGNORE_GLOBAL_LIBVIPS: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -35,8 +36,8 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - name: Install system deps (libvips for sharp, postgresql-client for psql)
-        run: sudo apt-get update && sudo apt-get install -y libvips-dev postgresql-client
+      - name: Install system deps (postgresql-client for psql)
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Enable pgvector extension
         run: PGPASSWORD=app psql -h localhost -U app -d app -c "CREATE EXTENSION IF NOT EXISTS vector;"
       - run: pnpm install --frozen-lockfile

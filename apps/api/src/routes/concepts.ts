@@ -45,6 +45,7 @@ import {
   type ConceptCopy,
 } from "../concepts/previewBuilder.js";
 import { buildConceptCopyPrompts, parseAndCleanConceptCopy } from "../concepts/copy.js";
+import { isVideoUpload, prepareUploadVideo } from "../concepts/videoAssets.js";
 import { selectBestFreeModel } from "../modelIntelligence/selector.js";
 
 type Json = Record<string, unknown>;
@@ -266,7 +267,7 @@ function previewSecurityHeaders(reply: FastifyReply): FastifyReply {
     .header("content-type", "text/html; charset=utf-8")
     .header("x-content-type-options", "nosniff")
     .header("referrer-policy", "no-referrer")
-    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
+    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
 }
 
 export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
@@ -275,12 +276,10 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     const body = bodyOf(req);
     const workspaceId = workspaceOf(req, body);
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
-    const kind = str(body.kind, 20).toLowerCase() || "photo";
-    if (!["logo", "photo", "brand"].includes(kind)) {
-      return reply.status(400).send({ error: "invalid_asset_kind", hint: "kind must be logo, photo or brand" });
-    }
-    const filename = str(body.filename, 180) || `${kind}.png`;
-    const rawBase64 = str(body.base64, 13_000_000).replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "");
+    const kindRaw = str(body.kind, 20).toLowerCase() || "photo";
+    const kind = ["logo", "photo", "brand", "video"].includes(kindRaw) ? kindRaw : "photo";
+    const filename = str(body.filename, 180) || `${kind}.${kind === "video" ? "mp4" : "png"}`;
+    const rawBase64 = str(body.base64, 13_000_000).replace(/^data:(?:image|video)\/[a-z0-9.+-]+;base64,/i, "");
     if (!rawBase64) return reply.status(400).send({ error: "base64 required" });
     if (rawBase64.length > 12_000_000) return reply.status(413).send({ error: "asset_too_large", hint: "max ~8MB before base64 encoding" });
     const leadId = str(body.leadId, 80) || null;
@@ -292,6 +291,23 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (projectId) {
       const project = await db.conceptProject.findFirst({ where: { id: projectId, workspaceId }, select: { id: true } });
       if (!project) return reply.status(404).send({ error: "concept_not_found" });
+    }
+    if (kind === "video" || isVideoUpload({ kind, filename, base64: rawBase64 })) {
+      let prepared;
+      try {
+        prepared = prepareUploadVideo(rawBase64);
+      } catch (error) {
+        return reply.status(400).send({ error: "invalid_video", detail: String((error as Error)?.message ?? error).slice(0, 160), hint: "Upload an MP4 or WebM video up to 8MB." });
+      }
+      const validation = { ok: true, kind: "video", format: prepared.format, width: null, height: null, sizeBytes: prepared.bytes, warnings: prepared.warnings };
+      const row = await db.conceptAsset.create({
+        data: {
+          workspaceId, leadId, projectId, kind: "video", filename, mimeType: prepared.mimeType, sizeBytes: prepared.bytes,
+          width: null, height: null, data: Buffer.from(prepared.base64, "base64"), validationJson: validation as never,
+        },
+        select: { id: true, leadId: true, projectId: true, kind: true, filename: true, mimeType: true, sizeBytes: true, width: true, height: true, validationJson: true, createdAt: true },
+      });
+      return reply.status(201).send({ asset: row });
     }
     let prepared;
     try {
@@ -610,10 +626,13 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!distinct) qa.passed = false;
 
     const storyboard = {
-      order: ["hero", "statement", "services", "approach", "editorial_band", "contact", "footer"],
+      order: ["hero", "quick_actions", "facts_strip", "statement", "services", "experience", "approach", "gallery", "faq", "editorial_band", "contact", "footer"],
       sectionLibrary: SECTION_LIBRARY.map((s) => s.key),
       signatureMoment: choice.moment,
       signatureMomentLabel: SIGNATURE_MOMENTS[choice.moment]!.label,
+      generativeArt: true,
+      ambientSound: requestedTier === "flagship",
+      assets: previewAssets.map((a) => ({ id: a.id, kind: a.kind, filename: a.filename })),
       hero: { headline: copy.headline, headlineAccent: copy.headlineAccent, subheadline: copy.subheadline, cta: copy.primaryCta },
       services: copy.services,
       approach: copy.approach,
@@ -820,7 +839,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
       .header("content-type", "text/html; charset=utf-8")
       .header("x-content-type-options", "nosniff")
       .header("referrer-policy", "no-referrer")
-      .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+      .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
       .send(row.previewHtml);
   });
 
@@ -908,10 +927,13 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     });
     const qa = inspectConceptPreview(html, copy, momentKey, { tier, assetCount: previewAssets.length });
     const storyboard = {
-      order: ["hero", "statement", "services", "approach", "editorial_band", "contact", "footer"],
+      order: ["hero", "quick_actions", "facts_strip", "statement", "services", "experience", "approach", "gallery", "faq", "editorial_band", "contact", "footer"],
       sectionLibrary: SECTION_LIBRARY.map((s) => s.key),
       signatureMoment: momentKey,
       signatureMomentLabel: SIGNATURE_MOMENTS[momentKey]!.label,
+      generativeArt: true,
+      ambientSound: tier === "flagship",
+      assets: previewAssets.map((a) => ({ id: a.id, kind: a.kind, filename: a.filename })),
       hero: { headline: copy.headline, headlineAccent: copy.headlineAccent, subheadline: copy.subheadline, cta: copy.primaryCta },
       services: copy.services,
       approach: copy.approach,

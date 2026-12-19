@@ -1377,6 +1377,13 @@ export async function sendClosingEmail(leadId: string, kind: "assets" | "quote" 
   });
 }
 
+export function closingDocumentUrl(leadId: string, kind: "quote" | "contract"): string | null {
+  if (!API_URL) return null;
+  const token = getToken();
+  if (!token) return null;
+  return `${API_URL}/v1/closing/${encodeURIComponent(leadId)}/document/${kind}?workspaceId=${encodeURIComponent(ws())}&token=${encodeURIComponent(token)}`;
+}
+
 export async function setClosingStatus(leadId: string, status: string): Promise<ClosingResult> {
   return closingCall(`/v1/closing/${encodeURIComponent(leadId)}/status`, {
     method: "POST",

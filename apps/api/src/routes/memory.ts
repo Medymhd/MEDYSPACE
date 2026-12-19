@@ -59,7 +59,7 @@ const DEFAULTS: Array<{ kind: string; title: string; body: string; source?: stri
   {
     kind: "rule",
     title: "Rates are indicative & subjective to scope",
-    body: "Published rates are guide starting points only. They are subjective to scope, requirements, our understanding of the client's needs, third-party costs and any changes to the work, and may change. Never invent, discount or guarantee a price. Always say final pricing is confirmed only in a written quotation or proposal after the scope is agreed. Websites normally use 50% deposit, 40% before launch and 10% after handover; landing pages 50% deposit and 50% before launch; apps and custom platforms 50% deposit to start. POS is quoted per site, and hardware is partner-quoted.",
+    body: "Published rates are guide starting points only. They are subjective to scope, requirements, our understanding of the client's needs, third-party costs and any changes to the work, and may change. Never invent, discount or guarantee a price. Always say final pricing is confirmed only in a written quotation or proposal after the scope is agreed. Standard payment terms for websites, landing pages, apps and custom platforms are 50% deposit to start and 50% on delivery. Payment is by bank transfer or M-PESA only; do not offer card payments or payment links. POS is quoted per site, and hardware is partner-quoted.",
     source: "https://medyspace.co.ke/pricing/",
   },
   {

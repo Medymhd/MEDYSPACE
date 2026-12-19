@@ -22,6 +22,7 @@ import { resendSender, type EmailSender } from "../integrations/resend.js";
 import { prepareUploadImage } from "@app/ai-runtime";
 import { loadProfile } from "../agents/profile.js";
 import { renderContractHtml, renderQuotationHtml } from "./documents.js";
+import { isVideoUpload, prepareUploadVideo } from "../concepts/videoAssets.js";
 
 type Json = Record<string, unknown>;
 
@@ -118,7 +119,7 @@ function serializeClosing(row: Record<string, unknown>) {
     signedByName: row.signedByName ?? null,
     signedByEmail: row.signedByEmail ?? null,
     signatureJson: row.signatureJson ?? {},
-    depositPct: row.depositPct,
+    depositPct: 50,
     paymentInstructions: row.paymentInstructions ?? null,
     paymentLink: row.paymentLink ?? null,
     audit: Array.isArray(row.auditJson) ? row.auditJson : [],
@@ -243,9 +244,8 @@ async function renderPortalHtml(db: PrismaClient, token: string, closing: Record
   const signed = Boolean(closing.signedAt);
   const base = `${portalBaseUrl()}/${encodeURIComponent(token)}`;
   const paymentBits = String(closing.paymentInstructions ?? "").trim();
-  const paymentLink = String(closing.paymentLink ?? "").trim();
   const assetHtml = assets.length
-    ? assets.map((a) => `<div class="asset"><img src="${base}/assets/${encodeURIComponent(a.id)}/content" alt="${escapeHtml(a.filename)}"><div>${escapeHtml(a.kind)} · ${escapeHtml(a.filename)}</div></div>`).join("")
+    ? assets.map((a) => `<div class="asset">${a.kind === "video" ? `<video src="${base}/assets/${encodeURIComponent(a.id)}/content" muted loop playsinline controls></video>` : `<img src="${base}/assets/${encodeURIComponent(a.id)}/content" alt="${escapeHtml(a.filename)}">`}<div>${escapeHtml(a.kind)} · ${escapeHtml(a.filename)}</div></div>`).join("")
     : `<p class="small">No files uploaded yet.</p>`;
 
   return `<!doctype html>
@@ -267,9 +267,9 @@ ${project ? `<section class="card"><span class="kicker">Approved concept preview
 <section class="card">
   <span class="kicker">Step 1 · Upload your assets</span>
   <h2>Logo, photos and brand files</h2>
-  <p class="small">Upload JPG, PNG, WebP or AVIF images (up to 8MB each). Files are validated, metadata-stripped and optimised to WebP. They are used only for your website concept and build.</p>
+  <p class="small">Upload logos, photos and brand files (JPG, PNG, WebP or AVIF up to 8MB each) or short videos (MP4/WebM, max ~8MB). Images are validated, metadata-stripped and optimised to WebP. Files are used only for your website concept and build.</p>
   <label for="assetFiles">Choose files</label>
-  <input id="assetFiles" type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple>
+  <input id="assetFiles" type="file" accept="image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm" multiple>
   <div class="row" style="margin-top:10px"><button type="button" id="uploadBtn">Upload files</button><span id="uploadStatus" class="small"></span></div>
   <h3 style="margin-top:18px">Uploaded files</h3>
   <div class="asset-list" id="assetList">${assetHtml}</div>
@@ -278,7 +278,7 @@ ${project ? `<section class="card"><span class="kicker">Approved concept preview
 <section class="card">
   <span class="kicker">Step 2 · Review & sign</span>
   <h2>Quotation and service agreement</h2>
-  <p class="small">Scope ${scopeConfirmed ? "is confirmed" : "is being confirmed"} by the MEDYSPACE team. Published guide rates are indicative; final fees, scope and payment terms are confirmed in the written quotation and signed agreement.</p>
+  <p class="small">Payment terms: <b>50% deposit to start and 50% balance on delivery</b>. Payment is by <b>bank transfer or M-PESA</b> only. Published guide rates are indicative; final fees, scope and payment terms are confirmed in the written quotation and signed agreement.</p>
   <div class="row">
     ${hasQuote ? `<a class="btn secondary" href="${base}/document/quote" target="_blank" rel="noopener">Open quotation (${escapeHtml(closing.quoteNumber)})</a>` : ""}
     ${hasContract ? `<a class="btn secondary" href="${base}/document/contract" target="_blank" rel="noopener">Open service agreement (${escapeHtml(closing.agreementNumber)})</a>` : ""}
@@ -294,10 +294,10 @@ ${project ? `<section class="card"><span class="kicker">Approved concept preview
   </form>`}
 </section>
 
-${(paymentBits || paymentLink) ? `<section class="card"><span class="kicker">Deposit & payment</span><h2>How to pay</h2>
-${paymentBits ? `<p style="white-space:pre-wrap">${escapeHtml(paymentBits)}</p>` : ""}
-${paymentLink ? `<p><a class="btn" href="${escapeHtml(paymentLink)}" target="_blank" rel="noopener">Open payment link</a></p>` : ""}
-<p class="small">NEVER send card numbers or bank passwords by email. Confirm payment details with MEDYSPACE directly if anything looks different.</p></section>` : ""}
+<section class="card"><span class="kicker">Deposit &amp; payment</span><h2>How to pay</h2>
+<p><b>50% deposit to start · 50% balance on delivery.</b> Pay by bank transfer or M-PESA only.</p>
+${paymentBits ? `<p style="white-space:pre-wrap">${escapeHtml(paymentBits)}</p>` : `<p class="small">MEDYSPACE will confirm the bank transfer or M-PESA details in writing.</p>`}
+<p class="small">NEVER send card numbers, bank passwords or M-PESA PINs by email. Confirm payment details with MEDYSPACE directly if anything looks different.</p></section>
 
 <footer>MEDYSPACE · medyspace.co.ke · This portal link is private and expires. For help, reply to the email you received.</footer>
 </main><script>
@@ -311,9 +311,9 @@ ${paymentLink ? `<p><a class="btn" href="${escapeHtml(paymentLink)}" target="_bl
     var files=Array.from(input.files||[]);if(!files.length){status.textContent="Choose at least one image.";return;}
     uploadBtn.disabled=true;var ok=0;var lastErr="";
     for(var i=0;i<files.length;i++){var f=files[i];status.textContent="Uploading "+(i+1)+" of "+files.length+"…";
-      try{var b64=await readBase64(f);var kind=/logo/i.test(f.name)?"logo":"photo";
+      try{var b64=await readBase64(f);var isVid=/^video\//i.test(f.type)||/\.(mp4|webm)$/i.test(f.name);var kind=isVid?"video":(/logo/i.test(f.name)?"logo":"photo");
         var res=await fetch(base+"/assets",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({filename:f.name,kind:kind,base64:b64})});
-        var body=await res.json().catch(function(){return null;});if(res.ok&&body&&body.asset){ok++;var list=document.getElementById("assetList");if(list.querySelector("p"))list.innerHTML="";var d=document.createElement("div");d.className="asset";var img=document.createElement("img");img.src=base+"/assets/"+encodeURIComponent(body.asset.id)+"/content";img.alt=body.asset.filename;var cap=document.createElement("div");cap.textContent=body.asset.kind+" · "+body.asset.filename;d.appendChild(img);d.appendChild(cap);list.prepend(d);}else{lastErr=(body&&body.error)||("http_"+res.status);}
+        var body=await res.json().catch(function(){return null;});if(res.ok&&body&&body.asset){ok++;var list=document.getElementById("assetList");if(list.querySelector("p"))list.innerHTML="";var d=document.createElement("div");d.className="asset";var media=document.createElement(body.asset.kind==="video"?"video":"img");media.src=base+"/assets/"+encodeURIComponent(body.asset.id)+"/content";if(body.asset.kind==="video"){media.muted=true;media.loop=true;media.playsInline=true;media.controls=true;}else{media.alt=body.asset.filename;}var cap=document.createElement("div");cap.textContent=body.asset.kind+" · "+body.asset.filename;d.appendChild(media);d.appendChild(cap);list.prepend(d);}else{lastErr=(body&&body.error)||("http_"+res.status);}
       }catch(e){lastErr=String(e.message||e);}
     }
     uploadBtn.disabled=false;status.textContent=ok?("Uploaded "+ok+" file"+(ok===1?"":"s")+(lastErr?" · last error: "+lastErr:"")):("Upload failed: "+lastErr);
@@ -338,26 +338,26 @@ function composeEmail(kind: string, lead: Json, closing: Record<string, unknown>
   const greeting = contact ? `Hi ${contact.split(/\s+/)[0]},` : "Hello,";
   const packageKey = String(closing.packageKey ?? "starter");
   const fee = closing.fee != null ? Number(closing.fee) : PACKAGE_PRICES[packageKey] ?? 45000;
-  const deposit = Math.round((fee * Number(closing.depositPct ?? 50)) / 100);
+  const deposit = Math.round((fee * 50) / 100);
   const quoteNo = String(closing.quoteNumber ?? "");
   const agrNo = String(closing.agreementNumber ?? "");
   const docUrl = (kind: string) => `${portalUrl}/document/${kind}`;
   if (kind === "assets") {
     return {
       subject: `A few assets for ${business}'s website`,
-      text: `${greeting}\n\nThank you for confirming the direction. To tailor the website properly, please upload your logo and a few photos/brand files in the secure client portal:\n\n${portalUrl}\n\nAccepted: JPG, PNG, WebP or AVIF images (up to 8MB each). If you do not have files ready, reply and we can work with a text/colour direction first.\n\nBest,\nMEDYSPACE`,
+      text: `${greeting}\n\nThank you for confirming the direction. To tailor the website properly, please upload your logo, a few photos/brand files and any short video in the secure client portal:\n\n${portalUrl}\n\nAccepted: JPG, PNG, WebP or AVIF images (up to 8MB each) and short MP4/WebM videos (max ~8MB). If you do not have files ready, reply and we can work with a text/colour direction first.\n\nBest,\nMEDYSPACE`,
     };
   }
   if (kind === "deposit") {
     return {
       subject: `Deposit instructions for ${business} · ${agrNo}`,
-      text: `${greeting}\n\nAs we are ready to start, the deposit for ${business} is KES ${money(deposit)} (${String(closing.depositPct ?? 50)}% of the KES ${money(fee)} project fee).\n\nOpen your secure portal for the payment instructions or link:\n${portalUrl}\n\nOnce payment is received we will confirm the kick-off and timeline in writing.\n\nBest,\nMEDYSPACE`,
+      text: `${greeting}\n\nAs we are ready to start, the deposit for ${business} is KES ${money(deposit)} (50% of the KES ${money(fee)} project fee). The remaining 50% (KES ${money(fee - deposit)}) is payable on delivery.\n\nPayment is by bank transfer or M-PESA only. Open your secure portal for the payment instructions:\n${portalUrl}\n\nOnce payment is received we will confirm the kick-off and timeline in writing.\n\nBest,\nMEDYSPACE`,
     };
   }
   if (kind === "contract") {
     return {
       subject: `Service agreement for ${business} · ${agrNo}`,
-      text: `${greeting}\n\nThe service agreement for ${business} (${agrNo}) is ready for review and electronic signature in your secure portal:\n\n${docUrl("contract")}\n\nPortal overview (quote, preview and asset upload):\n${portalUrl}\n\nPlease review the scope, fee and payment schedule first. Published guide rates are indicative; the agreed fee and scope in the written agreement apply. If you would like any changes, reply to this email before signing.\n\nBest,\nMEDYSPACE`,
+      text: `${greeting}\n\nThe service agreement for ${business} (${agrNo}) is ready for review and electronic signature in your secure portal:\n\n${docUrl("contract")}\n\nPortal overview (quote, preview and asset upload):\n${portalUrl}\n\nPlease review the scope, fee and payment schedule first. Standard terms are a 50% deposit to start and 50% on delivery, paid by bank transfer or M-PESA. Published guide rates are indicative; the agreed fee and scope in the written agreement apply. If you would like any changes, reply to this email before signing.\n\nBest,\nMEDYSPACE`,
     };
   }
   return {
@@ -412,13 +412,36 @@ async function issuePortalToken(db: PrismaClient, closing: Record<string, unknow
   return { token, updated, expiresAt };
 }
 
+function signedDocumentHtml(html: string, closing: Record<string, unknown>): string {
+  if (!closing.signedAt || !html) return html;
+  if (html.includes("data-signature-certificate")) return html;
+  const sig = asRecord(closing.signatureJson);
+  const name = str(closing.signedByName ?? sig.name, 160);
+  const email = str(closing.signedByEmail ?? sig.email, 320);
+  const signedAt = new Date(closing.signedAt as string | Date);
+  const hashes = asRecord(sig.documentHashes);
+  const block = `<section data-signature-certificate="true" style="max-width:860px;margin:26px auto;padding:26px 30px;border:1px solid #cbd5e1;border-radius:12px;background:#ffffff;color:#0f172a;font-family:Arial,Helvetica,sans-serif;line-height:1.55">
+  <div style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#475569;font-weight:700">Electronic signature record</div>
+  <h2 style="margin:6px 0 12px;font-size:20px">Signed electronically by ${escapeHtml(name)}</h2>
+  <table style="width:100%;border-collapse:collapse;font-size:13px">
+    <tr><td style="padding:5px 0;color:#475569;width:170px">Signer</td><td style="padding:5px 0"><b>${escapeHtml(name)}</b> &lt;${escapeHtml(email)}&gt;</td></tr>
+    <tr><td style="padding:5px 0;color:#475569">Signed at</td><td style="padding:5px 0">${escapeHtml(Number.isFinite(signedAt.getTime()) ? signedAt.toUTCString() : String(closing.signedAt ?? ""))}</td></tr>
+    <tr><td style="padding:5px 0;color:#475569">Documents</td><td style="padding:5px 0">Quotation ${escapeHtml(closing.quoteNumber ?? "")} · Agreement ${escapeHtml(closing.agreementNumber ?? "")}</td></tr>
+    <tr><td style="padding:5px 0;color:#475569">Method</td><td style="padding:5px 0">Typed electronic signature with explicit consent and audit trail in the MEDYSPACE client portal (not a qualified digital certificate)</td></tr>
+    ${hashes.quote ? `<tr><td style="padding:5px 0;color:#475569">Quotation hash</td><td style="padding:5px 0;font-family:monospace;font-size:11px">${escapeHtml(String(hashes.quote).slice(0, 24))}…</td></tr>` : ""}
+    ${hashes.contract ? `<tr><td style="padding:5px 0;color:#475569">Agreement hash</td><td style="padding:5px 0;font-family:monospace;font-size:11px">${escapeHtml(String(hashes.contract).slice(0, 24))}…</td></tr>` : ""}
+  </table>
+</section>`;
+  return html.includes("</body>") ? html.replace("</body>", `${block}\n</body>`) : `${html}\n${block}`;
+}
+
 function portalDocHeaders(reply: FastifyReply) {
   return reply
     .header("content-type", "text/html; charset=utf-8")
     .header("x-content-type-options", "nosniff")
     .header("referrer-policy", "no-referrer")
     .header("cache-control", "no-store")
-    .header("content-security-policy", "default-src 'self' data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data: https:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'");
+    .header("content-security-policy", "default-src 'self' data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data: https:; media-src data: https:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'");
 }
 
 export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
@@ -449,7 +472,7 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
     const packageKey = PACKAGE_KEYS.has(str(body.packageKey, 20)) ? str(body.packageKey, 20) : String(closing.packageKey);
     const carePlan = CARE_PLANS.has(str(body.carePlan, 20)) ? str(body.carePlan, 20) : String(closing.carePlan);
     const fee = body.fee === null || body.fee === "" ? (body.fee === null ? null : closing.fee) : Number.isFinite(Number(body.fee)) ? Math.max(0, Math.round(Number(body.fee))) : closing.fee;
-    const depositPct = Number.isFinite(Number(body.depositPct)) ? Math.max(5, Math.min(100, Math.round(Number(body.depositPct)))) : Number(closing.depositPct ?? 50);
+    const depositPct = 50;
     const next = {
       packageKey, carePlan, fee: fee as number | null,
       timelineWeeks: body.timelineWeeks !== undefined ? str(body.timelineWeeks, 80) || null : (closing.timelineWeeks as string | null),
@@ -459,7 +482,7 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
       quoteNumber: String(closing.quoteNumber), agreementNumber: String(closing.agreementNumber),
       depositPct,
       paymentInstructions: body.paymentInstructions !== undefined ? str(body.paymentInstructions, 2000) || null : (closing.paymentInstructions as string | null),
-      paymentLink: body.paymentLink !== undefined ? str(body.paymentLink, 600) || null : (closing.paymentLink as string | null),
+      paymentLink: null as string | null,
     };
     const docs = await renderDocs(db, workspaceId, lead as unknown as Json, next);
     const updated = await db.deskClosing.update({
@@ -488,7 +511,7 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
     const packageKey = PACKAGE_KEYS.has(str(body.packageKey, 20)) ? str(body.packageKey, 20) : String(closingRow.packageKey);
     const carePlan = CARE_PLANS.has(str(body.carePlan, 20)) ? str(body.carePlan, 20) : String(closingRow.carePlan);
     const fee = body.fee != null && Number.isFinite(Number(body.fee)) ? Math.max(0, Math.round(Number(body.fee))) : (closingRow.fee as number | null);
-    const depositPct = Number.isFinite(Number(body.depositPct)) ? Math.max(5, Math.min(100, Math.round(Number(body.depositPct)))) : Number(closingRow.depositPct ?? 50);
+    const depositPct = 50;
     const scope = body.scope !== undefined ? asRecord(body.scope) : asRecord(closingRow.scopeJson);
     const now = new Date();
     const next = {
@@ -499,7 +522,7 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
       scopeJson: scope,
       quoteNumber: String(closingRow.quoteNumber), agreementNumber: String(closingRow.agreementNumber),
       paymentInstructions: body.paymentInstructions != null ? str(body.paymentInstructions, 2000) || null : (closingRow.paymentInstructions as string | null),
-      paymentLink: body.paymentLink != null ? str(body.paymentLink, 600) || null : (closingRow.paymentLink as string | null),
+      paymentLink: null as string | null,
     };
     const docs = await renderDocs(db, workspaceId, lead as unknown as Json, next);
     let updated = (await db.deskClosing.update({
@@ -614,6 +637,20 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
     return reply.send({ closing: serializeClosing(updated as unknown as Record<string, unknown>) });
   });
 
+  /** Printable quotation/contract for the owner, including signature certificate when signed. */
+  app.get("/v1/closing/:leadId/document/:kind", async (req, reply) => {
+    const workspaceId = workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const leadId = closingLeadId(req);
+    const kind = String((req.params as { kind?: string })?.kind ?? "").toLowerCase();
+    if (!["quote", "contract"].includes(kind)) return reply.status(400).send({ error: "invalid_kind" });
+    const closing = await db.deskClosing.findUnique({ where: { workspaceId_leadId: { workspaceId, leadId } } });
+    if (!closing) return reply.status(404).send({ error: "closing_not_found" });
+    const raw = kind === "quote" ? closing.quoteHtml : closing.contractHtml;
+    if (!raw) return reply.status(404).send({ error: "document_not_ready" });
+    return portalDocHeaders(reply).send(signedDocumentHtml(raw, closing as unknown as Record<string, unknown>));
+  });
+
   // -------------------------------------------------------------------------
   // Client portal (public, token-scoped; never exposes workspace endpoints)
   // -------------------------------------------------------------------------
@@ -640,7 +677,7 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
       .header("x-content-type-options", "nosniff")
       .header("referrer-policy", "no-referrer")
       .header("cache-control", "no-store")
-      .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+      .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'; img-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
       .send(project.previewHtml);
   });
 
@@ -649,8 +686,9 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
     const closing = await tokenRow(db, token);
     if (!closing) return reply.status(404).type("text/plain").send("This portal link is invalid or has expired.");
     const kind = String((req.params as { kind?: string })?.kind ?? "").toLowerCase();
-    const html = kind === "quote" ? closing.quoteHtml : kind === "contract" ? closing.contractHtml : "";
-    if (!html) return reply.status(404).type("text/plain").send("Document not ready yet.");
+    const raw = kind === "quote" ? closing.quoteHtml : kind === "contract" ? closing.contractHtml : "";
+    if (!raw) return reply.status(404).type("text/plain").send("Document not ready yet.");
+    const html = signedDocumentHtml(raw, closing as unknown as Record<string, unknown>);
     return portalDocHeaders(reply).send(html);
   });
 
@@ -670,11 +708,32 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!closing) return reply.status(404).send({ error: "portal_not_found" });
     const body = bodyOf(req);
     const kindRaw = str(body.kind, 20).toLowerCase();
-    const kind = ["logo", "photo", "brand"].includes(kindRaw) ? kindRaw : "photo";
-    const filename = str(body.filename, 180) || `${kind}.png`;
-    const rawBase64 = str(body.base64, 13_000_000).replace(/^data:image\/[a-z0-9.+-]+;base64,/i, "");
+    const kind = ["logo", "photo", "brand", "video"].includes(kindRaw) ? kindRaw : "photo";
+    const filename = str(body.filename, 180) || `${kind}.${kind === "video" ? "mp4" : "png"}`;
+    const rawBase64 = str(body.base64, 13_000_000).replace(/^data:(?:image|video)\/[a-z0-9.+-]+;base64,/i, "");
     if (!rawBase64) return reply.status(400).send({ error: "base64_required" });
     if (rawBase64.length > 12_000_000) return reply.status(413).send({ error: "asset_too_large", hint: "max ~8MB before base64 encoding" });
+    if (kind === "video" || isVideoUpload({ kind, filename, base64: rawBase64 })) {
+      let video;
+      try {
+        video = prepareUploadVideo(rawBase64);
+      } catch (error) {
+        return reply.status(400).send({ error: "invalid_video", detail: String((error as Error)?.message ?? error).slice(0, 160), hint: "Upload an MP4 or WebM video up to 8MB." });
+      }
+      const validation = { ok: true, source: "client_portal", kind: "video", format: video.format, sizeBytes: video.bytes, warnings: video.warnings };
+      const row = await db.conceptAsset.create({
+        data: {
+          workspaceId: closing.workspaceId, leadId: closing.leadId, kind: "video", filename,
+          mimeType: video.mimeType, sizeBytes: video.bytes, data: Buffer.from(video.base64, "base64"), validationJson: validation as never,
+        },
+        select: { id: true, kind: true, filename: true, mimeType: true, sizeBytes: true, createdAt: true },
+      });
+      await db.deskClosing.update({
+        where: { id: closing.id },
+        data: { auditJson: appendAudit(closing.auditJson, "client_video_uploaded", "client_portal", { assetId: row.id, filename, bytes: video.bytes }) as never },
+      });
+      return reply.status(201).send({ asset: row, warnings: video.warnings });
+    }
     let prepared;
     try {
       prepared = await prepareUploadImage(rawBase64, { maxLongEdge: kind === "photo" ? 1400 : 900, quality: 74 });

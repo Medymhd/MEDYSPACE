@@ -41,10 +41,13 @@ test("quotation renderer fills package, care, payment and rate disclaimer", () =
   assert.match(html, /KES 10,000/);
   assert.match(html, /Acme Dental Centre/);
   assert.match(html, /indicative and subjective to scope/);
-  assert.match(html, /\[75,000\]/);
-  assert.match(html, /\[37,500\]/);
-  assert.match(html, /\[30,000\]/);
-  assert.match(html, /\[7,500\]/);
+  assert.match(html, /50% deposit to start/);
+  assert.match(html, /50% balance on delivery/);
+  assert.match(html, /bank transfer or M-PESA/);
+  assert.match(html, /\[37,500\]/g);
+  assert.match(html, /\[10,000\]/);
+  assert.doesNotMatch(html, /\[30,000\]/);
+  assert.doesNotMatch(html, /\[7,500\]/);
   assert.match(html, /Save \/ print PDF/);
 });
 
@@ -59,7 +62,9 @@ test("landing page quotation defaults to Landing Care Lite and 50/50 payment", (
   assert.match(html, /KES 30,000/);
   assert.match(html, /Landing Care Lite/);
   assert.match(html, /KES 5,000/);
-  assert.match(html, /Before launch/);
+  assert.match(html, /50% deposit to start/);
+  assert.match(html, /50% balance on delivery/);
+  assert.match(html, /\[15,000\]/);
   assert.doesNotMatch(html, /After handover/);
 });
 

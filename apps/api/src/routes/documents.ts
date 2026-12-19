@@ -81,7 +81,7 @@ const PACKAGES: Record<PackageKey, PackageDef> = {
       "Photography, video or paid advertising",
       "Ongoing SEO, content or growth work",
     ],
-    payment: [50, 40, 10],
+    payment: [50, 50],
   },
   growth: {
     key: "growth",
@@ -113,7 +113,7 @@ const PACKAGES: Record<PackageKey, PackageDef> = {
       "Third-party licences, domains or hosting outside any agreed allowance",
       "Ongoing SEO, content or growth work (Growth Care quoted separately)",
     ],
-    payment: [50, 40, 10],
+    payment: [50, 50],
   },
 };
 
@@ -233,8 +233,9 @@ export function renderQuotationHtml(input: {
   const totalOneOff = oneOff + vat;
   const careMonthly = care.price;
   const paymentRows = pkg.payment.map((pct, index) => {
-    const names = pkg.payment.length === 2 ? ["Deposit to confirm and start", "Before launch"] : ["Deposit to confirm and start", "Before launch", "After handover"];
-    return `<tr><td>${names[index]}</td><td>${pct}%</td><td>[${money((oneOff * pct) / 100)}]</td></tr>`;
+    const names = ["50% deposit to start", "50% balance on delivery"];
+    const label = names[index] ?? `Instalment ${index + 1}`;
+    return `<tr><td>${label}</td><td>${pct}%</td><td>[${money((oneOff * pct) / 100)}]</td></tr>`;
   }).join("");
   const timeline = pkg.key === "landing"
     ? [["Kick-off & content", "Confirm offer, audience, copy and one call to action", "Days 1–2"], ["Design & build", "Single-page design, mobile build, form and analytics", "Days 3–7"], ["Review & launch", "One revision round, QA and launch handover", "Week 2"]]
@@ -339,7 +340,7 @@ ${printToolbar()}
   <div class="section" style="margin-top:1mm">
     <div class="section-head"><span class="sec-no">05</span><h2>Payment schedule</h2></div>
     <table><thead><tr><th>Stage</th><th>Share</th><th>Amount (KES)</th></tr></thead><tbody>${paymentRows}</tbody></table>
-    <p class="small" style="margin-top:3mm">${care.price > 0 ? `Monthly care is billed in advance once the included support period ends. ` : ""}Fees are payable by the due date on the invoice.</p>
+    <p class="small" style="margin-top:3mm">${care.price > 0 ? `Monthly care is billed in advance once the included support period ends. ` : ""}Standard payment terms: 50% deposit to start and the 50% balance on delivery. Payment is by bank transfer or M-PESA only; MEDYSPACE does not collect card details. Fees are payable by the due date on the invoice.</p>
   </div>
   <div class="warm">
     <b>Guide pricing and scope note</b>
