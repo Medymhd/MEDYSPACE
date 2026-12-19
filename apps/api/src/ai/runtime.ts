@@ -27,7 +27,6 @@ const PROVIDER_CATALOG: Record<string, () => AIProvider> = {
   // default here silently 404'd every coach call.
   groq: () => new OpenAICompatibleProvider("groq", "https://api.groq.com/openai/v1", "qwen/qwen3.8-27b", "byok"),
   deepseek: () => new OpenAICompatibleProvider("deepseek", "https://api.deepseek.com/v1", "deepseek-chat", "byok"),
-  bai: () => new OpenAICompatibleProvider("bai", "https://api.b.ai/v1", "qwen3.8-flash", "managed"),
   anthropic: () => new AnthropicProvider(),
   local: () => new LocalEchoProvider(),
 };
@@ -91,10 +90,6 @@ export async function loadWorkspaceAiConfig(db: PrismaClient, workspaceId: strin
     const managedKey = process.env.OPENAI_API_KEY;
     if (managedKey) secrets.set("openai", managedKey);
   }
-  if (!secrets.has("bai") || !secrets.get("bai")) {
-    const managedKey = process.env.BAI_API_KEY;
-    if (managedKey) secrets.set("bai", managedKey);
-  }
   if (!secrets.has("groq") || !secrets.get("groq")) {
     const managedKey = process.env.GROQ_API_KEY;
     if (managedKey) secrets.set("groq", managedKey);
@@ -120,7 +115,7 @@ export async function loadWorkspaceAiConfig(db: PrismaClient, workspaceId: strin
       privacyMode: mode === "managed" && !privacyAllows(privacyMode, "managed") ? "byok" : mode,
       healthScore: health.score,
       avgLatencyMs: providerId === "local-echo" ? 40 : 900,
-      costPer1kMicros: isLocal ? 0 : providerId === "groq" ? 200 : providerId === "bai" ? 150 : 800,
+      costPer1kMicros: isLocal ? 0 : providerId === "groq" ? 200 : 800,
       qualityScore: isLocal ? 0.4 : providerId === "anthropic" ? 0.95 : 0.85,
     });
   }
@@ -155,10 +150,6 @@ function defaultModelFor(providerId: string): string {
       return "qwen/qwen3.8-27b";
     case "deepseek":
       return "deepseek-chat";
-    case "bai":
-      // Measured winner on the b.ai gateway: only qwen3.8-flash streams with
-      // live TTFT (benchmarks/results/coach.json); the others buffer ~20-25s.
-      return "qwen3.8-flash";
     default:
       return "local-echo";
   }
@@ -174,7 +165,6 @@ function visionDefaults(): Record<string, string> {
   return {
     openai: "gpt-4o-mini",
     groq: "meta-llama/llama-4-scout-17b-16e-instruct",
-    bai: process.env.OPENAI_COMPAT_VISION_MODEL ?? "deepseek-v4-flash-vision-exp",
     openrouter: process.env.OPENROUTER_VISION_MODEL ?? "minimax/minimax-m3:free",
   };
 }

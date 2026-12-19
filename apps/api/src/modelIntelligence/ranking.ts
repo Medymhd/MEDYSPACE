@@ -81,6 +81,21 @@ export interface RankingEvidence {
   sampleCount: number;
   failures?: number;
   criticalFailure?: boolean;
+  completedAt?: Date | string | null;
+}
+
+const STALE_AFTER_DAYS = 7;
+const FULL_DECAY_DAYS = 60;
+
+/** Stale benchmark evidence decays linearly after 7 days, floored at 25% at 60 days. */
+export function evidenceFreshness(completedAt: Date | string | null | undefined, nowMs = Date.now()): { freshness: number; ageDays: number | null } {
+  if (!completedAt) return { freshness: 1, ageDays: null };
+  const t = new Date(completedAt).getTime();
+  if (!Number.isFinite(t)) return { freshness: 1, ageDays: null };
+  const ageDays = Math.max(0, (nowMs - t) / 86_400_000);
+  if (ageDays <= STALE_AFTER_DAYS) return { freshness: 1, ageDays };
+  const freshness = Math.max(0.25, 1 - ((ageDays - STALE_AFTER_DAYS) / (FULL_DECAY_DAYS - STALE_AFTER_DAYS)) * 0.75);
+  return { freshness, ageDays };
 }
 
 export interface RankingResult {
@@ -98,20 +113,22 @@ export interface RankingResult {
   explanationJson: Record<string, unknown>;
 }
 
-export function rankEvidence(task: string, rows: RankingEvidence[]): RankingResult[] {
-  const byModel = new Map<string, { providerKey: string; modelId: string; runs: Array<{ score: number; critical: boolean; failed: boolean; scores: Record<string, unknown> }> }>();
+export function rankEvidence(task: string, rows: RankingEvidence[], opts: { now?: number } = {}): RankingResult[] {
+  const nowMs = opts.now ?? Date.now();
+  const byModel = new Map<string, { providerKey: string; modelId: string; runs: Array<{ score: number; critical: boolean; failed: boolean; scores: Record<string, unknown>; freshness: number; ageDays: number | null }> }>();
   for (const row of rows) {
     if (row.task !== task) continue;
     const key = `${row.providerKey}::${row.modelId}`;
     const entry = byModel.get(key) ?? { providerKey: row.providerKey, modelId: row.modelId, runs: [] };
     const failed = row.criticalFailure === true || row.scores.failed === true || row.scores.status === "failed";
     const computed = weightedRankScore(task, row.scores);
+    const fresh = evidenceFreshness(row.completedAt ?? null, nowMs);
     const runCount = Math.max(1, row.sampleCount || 1);
     for (let i = 0; i < runCount; i += 1) {
-      entry.runs.push({ score: computed.score, critical: row.criticalFailure === true, failed, scores: row.scores });
+      entry.runs.push({ score: computed.score, critical: row.criticalFailure === true, failed, scores: row.scores, freshness: fresh.freshness, ageDays: fresh.ageDays });
     }
     if (row.failures) {
-      for (let i = 0; i < row.failures; i += 1) entry.runs.push({ score: 0, critical: false, failed: true, scores: {} });
+      for (let i = 0; i < row.failures; i += 1) entry.runs.push({ score: 0, critical: false, failed: true, scores: {}, freshness: fresh.freshness, ageDays: fresh.ageDays });
     }
     byModel.set(key, entry);
   }
@@ -122,19 +139,27 @@ export function rankEvidence(task: string, rows: RankingEvidence[]): RankingResu
     const failures = total - successes.length;
     const criticalFailure = entry.runs.some((r) => r.critical);
     const successRate = successes.length / total;
-    const mean = successes.length ? successes.reduce((a, r) => a + r.score, 0) / successes.length : 0;
+    const weightSum = successes.reduce((sum, r) => sum + r.freshness, 0);
+    const mean = weightSum > 0 ? successes.reduce((sum, r) => sum + r.score * r.freshness, 0) / weightSum : 0;
+    const avgFreshness = successes.length ? weightSum / successes.length : 1;
     // Reliability penalty: failures reduce the delivered outcome; repeated failures can disqualify.
-    const penalised = mean * (0.5 + 0.5 * successRate);
+    // Stale evidence is also decayed (down to 15% at the 25% freshness floor) so old scores cannot dominate fresh results.
+    const penalised = mean * (0.5 + 0.5 * successRate) * (0.8 + 0.2 * avgFreshness);
     const scores = successes.map((r) => r.score);
     const variance = scores.length > 1 ? scores.reduce((a, s) => a + (s - mean) ** 2, 0) / (scores.length - 1) : 0;
     const stdev = Math.sqrt(Math.max(0, variance));
     const sampleCount = successes.length;
     const provisional = sampleCount < 3;
-    const margin = sampleCount <= 1 ? 15 : Math.max(2.5, (1.96 * stdev) / Math.sqrt(sampleCount) + 10 / Math.sqrt(sampleCount));
+    const ageDays = successes.map((r) => r.ageDays).filter((d): d is number => d != null);
+    const latestAgeDays = ageDays.length ? Math.min(...ageDays) : null;
+    const stale = latestAgeDays != null && latestAgeDays > STALE_AFTER_DAYS;
+    const baseMargin = sampleCount <= 1 ? 15 : Math.max(2.5, (1.96 * stdev) / Math.sqrt(sampleCount) + 10 / Math.sqrt(sampleCount));
+    const margin = baseMargin * (1 + (1 - avgFreshness) * 1.5);
     const eligible = !criticalFailure && successRate >= 0.5;
     const weights = defaultWeights(task);
     const firstScores = successes[0]?.scores ?? entry.runs[0]?.scores ?? {};
     const components = weightedRankScore(task, firstScores);
+    const latestCompletedAt = latestAgeDays != null ? new Date(nowMs - latestAgeDays * 86_400_000).toISOString() : null;
     return {
       task,
       providerKey: entry.providerKey,
@@ -152,7 +177,11 @@ export function rankEvidence(task: string, rows: RankingEvidence[]): RankingResu
         missingMetrics: components.missing,
         successRate: Math.round(successRate * 100) / 100,
         criticalFailure,
-        confidenceMethod: "mean ± max(2.5, 1.96*stdev/sqrt(n) + 10/sqrt(n)); provisional under 3 samples",
+        freshness: Math.round(avgFreshness * 100) / 100,
+        stale,
+        latestRunAt: latestCompletedAt,
+        confidenceMethod: "freshness-weighted mean; margin = max(2.5, 1.96*stdev/sqrt(n) + 10/sqrt(n)) * (1 + 1.5*(1-freshness)); provisional under 3 samples; evidence decays after 7 days to 25% at 60 days",
+        decayPolicy: { staleAfterDays: STALE_AFTER_DAYS, fullDecayDays: FULL_DECAY_DAYS, floor: 0.25 },
         evidence: successes.slice(0, 3).map((r) => r.scores),
       },
     };
@@ -170,16 +199,30 @@ export async function recomputeRankings(db: PrismaClient, workspaceId: string, o
   const rows: RankingEvidence[] = [];
   const tasksWithRuns = new Set<string>();
   for (const run of runs) {
-    if (run.status === "failed" && !run.scoresJson) continue;
+    // Rate-limit/quota skips are scheduling signals, never model-quality failures.
+    if (run.status === "rate_limited" || run.status === "skipped") continue;
     tasksWithRuns.add(run.task);
+    const completedAt = run.completedAt ?? run.startedAt;
+    if (run.status === "failed") {
+      rows.push({
+        task: run.task,
+        providerKey: run.providerKey,
+        modelId: run.modelId,
+        scores: { failed: true, status: "failed" },
+        sampleCount: 1,
+        criticalFailure: run.criticalFailure,
+        completedAt,
+      });
+      continue;
+    }
     rows.push({
       task: run.task,
       providerKey: run.providerKey,
       modelId: run.modelId,
       scores: (run.scoresJson ?? {}) as Record<string, unknown>,
       sampleCount: 1,
-      failures: run.status === "failed" ? 1 : 0,
       criticalFailure: run.criticalFailure,
+      completedAt,
     });
   }
   // Fold measured ConceptModelScore rows in for concept tasks unless explicit benchmark runs exist for that task.
@@ -199,6 +242,7 @@ export async function recomputeRankings(db: PrismaClient, workspaceId: string, o
       },
       sampleCount: Math.max(1, s.sampleCount),
       failures: 0,
+      completedAt: s.updatedAt,
     });
   }
   const tasks = [...new Set(rows.map((r) => r.task))];

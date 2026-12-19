@@ -10,6 +10,9 @@ import { constantTimeEqual } from "@app/security";
 import { PROVIDER_DEFINITIONS, providerKeys, runProviderDiscovery } from "../modelIntelligence/providers.js";
 import { recomputeRankings } from "../modelIntelligence/ranking.js";
 import { selectBestFreeModel } from "../modelIntelligence/selector.js";
+import { crawlModelWeightSpecs, KNOWN_MODEL_SPECS } from "../modelIntelligence/modelSpecs.js";
+import { buildBenchmarkPlan, BENCHMARK_TASKS } from "../modelIntelligence/benchmarkPlan.js";
+import { configuredProviderKeys } from "../modelIntelligence/providers.js";
 
 type Json = Record<string, unknown>;
 const FREE_TYPES = ["permanent_free_quota", "limited_free_tier", "trial_credits"];
@@ -84,9 +87,14 @@ async function buildOverview(db: PrismaClient, workspaceId: string, query: Json)
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 500) : 150;
   const rawOffset = Number(query.offset);
   const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
-  const [models, modelTotal] = await Promise.all([
+  const [models, modelTotal, weightedRows] = await Promise.all([
     db.aiModelEndpoint.findMany({ where: where as never, orderBy: [{ providerKey: "asc" }, { canonicalId: "asc" }, { modelId: "asc" }], take: limit, skip: offset }),
     db.aiModelEndpoint.count({ where: where as never }),
+    db.aiModelEndpoint.findMany({
+      where: { active: true, OR: [{ parametersTotal: { not: null } }, { weightSpecJson: { not: {} } }] },
+      orderBy: [{ parametersTotal: "desc" }, { canonicalId: "asc" }, { providerKey: "asc" }],
+      take: 300,
+    }),
   ]);
 
   return {
@@ -105,6 +113,7 @@ async function buildOverview(db: PrismaClient, workspaceId: string, query: Json)
       unknownFreeAccessModels: allActive.filter((m) => m.freeAccessType === "unknown").length,
       paidOnlyModels: allActive.filter((m) => m.freeAccessType === "paid_only").length,
       openWeightModels: allActive.filter((m) => m.openWeight === true).length,
+      weightedModels: new Set(weightedRows.map((r) => r.canonicalId)).size,
       benchmarkQualifiedModels: qualifiedKeys.size,
       rankings: rankingRows.length,
       lastDiscoveryAt: latestDiscovery ? latestDiscovery.toISOString() : null,
@@ -114,6 +123,23 @@ async function buildOverview(db: PrismaClient, workspaceId: string, query: Json)
     providers,
     rankings: rankingRows,
     benchmarkRuns,
+    weightedModels: weightedRows.map((row) => ({
+      id: row.id,
+      providerKey: row.providerKey,
+      modelId: row.modelId,
+      canonicalId: row.canonicalId,
+      name: row.name,
+      freeAccessType: row.freeAccessType,
+      contextWindow: row.contextWindow,
+      openWeight: row.openWeight,
+      parametersTotal: row.parametersTotal,
+      parametersActive: row.parametersActive,
+      architecture: row.architecture,
+      license: row.license,
+      weightSourceUrl: row.weightSourceUrl,
+      weightSpecJson: row.weightSpecJson,
+      active: row.active,
+    })),
     models: { total: modelTotal, limit, offset, items: models },
   };
 }
@@ -134,6 +160,47 @@ export function modelIntelligenceRoutes(app: FastifyInstance, db: PrismaClient):
     const result = await runProviderDiscovery(db, { providerKeys: requested.length ? requested : undefined });
     const rank = await recomputeRankings(db, workspaceId);
     return reply.send({ discovery: result, ranking: rank, ...(await buildOverview(db, workspaceId, {})) });
+  });
+
+  /** Crawl public model weight metadata (Hugging Face) and compare against official specs. */
+  app.post("/v1/model-intelligence/weights/crawl", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const weights = await crawlModelWeightSpecs(db);
+    const rank = await recomputeRankings(db, workspaceId);
+    return reply.send({ weights, ranking: rank, ...(await buildOverview(db, workspaceId, {})) });
+  });
+
+  /** Curated weight + coding-evidence specs used by the crawler and comparison table. */
+  app.get("/v1/model-intelligence/weights", async (_req, reply) => {
+    return reply.send({ specs: KNOWN_MODEL_SPECS });
+  });
+
+  /** Quota-aware benchmark plan: which free endpoints are due/stale for each task. */
+  app.get("/v1/model-intelligence/benchmark-plan", async (req, reply) => {
+    const q = queryOf(req);
+    const workspaceId = workspaceOf(req, {});
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const staleDays = Number.isFinite(Number(q.staleDays)) && Number(q.staleDays) > 0 ? Number(q.staleDays) : 7;
+    const cooldownMinutes = Number.isFinite(Number(q.cooldownMinutes)) && Number(q.cooldownMinutes) >= 0 ? Number(q.cooldownMinutes) : 360;
+    const requestedTasks = str(q.tasks, 200).split(",").map((t) => t.trim()).filter(Boolean);
+    const tasks = requestedTasks.length ? requestedTasks : [...BENCHMARK_TASKS];
+    const [endpoints, runs] = await Promise.all([
+      db.aiModelEndpoint.findMany({
+        where: { active: true },
+        select: { providerKey: true, modelId: true, canonicalId: true, name: true, freeAccessType: true, capabilities: true, contextWindow: true, openWeight: true, status: true },
+      }),
+      db.modelBenchmarkRun.findMany({
+        where: { workspaceId },
+        orderBy: { startedAt: "desc" },
+        take: 2000,
+        select: { task: true, providerKey: true, modelId: true, status: true, startedAt: true, completedAt: true },
+      }),
+    ]);
+    const supportedProviders = configuredProviderKeys();
+    const plan = buildBenchmarkPlan(endpoints, runs, { staleDays, cooldownMinutes, supportedProviders, tasks });
+    return reply.send({ workspaceId, supportedProviders, ...plan });
   });
 
   /** Pre-task scan: refresh stale catalogues if needed, then choose the best free model for the task. */
@@ -207,6 +274,12 @@ export function modelIntelligenceRoutes(app: FastifyInstance, db: PrismaClient):
     const key = Array.isArray(provided) ? provided[0] : provided;
     if (!key || !constantTimeEqual(key, env.cronSecret)) return reply.status(401).send({ error: "unauthorized" });
     const discovery = await runProviderDiscovery(db);
+    let weights: Awaited<ReturnType<typeof crawlModelWeightSpecs>> | { error: string } | null = null;
+    try {
+      weights = await crawlModelWeightSpecs(db);
+    } catch (error) {
+      weights = { error: String((error as Error)?.message ?? error).slice(0, 200) };
+    }
     const workspaces = new Set<string>();
     const [scoreWs, projectWs, runWs] = await Promise.all([
       db.conceptModelScore.findMany({ select: { workspaceId: true }, distinct: ["workspaceId"] }),
@@ -217,7 +290,7 @@ export function modelIntelligenceRoutes(app: FastifyInstance, db: PrismaClient):
     if (env.intakeWorkspace) workspaces.add(env.intakeWorkspace);
     const rankings = [];
     for (const workspaceId of workspaces) rankings.push(await recomputeRankings(db, workspaceId));
-    return reply.send({ ok: true, discovery, rankings, scheduledProviders: providerKeys().length });
+    return reply.send({ ok: true, discovery, weights, rankings, scheduledProviders: providerKeys().length });
   });
 }
 

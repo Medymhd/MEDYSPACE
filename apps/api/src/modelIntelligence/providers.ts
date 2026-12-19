@@ -9,6 +9,7 @@
  * providers use their live /models APIs when credentials exist.
  */
 import type { PrismaClient } from "@prisma/client";
+import { applyModelWeightSpecs } from "./modelSpecs.js";
 
 export type FreeAccessType = "permanent_free_quota" | "limited_free_tier" | "trial_credits" | "paid_only" | "self_hosted" | "unknown";
 
@@ -43,6 +44,10 @@ export interface ProviderDefinition {
   genericBaseFromEnv?: string;
   genericKeyFromEnv?: string;
   genericModelsFromEnv?: string;
+  /** Free access classification documented by the provider (unless per-model discovery overrides it). */
+  declaredFreeAccess?: FreeAccessType;
+  /** Start as unknown and only classify as limited_free_tier after a live authenticated probe succeeds. */
+  requiresFreeProbe?: boolean;
 }
 
 const OPEN_WEIGHT_HINTS = ["gpt-oss", "llama", "qwen", "deepseek", "gemma", "mistral", "mixtral", "kimi", "moonshot", "glm", "minimax", "nemotron", "granite", "phi", "yi-", "command-r"];
@@ -55,40 +60,66 @@ export const PROVIDER_DEFINITIONS: ProviderDefinition[] = [
     freeAccessSummary: "Aggregated catalogue; :free variants have usage limits, not unlimited free inference.",
   },
   {
-    key: "huggingface", name: "Hugging Face", category: "aggregator",
-    baseUrl: "https://router.huggingface.co/v1", docsUrl: "https://huggingface.co/docs/inference-providers",
-    discoveryMethod: "huggingface_models", requiresApiKey: false, envKeys: ["HF_TOKEN"],
-    freeAccessSummary: "Public model/provider discovery; free accounts include no Inference Provider credits.",
-  },
-  {
     key: "groq", name: "Groq", category: "native",
     baseUrl: "https://api.groq.com/openai/v1", docsUrl: "https://console.groq.com/docs/models",
     discoveryMethod: "openai_models", requiresApiKey: true, envKeys: ["GROQ_API_KEY"],
-    freeAccessSummary: "Live model catalogue with provider rate limits; free tier subject to provider quotas.",
+    freeAccessSummary: "Free tier with provider rate limits; live probe verifies the configured key can call the listed models. Not unlimited free inference.",
+    declaredFreeAccess: "limited_free_tier",
+  },
+  {
+    key: "gemini", name: "Google Gemini API", category: "native",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta", docsUrl: "https://ai.google.dev/gemini-api/docs",
+    discoveryMethod: "gemini_models", requiresApiKey: true, envKeys: ["GEMINI_API_KEY"],
+    freeAccessSummary: "Free tier depends on Google project/billing eligibility. Starts unknown and becomes limited_free_tier only after a live authenticated probe succeeds.",
+    requiresFreeProbe: true,
   },
   {
     key: "cerebras", name: "Cerebras", category: "native",
     baseUrl: "https://api.cerebras.ai/v1", docsUrl: "https://inference-docs.cerebras.ai/",
     discoveryMethod: "openai_models", requiresApiKey: true, envKeys: ["CEREBRAS_API_KEY"],
     freeAccessSummary: "Documented trial ($5) requires a verified payment method and expires after 30 days — not permanent free.",
+    declaredFreeAccess: "trial_credits",
   },
   {
     key: "cloudflare", name: "Cloudflare Workers AI", category: "native",
     baseUrl: "https://api.cloudflare.com/client/v4", docsUrl: "https://developers.cloudflare.com/workers-ai/",
     discoveryMethod: "cloudflare_models", requiresApiKey: true, envKeys: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
     freeAccessSummary: "10,000 Neurons/day free allocation; some newer models require paid billing.",
+    declaredFreeAccess: "limited_free_tier",
+  },
+  {
+    key: "mistral", name: "Mistral AI", category: "native",
+    baseUrl: "https://api.mistral.ai/v1", docsUrl: "https://docs.mistral.ai/",
+    discoveryMethod: "openai_models", requiresApiKey: true, envKeys: ["MISTRAL_API_KEY"],
+    freeAccessSummary: "Free experiment tier depends on account verification and rate limits; classified only after a live authenticated probe succeeds.",
+    requiresFreeProbe: true,
   },
   {
     key: "sambanova", name: "SambaNova Cloud", category: "native",
     baseUrl: "https://api.sambanova.ai/v1", docsUrl: "https://docs.sambanova.ai/",
     discoveryMethod: "openai_models", requiresApiKey: true, envKeys: ["SAMBANOVA_API_KEY"],
-    freeAccessSummary: "Free availability unverified until account access is confirmed by live discovery.",
+    freeAccessSummary: "Free tier availability depends on account/plan; classified only after a live authenticated probe succeeds.",
+    requiresFreeProbe: true,
+  },
+  {
+    key: "github", name: "GitHub Models", category: "native",
+    baseUrl: "https://models.github.ai/inference", docsUrl: "https://docs.github.com/en/github-models",
+    discoveryMethod: "openai_models", requiresApiKey: true, envKeys: ["GITHUB_MODELS_TOKEN", "GITHUB_TOKEN"],
+    freeAccessSummary: "Free with GitHub account rate limits and model-specific quotas; never unlimited inference.",
+    declaredFreeAccess: "limited_free_tier",
+  },
+  {
+    key: "nebius", name: "Nebius AI Studio", category: "candidate",
+    baseUrl: "https://api.studio.nebius.ai/v1", docsUrl: "https://docs.nebius.com/studio/inference",
+    discoveryMethod: "openai_models", requiresApiKey: true, envKeys: ["NEBIUS_API_KEY"],
+    freeAccessSummary: "Promotional trial credits — expires/limited, never treated as permanent free.",
+    declaredFreeAccess: "trial_credits",
   },
   {
     key: "together", name: "Together AI", category: "candidate",
     baseUrl: "https://api.together.xyz/v1", docsUrl: "https://docs.together.ai/",
     discoveryMethod: "openai_models", requiresApiKey: true, envKeys: ["TOGETHER_API_KEY"],
-    freeAccessSummary: "Candidate provider — paid/credits; do not assume free inference.",
+    freeAccessSummary: "Candidate provider — paid/credits; free status unverified.",
   },
   {
     key: "fireworks", name: "Fireworks AI", category: "candidate",
@@ -112,20 +143,7 @@ export const PROVIDER_DEFINITIONS: ProviderDefinition[] = [
     key: "nvidia", name: "NVIDIA NIM", category: "candidate",
     baseUrl: "https://integrate.api.nvidia.com/v1", docsUrl: "https://build.nvidia.com/",
     discoveryMethod: "openai_models", requiresApiKey: true, envKeys: ["NVIDIA_API_KEY", "NGC_API_KEY"],
-    freeAccessSummary: "Candidate provider — credits/paid; free status unverified.",
-  },
-  {
-    key: "bai", name: "B.ai gateway", category: "native",
-    docsUrl: "https://b.ai/", discoveryMethod: "openai_models", requiresApiKey: true,
-    envKeys: ["OPENAI_COMPAT_API_KEY", "OPENAI_COMPAT_BASE_URL"],
-    freeAccessSummary: "OpenAI-compatible gateway configured in this environment; credit balance varies.",
-    genericBaseFromEnv: "OPENAI_COMPAT_BASE_URL", genericKeyFromEnv: "OPENAI_COMPAT_API_KEY", genericModelsFromEnv: "OPENAI_COMPAT_MODELS",
-  },
-  {
-    key: "gemini", name: "Google Gemini API", category: "native",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta", docsUrl: "https://ai.google.dev/gemini-api/docs",
-    discoveryMethod: "gemini_models", requiresApiKey: true, envKeys: ["GEMINI_API_KEY"],
-    freeAccessSummary: "Free tier availability depends on project/billing status; verified by live discovery.",
+    freeAccessSummary: "Candidate provider — developer credits/paid; free status unverified.",
   },
 ];
 
@@ -140,7 +158,6 @@ function envReady(def: ProviderDefinition): boolean {
   if (!def.envKeys || !def.envKeys.length) return true;
   // Some providers have alternative env keys (e.g. NVIDIA_API_KEY OR NGC_API_KEY).
   if (def.key === "nvidia") return Boolean(envOf("NVIDIA_API_KEY") || envOf("NGC_API_KEY"));
-  if (def.key === "bai") return Boolean(envOf("OPENAI_COMPAT_API_KEY") && envOf("OPENAI_COMPAT_BASE_URL"));
   return def.envKeys.every((k) => Boolean(envOf(k)));
 }
 
@@ -290,7 +307,8 @@ async function discoverOpenAICompatible(def: ProviderDefinition): Promise<Discov
     let freeAccessType: FreeAccessType = "unknown";
     if (def.key === "cerebras") freeAccessType = "trial_credits";
     else if (def.key === "cloudflare") freeAccessType = "limited_free_tier";
-    else if (def.key === "bai") freeAccessType = "unknown";
+    else if (def.requiresFreeProbe) freeAccessType = "unknown";
+    else if (def.declaredFreeAccess) freeAccessType = def.declaredFreeAccess;
     return {
       modelId: id,
       canonicalId: canonical,
@@ -329,7 +347,7 @@ async function discoverGemini(def: ProviderDefinition): Promise<DiscoveredEndpoi
       outputModalities: ["text"],
       capabilities: capabilitiesFor({ inputModalities: Array.isArray(row.inputModalities) ? (row.inputModalities as string[]) : [], contextWindow: Number.isFinite(inputTokens) ? inputTokens : null }),
       pricing: {},
-      freeAccessType: "unknown",
+      freeAccessType: def.requiresFreeProbe ? "unknown" : def.declaredFreeAccess ?? "unknown",
       verification: { liveEndpoint: "generativelanguage.googleapis.com/v1beta/models", methods, note: def.freeAccessSummary },
     } satisfies DiscoveredEndpoint;
   }).filter((x) => x.modelId && (x.capabilities.includes("chat")));
@@ -356,7 +374,7 @@ async function discoverCloudflare(def: ProviderDefinition): Promise<DiscoveredEn
       outputModalities: ["text"],
       capabilities: ["chat", "streaming"],
       pricing: {},
-      freeAccessType: "limited_free_tier",
+      freeAccessType: def.declaredFreeAccess ?? "limited_free_tier",
       verification: { liveEndpoint: "cloudflare workers-ai models/search", note: def.freeAccessSummary },
     } satisfies DiscoveredEndpoint;
   }).filter((x) => x.modelId);
@@ -368,6 +386,114 @@ async function discoverFor(def: ProviderDefinition): Promise<DiscoveredEndpoint[
   if (def.discoveryMethod === "gemini_models") return discoverGemini(def);
   if (def.discoveryMethod === "cloudflare_models") return discoverCloudflare(def);
   return discoverOpenAICompatible(def);
+}
+
+export interface FreeAccessProbe {
+  ok: boolean;
+  model: string | null;
+  latencyMs: number;
+  httpStatus: number | null;
+  checkedAt: string;
+  rateLimited: boolean;
+  error: string | null;
+  note: string;
+}
+
+function slugKey(value: string): string {
+  return value.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+}
+
+function pickProbeModels(def: ProviderDefinition, endpoints: DiscoveredEndpoint[]): string[] {
+  const configured = envOf(`${slugKey(def.key)}_MODEL`);
+  const chat = endpoints.filter((ep) => {
+    const id = ep.modelId.toLowerCase();
+    if (ep.capabilities && !ep.capabilities.includes("chat")) return false;
+    if (/(embed|whisper|tts|speech|audio|rerank|moderation|guard|image|video|realtime|transcribe|dall-?e|imagen|veo)/i.test(id)) return false;
+    return !/:free$/i.test(id) || def.key === "openrouter";
+  });
+  const scored = chat.map((ep) => {
+    const id = ep.modelId.toLowerCase();
+    let score = 0;
+    if (/(mini|flash|instant|small|8b|7b|3b|lite|haiku|turbo)/i.test(id)) score += 6;
+    if (/(instruct|chat|reasoning|70b|120b|27b|31b|32b|medium|large)/i.test(id)) score += 2;
+    if (/(preview|experimental|alpha|beta|thinking|reasoner)/i.test(id)) score -= 1;
+    if (ep.freeAccessType === "limited_free_tier" || ep.freeAccessType === "permanent_free_quota") score += 1;
+    return { id: ep.modelId, score };
+  }).sort((a, b) => b.score - a.score);
+  const preferred = [configured, ...scored.map((s) => s.id)].filter((v): v is string => Boolean(v));
+  return [...new Set(preferred)].slice(0, 2);
+}
+
+/**
+ * One tiny authenticated generation call proves whether the configured key can
+ * access the provider. For requiresFreeProbe providers this is the only basis
+ * on which we classify endpoints as limited_free_tier; a failed probe leaves
+ * them unknown and records the exact error.
+ */
+export async function probeProviderFreeAccess(def: ProviderDefinition, endpoints: DiscoveredEndpoint[], now = new Date()): Promise<FreeAccessProbe> {
+  const started = Date.now();
+  const models = pickProbeModels(def, endpoints);
+  if (!models.length) {
+    return { ok: false, model: null, latencyMs: 0, httpStatus: null, checkedAt: now.toISOString(), rateLimited: false, error: "no_chat_model_to_probe", note: "Probe skipped: no eligible chat model discovered." };
+  }
+  let lastError: string | null = null;
+  let lastStatus: number | null = null;
+  let lastRateLimited = false;
+  let lastModel: string | null = null;
+  for (const model of models) {
+    lastModel = model;
+    try {
+      if (def.key === "gemini") {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(envOf("GEMINI_API_KEY"))}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Reply with OK" }] }], generationConfig: { maxOutputTokens: 8, temperature: 0 } }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        const body = await res.json().catch(() => null) as { error?: { message?: string; status?: string } } | null;
+        if (res.ok) {
+          return { ok: true, model, latencyMs: Date.now() - started, httpStatus: res.status, checkedAt: now.toISOString(), rateLimited: false, error: null, note: "Live authenticated generateContent succeeded." };
+        }
+        lastStatus = res.status;
+        lastRateLimited = res.status === 429;
+        lastError = String(body?.error?.message ?? `gemini_http_${res.status}`).slice(0, 200);
+        continue;
+      }
+      let base = (def.genericBaseFromEnv ? envOf(def.genericBaseFromEnv) : "") || def.baseUrl || "";
+      let key = (def.genericKeyFromEnv ? envOf(def.genericKeyFromEnv) : "") || (def.envKeys ?? []).map((k) => envOf(k)).find(Boolean) || "";
+      if (def.key === "cloudflare") {
+        base = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(envOf("CLOUDFLARE_ACCOUNT_ID"))}/ai/v1`;
+        key = envOf("CLOUDFLARE_API_TOKEN");
+      }
+      if (!base || !key) throw new Error("probe_credentials_missing");
+      const res = await fetch(`${base.replace(/\/+$/, "")}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        body: JSON.stringify({ model, max_tokens: 16, temperature: 0, messages: [{ role: "user", content: "Reply with OK" }] }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const body = await res.json().catch(() => null) as { error?: { message?: string } | string; choices?: unknown[] } | null;
+      if (res.ok) {
+        return { ok: true, model, latencyMs: Date.now() - started, httpStatus: res.status, checkedAt: now.toISOString(), rateLimited: false, error: null, note: "Live authenticated chat completion succeeded." };
+      }
+      lastStatus = res.status;
+      const msg = typeof body?.error === "string" ? body.error : body?.error?.message ?? `http_${res.status}`;
+      lastRateLimited = res.status === 429 || /rate.?limit|quota|too many requests/i.test(String(msg));
+      lastError = String(msg).slice(0, 200);
+      // Auth/billing failures will not be fixed by trying another model.
+      if ([401, 402, 403].includes(res.status)) break;
+    } catch (error) {
+      lastStatus = 0;
+      lastRateLimited = false;
+      lastError = String((error as Error)?.message ?? error).slice(0, 200);
+      break;
+    }
+  }
+  return {
+    ok: false, model: lastModel, latencyMs: Date.now() - started, httpStatus: lastStatus,
+    checkedAt: now.toISOString(), rateLimited: lastRateLimited, error: lastError ?? "probe_failed",
+    note: lastRateLimited ? "Probe hit a rate/quota limit; free access not confirmed." : "Probe failed; free access not confirmed.",
+  };
 }
 
 export interface DiscoveryOptions {
@@ -404,6 +530,17 @@ export async function runProviderDiscovery(db: PrismaClient, opts: DiscoveryOpti
     try {
       const endpoints = await discoverFor(def);
       const latencyMs = Date.now() - started;
+      // Providers with uncertain free access are only classified after a live
+      // authenticated probe succeeds; declared free tiers record probe evidence.
+      let probe: FreeAccessProbe | null = null;
+      if (endpoints.length && def.discoveryMethod !== "openrouter_models") {
+        probe = await probeProviderFreeAccess(def, endpoints, now);
+        for (const ep of endpoints) {
+          if (def.requiresFreeProbe) ep.freeAccessType = probe.ok ? "limited_free_tier" : "unknown";
+          else if (def.declaredFreeAccess) ep.freeAccessType = def.declaredFreeAccess;
+          ep.verification = { ...(ep.verification ?? {}), liveProbe: probe, freeAccessPolicy: def.freeAccessSummary };
+        }
+      }
       let freeAccessModels = 0;
       const seenIds = new Set<string>();
       for (const ep of endpoints.slice(0, 1000)) {
@@ -446,11 +583,11 @@ export async function runProviderDiscovery(db: PrismaClient, opts: DiscoveryOpti
         where: { key: def.key },
         data: {
           status: "ready", configured: true, lastDiscoveredAt: now, lastHealthAt: now, lastError: null,
-          metadataJson: { endpointCount: seenIds.size, freeAccessModels, latencyMs, lastDiscoverySource: def.discoveryMethod } as never,
+          metadataJson: { endpointCount: seenIds.size, freeAccessModels, latencyMs, lastDiscoverySource: def.discoveryMethod, liveProbe: probe } as never,
         },
       });
       await db.aiProviderHealthCheck.create({
-        data: { providerKey: def.key, status: "ready", latencyMs, httpStatus: 200, modelCount: seenIds.size, error: null, checkedAt: now, detailsJson: { freeAccessModels, discoveryMethod: def.discoveryMethod } as never },
+        data: { providerKey: def.key, status: "ready", latencyMs, httpStatus: 200, modelCount: seenIds.size, error: null, checkedAt: now, detailsJson: { freeAccessModels, discoveryMethod: def.discoveryMethod, liveProbe: probe } as never },
       });
       discoveredModels += seenIds.size;
       summary.push({ key: def.key, status: "ready", models: seenIds.size, freeAccessModels, latencyMs });
@@ -468,9 +605,23 @@ export async function runProviderDiscovery(db: PrismaClient, opts: DiscoveryOpti
       summary.push({ key: def.key, status: "error", models: 0, freeAccessModels: 0, latencyMs, error: message });
     }
   }
+  if (!wanted) {
+    // Prune providers removed from the registry (e.g. unreliable gateways) and
+    // deactivate their endpoints so they can never be selected.
+    const activeKeys = PROVIDER_DEFINITIONS.map((d) => d.key);
+    await db.aiModelEndpoint.updateMany({ where: { providerKey: { notIn: activeKeys } }, data: { active: false, status: "unavailable" } });
+    await db.aiProvider.deleteMany({ where: { key: { notIn: activeKeys } } });
+    await db.aiProviderHealthCheck.deleteMany({ where: { providerKey: { notIn: activeKeys } } });
+  }
+  await applyModelWeightSpecs(db);
   return { discoveredAt: now.toISOString(), providersScanned: definitions.length, modelsDiscovered: discoveredModels, summary };
 }
 
 export function providerKeys(): string[] {
   return PROVIDER_DEFINITIONS.map((d) => d.key);
+}
+
+/** Providers whose credentials are present right now (never exposes keys). */
+export function configuredProviderKeys(): string[] {
+  return PROVIDER_DEFINITIONS.filter(envReady).map((d) => d.key);
 }

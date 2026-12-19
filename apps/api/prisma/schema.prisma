@@ -772,6 +772,12 @@ model AiModelEndpoint {
   capabilities     String[]  @default([])
   pricingJson      Json      @default("{}") @map("pricing_json")
   freeAccessType   String    @default("unknown") @map("free_access_type") // permanent_free_quota | limited_free_tier | trial_credits | paid_only | self_hosted | unknown
+  parametersTotal  Float?    @map("parameters_total")
+  parametersActive Float?    @map("parameters_active")
+  architecture     String?
+  license          String?
+  weightSourceUrl  String?   @map("weight_source_url")
+  weightSpecJson   Json      @default("{}") @map("weight_spec_json")
   rateLimitsJson   Json      @default("{}") @map("rate_limits_json")
   status           String    @default("unverified") // available | unavailable | unverified
   verificationJson Json      @default("{}") @map("verification_json")

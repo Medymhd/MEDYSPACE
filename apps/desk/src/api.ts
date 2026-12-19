@@ -1002,6 +1002,7 @@ export interface ModelIntelligenceProvider {
   lastDiscoveredAt?: string | null;
   lastHealthAt?: string | null;
   lastError?: string | null;
+  metadataJson?: Record<string, unknown>;
   summary: ModelProviderSummary;
 }
 
@@ -1019,8 +1020,32 @@ export interface ModelEndpointRow {
   pricingJson?: Record<string, unknown>;
   freeAccessType: string;
   status: string;
+  parametersTotal?: number | null;
+  parametersActive?: number | null;
+  architecture?: string | null;
+  license?: string | null;
+  weightSourceUrl?: string | null;
+  weightSpecJson?: Record<string, unknown>;
   lastSeenAt?: string;
   lastVerifiedAt?: string | null;
+}
+
+export interface ModelWeightedRow {
+  id: string;
+  providerKey: string;
+  modelId: string;
+  canonicalId: string;
+  name: string;
+  freeAccessType: string;
+  contextWindow?: number | null;
+  openWeight?: boolean | null;
+  parametersTotal?: number | null;
+  parametersActive?: number | null;
+  architecture?: string | null;
+  license?: string | null;
+  weightSourceUrl?: string | null;
+  weightSpecJson?: Record<string, unknown>;
+  active: boolean;
 }
 
 export interface ModelRankingRow {
@@ -1055,6 +1080,7 @@ export interface ModelIntelligenceOverview {
     unknownFreeAccessModels: number;
     paidOnlyModels: number;
     openWeightModels: number;
+    weightedModels?: number;
     benchmarkQualifiedModels: number;
     rankings: number;
     lastDiscoveryAt?: string | null;
@@ -1063,6 +1089,7 @@ export interface ModelIntelligenceOverview {
   providers: ModelIntelligenceProvider[];
   rankings: ModelRankingRow[];
   benchmarkRuns: Array<Record<string, unknown>>;
+  weightedModels?: ModelWeightedRow[];
   models: { total: number; limit: number; offset: number; items: ModelEndpointRow[] };
 }
 
@@ -1095,6 +1122,22 @@ export async function runModelDiscovery(providers?: string[]): Promise<{ discove
       body: JSON.stringify({ workspaceId: ws(), ...(providers?.length ? { providers } : {}) }),
     });
     const data = (await res.json().catch(() => null)) as { discovery?: { modelsDiscovered?: number; providersScanned?: number; summary?: Array<{ key: string; status: string; models: number; freeAccessModels: number; error?: string }> }; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? {};
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function crawlModelWeights(): Promise<{ weights?: { crawledAt?: string; hfChecked?: number; specs?: number; endpointsUpdated?: number; results?: Array<{ spec: string; ok: boolean; hfParametersTotal?: number; officialTotal?: number; error?: string }> }; error?: string } | null> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/model-intelligence/weights/crawl`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws() }),
+    });
+    const data = (await res.json().catch(() => null)) as { weights?: { crawledAt?: string; hfChecked?: number; specs?: number; endpointsUpdated?: number; results?: Array<{ spec: string; ok: boolean; hfParametersTotal?: number; officialTotal?: number; error?: string }> }; error?: string } | null;
     if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
     return data ?? {};
   } catch {
