@@ -452,8 +452,8 @@ export async function qualifyLead(id: string, answers: Record<string, string>): 
   return Boolean(data);
 }
 
-export async function listThreadMessages(threadId: string): Promise<Array<{ id: string; direction: string; body: string; sentAt?: string }> | null> {
-  const data = await request<{ messages: Array<{ id: string; direction: string; body: string; sentAt?: string }> }>(
+export async function listThreadMessages(threadId: string): Promise<Array<{ id: string; direction: string; body: string; sentAt?: string; isAutomated?: boolean; automationKind?: string | null; automationReason?: string | null }> | null> {
+  const data = await request<{ messages: Array<{ id: string; direction: string; body: string; sentAt?: string; isAutomated?: boolean; automationKind?: string | null; automationReason?: string | null }> }>(
     `/v1/verticals/desk/threads/${encodeURIComponent(threadId)}/messages?workspaceId=${encodeURIComponent(ws())}`
   );
   return data?.messages ?? null;

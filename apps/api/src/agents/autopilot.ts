@@ -15,7 +15,7 @@ import type { EmailSender } from "../integrations/resend.js";
 import { logger } from "@app/observability";
 import { loadProfile, loadActivePlaybook, type BusinessProfile, type PlaybookConfig } from "./profile.js";
 import { detectPersona, type Persona } from "./persona.js";
-import { dueFollowUpStep, loadConversationState, rejectOpenEmailDrafts, type ConversationState } from "./lifecycle.js";
+import { dueFollowUpStep, loadConversationHistory, loadConversationState, loadLatestHumanInbound, rejectOpenEmailDrafts, type ConversationHistoryMessage, type ConversationState } from "./lifecycle.js";
 import { draftFollowUp, draftOutreach, type OutreachFact, type OutreachFinding, type OutreachInput } from "./outreach.js";
 import { classifyReply, draftConversationReply, type ConversationReplyInput } from "./conversation.js";
 import { isEmailSuppressed } from "./suppression.js";
@@ -380,8 +380,9 @@ function conversationReplyInputFor(
   persona: Persona,
   inbound: { subject?: string | null; body: string } | null,
   nextQuestion: string | null,
+  history: ConversationHistoryMessage[] = [],
 ): ConversationReplyInput {
-  const { recon } = personalInfo(lead);
+  const { recon, qualification } = personalInfo(lead);
   const base = outreachInputFor(lead, profile, facts, playbook, persona);
   return {
     business: lead.business,
@@ -390,7 +391,7 @@ function conversationReplyInputFor(
     area: lead.area ?? null,
     website: lead.website ?? null,
     inboundSubject: inbound?.subject ?? null,
-    inboundBody: inbound?.body ?? str(asRecord(lead.qualificationJson).lastMessage),
+    inboundBody: inbound?.body ?? "",
     nextQuestion,
     profile: { companyName: profile.companyName, description: profile.description, offers: profile.offers, website: profile.website, signature: profile.signature, bookingLink: profile.bookingLink },
     facts: base.facts,
@@ -403,6 +404,8 @@ function conversationReplyInputFor(
     opportunityScore: base.opportunityScore,
     websiteScore: base.websiteScore,
     accountTier: base.accountTier,
+    history,
+    knownQualification: qualification,
   };
 }
 
@@ -420,22 +423,9 @@ function missingQuestion(lead: { qualificationJson?: unknown }): string | null {
 }
 
 async function latestInboundMessage(db: PrismaClient, workspaceId: string, leadId: string): Promise<{ subject: string | null; body: string } | null> {
-  const threads = await db.deskThread.findMany({
-    where: { workspaceId, leadId, channel: "email" },
-    select: { id: true, subject: true },
-    orderBy: { lastActivityAt: "desc" },
-    take: 10,
-  });
-  if (!threads.length) return null;
-  const ids = threads.map((t) => t.id);
-  const message = await db.deskMessage.findFirst({
-    where: { threadId: { in: ids }, direction: "inbound" },
-    orderBy: { sentAt: "desc" },
-    select: { body: true, threadId: true },
-  });
-  if (!message) return null;
-  const thread = threads.find((t) => t.id === message.threadId);
-  return { subject: thread?.subject ?? null, body: message.body };
+  // Automated acks/OOO/bounces are excluded: replies must answer a real human.
+  const inbound = await loadLatestHumanInbound(db, workspaceId, leadId);
+  return inbound ? { subject: inbound.subject, body: inbound.body } : null;
 }
 
 /** Deterministic server-side send guard for autopilot drafts. */
@@ -887,7 +877,17 @@ export async function runAutopilot(
 
     if (kind === "reply") {
       const inbound = await latestInboundMessage(db, workspaceId, lead.id);
-      const classification = classifyReply(inbound?.body ?? str(asRecord(lead.qualificationJson).lastMessage));
+      if (!inbound) {
+        await rejectedDraft(db, draft.id);
+        stats.staleRejected += 1;
+        continue;
+      }
+      const classification = classifyReply(inbound.body);
+      if (classification.automated) {
+        await rejectedDraft(db, draft.id);
+        stats.staleRejected += 1;
+        continue;
+      }
       if (classification.suppress) {
         await db.deskLead.update({ where: { id: lead.id }, data: { optOut: true, escalated: false, escalationReason: null } });
         await rejectOpenEmailDrafts(db, workspaceId, lead.id);
@@ -902,11 +902,19 @@ export async function runAutopilot(
         continue;
       }
       const persona = detectPersona({
-        text: `${inbound?.body ?? ""}\n${str(asRecord(lead.qualificationJson).lastMessage)}`,
+        text: `${inbound.body}\n${str(asRecord(lead.qualificationJson).lastMessage)}`,
         email: lead.email ?? null,
       });
-      const replyInput = conversationReplyInputFor(lead, profile, facts, playbook, persona, inbound, missingQuestion(lead));
+      const history = await loadConversationHistory(db, workspaceId, lead.id, { limit: 10 });
+      const replyInput = conversationReplyInputFor(lead, profile, facts, playbook, persona, inbound, missingQuestion(lead), history);
       const generated = await draftConversationReply({ ...replyInput, classification });
+      // Never deliver an automated-message fallback; if the model/chain could
+      // not produce a real human reply, keep the draft pending for review.
+      if (generated.fallbackReason === "automated_not_a_reply") {
+        await rejectedDraft(db, draft.id);
+        stats.staleRejected += 1;
+        continue;
+      }
       body = generated.body;
       subject = generated.subject;
       agentId = "reception";

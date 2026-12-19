@@ -459,6 +459,11 @@ model DeskMessage {
   body              String
   agentId           String?  @map("agent_id")
   providerMessageId String?  @unique @map("provider_message_id") // Resend inbound email id (dedupe)
+  // Automated inbound mail (auto-ack, out-of-office, bounce, bulk) is stored
+  // for transparency but never counts as a human reply.
+  isAutomated       Boolean  @default(false) @map("is_automated")
+  automationKind    String?  @map("automation_kind")
+  automationReason  String?  @map("automation_reason")
   sentAt            DateTime @default(now()) @map("sent_at") @db.Timestamptz
 
   thread DeskThread @relation(fields: [threadId], references: [id], onDelete: Cascade)

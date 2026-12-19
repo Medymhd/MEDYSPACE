@@ -110,6 +110,8 @@ test("reply classification catches opt-out, risk escalation, closing and negativ
   assert.equal(classifyReply("Can you share more details about the package?").intent, "positive");
   assert.equal(classifyReply("Not now, maybe next quarter").intent, "later");
   assert.equal(classifyReply("Thanks").intent, "neutral");
+  assert.equal(classifyReply("Thank you for contacting Builders. Your reference number for this matter is 44127").automated, true);
+  assert.equal(classifyReply("Thank you for contacting Builders. Your reference number for this matter is 44127").closing, false);
 });
 
 test("safe reply fallbacks ask for assets on commit and stay honest on AI identity", () => {
@@ -135,6 +137,22 @@ test("safe reply fallbacks ask for assets on commit and stay honest on AI identi
 
   const later = conversationFallback({ ...base, inboundBody: "Not now, next quarter" }, classifyReply("Not now, next quarter"));
   assert.match(later.body, /when would be a better time/i);
+
+  // Memory/history guard: never repeat a question already asked in the thread.
+  const repeated = conversationFallback(
+    {
+      ...base,
+      inboundBody: "Thanks",
+      nextQuestion: "What are you trying to fix or launch first?",
+      history: [
+        { direction: "outbound", body: "Hi, what are you trying to fix or launch first?", sentAt: "2026-12-18T09:00:00.000Z", automated: false },
+        { direction: "inbound", body: "Thanks", sentAt: "2026-12-19T09:00:00.000Z", automated: false },
+      ],
+    },
+    classifyReply("Thanks"),
+  );
+  assert.doesNotMatch(repeated.body, /trying to fix or launch first/i);
+  assert.match(repeated.body, /come back to you shortly/i);
 });
 
 test("auto draft guard enforces lifecycle, escalation and email-block states", () => {

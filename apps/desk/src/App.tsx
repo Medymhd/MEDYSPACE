@@ -551,7 +551,7 @@ export default function App() {
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Array<{ id: string; direction: string; body: string; sentAt?: string }> | null>(null);
+  const [messages, setMessages] = useState<Array<{ id: string; direction: string; body: string; sentAt?: string; isAutomated?: boolean; automationKind?: string | null; automationReason?: string | null }> | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
   const [autopilot, setAutopilot] = useState<AutopilotActivity | null>(null);
   const [autopilotForm, setAutopilotForm] = useState<AutopilotPolicy | null>(null);
@@ -2741,10 +2741,27 @@ export default function App() {
                           )}
                           {(messages ?? []).map((m) => (
                             <div key={m.id} className={m.direction === "inbound" ? "bubble in" : "bubble out"}>
+                              {m.isAutomated && (
+                                <span className="small muted" style={{ display: "block", marginBottom: 4, fontWeight: 700 }}>
+                                  Automated {m.automationKind ? m.automationKind.replace(/_/g, " ") : "message"} · not a human reply
+                                </span>
+                              )}
                               <span style={{ whiteSpace: "pre-wrap" }}>{m.body}</span>
                             </div>
                           ))}
                         </div>
+                        {lead && (() => {
+                          const latestMessage = [...(messages ?? [])].sort((a, b) => String(a.sentAt ?? "").localeCompare(String(b.sentAt ?? ""))).slice(-1)[0];
+                          if (!latestMessage?.isAutomated) return null;
+                          return (
+                            <div className="card col" style={{ gap: 4 }}>
+                              <span className="kicker">No reply due</span>
+                              <span className="small muted">
+                                The latest inbound message is an automated acknowledgement / auto-reply (not a human response). It is kept here for transparency, is excluded from lead memory, and has not triggered a reply or draft.
+                              </span>
+                            </div>
+                          );
+                        })()}
                         {lead && (
                           <div className="memory-strip">
                             <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}>

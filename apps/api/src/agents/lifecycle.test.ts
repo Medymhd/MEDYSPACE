@@ -216,4 +216,20 @@ test("conversation state distinguishes awaiting reply from needs reply and falls
   assert.equal(legacy.awaitingReply, true);
   assert.equal(legacy.outboundSinceInbound, 1);
   assert.equal(legacy.lastOutboundSubject, "Legacy subject");
+
+  // Automated acknowledgement after outbound email must NOT count as a reply:
+  // the lead is still awaiting a human response and no reply draft is due.
+  const autoAck = await loadConversationState(
+    fakeDb([
+      { id: "m2", threadId: "t1", direction: "inbound", isAutomated: true, body: "Thank you for contacting Builders. Your reference number for this matter is 44127", sentAt: inboundAt },
+      { id: "m1", threadId: "t1", direction: "outbound", body: "Hello", sentAt },
+    ]),
+    "ws",
+    "l1",
+  );
+  assert.equal(autoAck.needsReply, false);
+  assert.equal(autoAck.awaitingReply, true);
+  assert.equal(autoAck.lastInboundAt, null);
+  assert.equal(autoAck.outboundSinceInbound, 1);
+  assert.equal(autoAck.lastAutomatedInboundAt?.getTime(), inboundAt.getTime());
 });

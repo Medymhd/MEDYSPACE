@@ -16,11 +16,13 @@ import type { PrismaClient } from "@prisma/client";
 import { logger } from "@app/observability";
 import { env } from "../env.js";
 import { verifySvixSignature } from "../integrations/svix.js";
-import { missingFields, receptionReplyDraft, scoreLead, type Qualification, type SenderIdentity } from "../agents/pipeline.js";
+import { missingFields, scoreLead, type Qualification, type SenderIdentity } from "../agents/pipeline.js";
 import { detectPersona } from "../agents/persona.js";
 import { loadProfile } from "../agents/profile.js";
 import { isEmailSuppressed, suppressEmail } from "../agents/suppression.js";
-import { classifyReply } from "../agents/conversation.js";
+import { classifyReply, draftConversationReply } from "../agents/conversation.js";
+import { detectAutomatedEmail } from "../agents/automatedEmail.js";
+import { loadConversationHistory } from "../agents/lifecycle.js";
 
 const log = logger({ svc: "email-events" });
 
@@ -79,13 +81,13 @@ function stripHtml(html: string): string {
 async function fetchReceivedEmail(input: {
   emailId: string;
   apiKey: string;
-}): Promise<{ text: string; subject: string }> {
+}): Promise<{ text: string; subject: string; headers: unknown }> {
   if (!input.apiKey) throw new Error("resend_key_missing");
   const res = await fetch(`https://api.resend.com/emails/receiving/${encodeURIComponent(input.emailId)}`, {
     headers: { authorization: `Bearer ${input.apiKey}` },
   });
   const body = (await res.json().catch(() => null)) as
-    | { text?: string | null; html?: string | null; subject?: string | null; message?: string; name?: string }
+    | { text?: string | null; html?: string | null; subject?: string | null; headers?: unknown; message?: string; name?: string }
     | null;
   if (!res.ok) {
     const detail = body?.message ?? body?.name ?? "";
@@ -94,7 +96,7 @@ async function fetchReceivedEmail(input: {
   if (!body) throw new Error("retrieve_received_empty");
   const rawText = (body.text ?? "").trim();
   const textBody = rawText || stripHtml(body.html ?? "");
-  return { text: textBody, subject: (body.subject ?? "").trim() };
+  return { text: textBody, subject: (body.subject ?? "").trim(), headers: body.headers ?? null };
 }
 
 async function handleDeliveryEvent(
@@ -173,11 +175,67 @@ async function handleReceivedEvent(
   // Read the sender's technical fluency from the reply so later drafts adapt:
   // owners get plain language, technical contacts can get specifics.
   const persona = detectPersona({ text: `${subject}\n${body}`, email: from.email, source: "Email inbound" });
+  const automated = detectAutomatedEmail({
+    fromEmail: from.email,
+    subject,
+    body,
+    headers: retrieved.headers ?? data.headers ?? null,
+  });
   const replyClass = classifyReply(body);
 
   let lead = await db.deskLead.findFirst({
     where: { workspaceId, email: { equals: from.email, mode: "insensitive" } },
   });
+
+  // Automated acknowledgements (support-desk ticket replies, out-of-office,
+  // bounces, bulk mail) are NOT human replies. Keep them visible in the Inbox
+  // label-only, but never mark the lead Replied, overwrite memory, reject
+  // scheduled drafts or generate a reply.
+  if (automated.automated) {
+    if (!lead) {
+      await db.agentRun.create({
+        data: {
+          workspaceId, verticalId: "desk", agentId: "reception", status: "done",
+          inputJson: { kind: "email.received", emailId, from: from.email, subject } as never,
+          outputJson: { summary: `Ignored automated email from ${from.email} (${automated.kind ?? "auto"}): no matching lead.`, automated: true, kind: automated.kind, reason: automated.reason } as never,
+          completedAt: now,
+        },
+      });
+      return { ignored: "automated_email_without_lead", automated: true, kind: automated.kind, reason: automated.reason };
+    }
+    let thread = await db.deskThread.findFirst({
+      where: { workspaceId, leadId: lead.id, channel: "email" },
+      orderBy: { lastActivityAt: "desc" },
+    });
+    if (!thread) {
+      thread = await db.deskThread.create({
+        data: { workspaceId, leadId: lead.id, channel: "email", subject, status: "open" },
+      });
+    }
+    const message = await db.deskMessage.create({
+      data: {
+        threadId: thread.id, direction: "inbound", channel: "email", body,
+        agentId: "reception", providerMessageId: emailId, sentAt: now,
+        isAutomated: true, automationKind: automated.kind, automationReason: automated.reason,
+      },
+    });
+    await db.deskThread.update({
+      where: { id: thread.id },
+      data: { lastActivityAt: now, ...(thread.subject ? {} : { subject }) },
+    });
+    await db.agentRun.create({
+      data: {
+        workspaceId, verticalId: "desk", agentId: "reception", status: "done",
+        inputJson: { kind: "email.received", emailId, leadId: lead.id, threadId: thread.id, from: from.email, automated: true } as never,
+        outputJson: {
+          summary: `Automated email from ${from.email} recorded (${automated.kind ?? "auto"}) — excluded from conversation state; no reply drafted.`,
+          automated: true, kind: automated.kind, reason: automated.reason, signals: automated.signals, draftId: null,
+        } as never,
+        completedAt: now,
+      },
+    });
+    return { leadId: lead.id, threadId: thread.id, messageId: message.id, draftId: null, automated: true, kind: automated.kind, reason: automated.reason };
+  }
 
   if (!lead) {
     const qualification: Qualification = {
@@ -281,11 +339,52 @@ async function handleReceivedEvent(
   if (!lead.optOut && !lead.demoted && !suppressed && lead.emailStatus !== "bounced" && lead.emailStatus !== "complained" && !replyClass.stop && !replyClass.suppress) {
     const field = missingFields(lead)[0] ?? null;
     const profile = await loadProfile(db, workspaceId);
-    const reply = receptionReplyDraft({
+    const facts = await db.workspaceFact.findMany({ where: { workspaceId, active: true }, orderBy: [{ kind: "asc" }, { title: "asc" }], take: 40 });
+    const qualification = (lead.qualificationJson ?? {}) as Qualification;
+    const recon = (typeof qualification.recon === "object" && qualification.recon !== null ? qualification.recon : {}) as Record<string, unknown>;
+    const findings = Array.isArray(recon.findings)
+      ? recon.findings
+          .filter((f): f is Record<string, unknown> => typeof f === "object" && f !== null)
+          .map((f) => ({
+            code: typeof f.code === "string" ? f.code : undefined,
+            title: typeof f.title === "string" ? f.title : undefined,
+            category: typeof f.category === "string" ? f.category : undefined,
+            severity: typeof f.severity === "string" ? f.severity : undefined,
+            plainImpact: typeof f.plainImpact === "string" ? f.plainImpact : undefined,
+            claim: typeof f.claim === "string" ? f.claim : undefined,
+          }))
+      : [];
+    const history = await loadConversationHistory(db, workspaceId, lead.id, { limit: 10 });
+    const reply = await draftConversationReply({
       business: lead.business,
-      subject,
-      field,
-      identity: { companyName: profile.companyName, signature: profile.signature, offers: profile.offers },
+      contactName: lead.contactName ?? null,
+      category: lead.category ?? null,
+      area: lead.area ?? null,
+      website: lead.website ?? null,
+      inboundSubject: subject,
+      inboundBody: body,
+      classification: replyClass,
+      nextQuestion: field?.question ?? null,
+      profile: {
+        companyName: profile.companyName,
+        description: profile.description,
+        offers: profile.offers,
+        website: profile.website,
+        signature: profile.signature,
+        bookingLink: profile.bookingLink,
+      },
+      facts: facts.map((f) => ({ kind: f.kind, title: f.title, body: f.body })),
+      evidence: Array.isArray(recon.evidenceClaims) ? recon.evidenceClaims.filter((c): c is string => typeof c === "string").slice(0, 8) : [],
+      findings,
+      offer: typeof recon.offer === "string" ? recon.offer : null,
+      rationale: typeof recon.rationale === "string" ? recon.rationale : null,
+      summary: typeof recon.summary === "string" ? recon.summary : null,
+      persona,
+      opportunityScore: typeof recon.opportunity === "number" ? recon.opportunity : null,
+      websiteScore: typeof recon.websiteScore === "number" ? recon.websiteScore : null,
+      accountTier: typeof recon.accountTier === "string" ? recon.accountTier : null,
+      history,
+      knownQualification: qualification as unknown as Record<string, unknown>,
     });
     draft = await db.deskDraft.create({
       data: {
