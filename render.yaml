@@ -79,7 +79,9 @@ services:
   # MedyDesk API (MEDYSPACE Desk + Reach). Standalone Desk/Reach service.
   # Mounts only the Desk product surface, no Velari routes, verticals,
   # websockets or STT. Shares the current database until the dedicated
-  # MedyDesk schema/database cutover. DNS: desk-api.medyspace.co.ke.
+  # MedyDesk schema/database cutover. Canonical DNS: api.medyspace.co.ke
+  # (CNAME switched here once verified; the old medyspace-api service can then
+  # be retired). Verify first via the Render URL before the DNS cutover.
   - type: web
     name: medyspace-desk-api
     runtime: node
@@ -101,11 +103,11 @@ services:
       - key: NODE_ENV
         value: production
       - key: PUBLIC_URL
-        value: https://desk-api.medyspace.co.ke
+        value: https://api.medyspace.co.ke
       - key: DEV_AUTH
         value: "false"
       - key: CORS_ORIGINS
-        value: https://desk.medyspace.co.ke
+        value: https://desk.medyspace.co.ke,https://medyspace.co.ke,https://www.medyspace.co.ke
       - key: DESK_ALLOWED_EMAILS
         value: medyspaces@gmail.com,hemedymhd@gmail.com
       - key: DATABASE_URL
