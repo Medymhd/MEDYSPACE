@@ -131,7 +131,33 @@ export function rankStarterCards<T extends RankableCard>(cards: T[], workspaceTe
   });
 
   scored.sort((a, b) => b.score - a.score || Number(b.card.opportunity ?? 0) - Number(a.card.opportunity ?? 0) || a.index - b.index);
-  return scored.slice(0, Math.max(0, limit)).map((entry) => entry.card);
+  if (wantedCategories.size <= 1) {
+    return scored.slice(0, Math.max(0, limit)).map((entry) => entry.card);
+  }
+  // Keep the shortlist varied across the matched customer categories instead
+  // of filling every slot with one high-scoring category.
+  const cap = Math.max(3, Math.ceil(Math.max(0, limit) / wantedCategories.size));
+  const picked: typeof scored = [];
+  const deferred: typeof scored = [];
+  const counts = new Map<string, number>();
+  for (const entry of scored) {
+    const category = String(entry.card.categoryGroup ?? "").toLowerCase();
+    if (wantedCategories.has(category) && (counts.get(category) ?? 0) >= cap) {
+      deferred.push(entry);
+      continue;
+    }
+    picked.push(entry);
+    counts.set(category, (counts.get(category) ?? 0) + 1);
+    if (picked.length >= limit) break;
+  }
+  if (picked.length < limit) {
+    for (const entry of deferred) {
+      picked.push(entry);
+      if (picked.length >= limit) break;
+    }
+  }
+  picked.sort((a, b) => b.score - a.score || Number(b.card.opportunity ?? 0) - Number(a.card.opportunity ?? 0) || a.index - b.index);
+  return picked.slice(0, Math.max(0, limit)).map((entry) => entry.card);
 }
 
 export interface StarterSeedResult {
