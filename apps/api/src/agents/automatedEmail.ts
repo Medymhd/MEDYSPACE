@@ -78,6 +78,8 @@ const STRONG_BODY: Array<{ label: string; weight: number; re: RegExp }> = [
   { label: "out_of_office", weight: 4, re: /\b(?:out of (?:the )?office|on (?:annual |medical |parental |maternity |sick )?leave|limited access to e-?mail|returning on|auto-?reply while)\b/i },
   { label: "delivery_failure", weight: 5, re: /\b(?:delivery status notification|undeliverable|mail delivery failed|message not delivered|address not found|550\s+5\.1\.1)\b/i },
   { label: "unsubscribe_footer", weight: 2, re: /\b(?:unsubscribe (?:from|here|using)|manage (?:your )?(?:preferences|subscription)|you are receiving this because)\b/i },
+  { label: "ticket_resolved", weight: 4, re: /\byour\s+(?:case|ticket|request|support\s+request|enquiry|inquiry|issue)\s+(?:has been|was)\s+(?:resolved|closed|completed)\b/i },
+  { label: "satisfaction_survey", weight: 4, re: /\b(?:please\s+rate\s+(?:our|your)\s+service|rate\s+(?:your|our)\s+(?:experience|service|support|interaction|visit)|how\s+(?:satisfied|would you rate)|customer\s+satisfaction\s+survey|quick\s+rating\s+helps|satisfaction\s+survey|tell us how we did)\b/i },
   { label: "thank_you_for_contacting", weight: 2, re: /\bthank you for contacting\b|\bthanks for contacting\b/i },
   { label: "thank_you_for_message", weight: 2, re: /\b(?:thank you|thanks) for your (?:email|message|enquiry|inquiry|request)\b/i },
   { label: "team_will_respond", weight: 1, re: /\b(?:a member of (?:our|the) team|our team|we|i)\s+will\s+(?:get back|respond|reply|be in touch)\b/i },
@@ -85,7 +87,8 @@ const STRONG_BODY: Array<{ label: string; weight: number; re: RegExp }> = [
 
 const STRONG_SUBJECT: Array<{ label: string; weight: number; re: RegExp }> = [
   { label: "subject_auto_reply", weight: 3, re: /\b(?:auto(?:matic)?[ -]?(?:reply|response)|out of (?:the )?office|out-of-office|\booo\b|autoresponder)\b/i },
-  { label: "subject_acknowledgement", weight: 3, re: /\b(?:we(?:'ve| have)? received|your (?:request|enquiry|inquiry|ticket|case)|ticket (?:created|received|opened)|reference (?:number|#)|auto-?ack)\b/i },
+  { label: "subject_acknowledgement", weight: 3, re: /\b(?:we(?:'ve| have)? received|your (?:request|enquiry|inquiry|ticket|case|support request)|ticket (?:created|received|opened)|reference (?:number|#)|auto-?ack)\b/i },
+  { label: "subject_case_resolved", weight: 3, re: /\byour\s+(?:case|ticket|request|issue)\s+(?:has been|was)\s+(?:resolved|closed|completed|updated)\b/i },
   { label: "subject_thank_you", weight: 1, re: /\b(?:thank you for contacting|thanks for contacting|thank you for your (?:email|message|enquiry|inquiry))/i },
 ];
 
@@ -154,6 +157,8 @@ export function detectAutomatedEmail(input: AutomatedEmailInput): AutomatedEmail
   // human saying they were away.
   if (signals.some((s) => s.includes("delivery_failure")) || signals.some((s) => s.startsWith("sender:mailer-daemon"))) kind = "bounce";
   else if (signals.includes("body:out_of_office")) kind = "out_of_office";
+  else if (signals.includes("body:unsubscribe_footer") || /^header:(?:precedence=(?:bulk|junk|list)|mailing-list)/.test(signals[0] ?? "")) kind = kind ?? "bulk";
+  else if (signals.some((s) => s.includes("satisfaction_survey") || s.includes("subject_case_resolved"))) kind = kind ?? "bulk";
   const automated = score >= 4;
   if (!automated) return { automated: false, kind: null, reason: null, signals, score };
   return {
