@@ -949,6 +949,9 @@ model ConceptProject {
   qaJson            Json      @default("{}") @map("qa_json")
   feedbackJson      Json      @default("{}") @map("feedback_json")
   previewHtml       String    @default("") @map("preview_html")
+  shareTokenHash    String?   @map("share_token_hash")
+  shareTokenIssuedAt DateTime? @map("share_token_issued_at") @db.Timestamptz
+  shareTokenExpiresAt DateTime? @map("share_token_expires_at") @db.Timestamptz
   approvedAt        DateTime? @map("approved_at") @db.Timestamptz
   approvedBy        String?   @map("approved_by")
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
@@ -957,6 +960,7 @@ model ConceptProject {
   @@index([workspaceId, createdAt])
   @@index([workspaceId, leadId])
   @@index([workspaceId, category])
+  @@index([shareTokenHash])
   @@map("concept_projects")
 }
 

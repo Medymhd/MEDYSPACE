@@ -64,6 +64,8 @@ import {
   conceptAssetUrl,
   conceptPreviewUrl,
   conceptRevisionPreviewUrl,
+  issueConceptShareLink,
+  revokeConceptShareLink,
   listConceptRevisions,
   reviseConceptProject,
   restoreConceptRevision,
@@ -586,6 +588,8 @@ export default function App() {
   const [conceptRevisionTier, setConceptRevisionTier] = useState("");
   const [conceptRevisionBusy, setConceptRevisionBusy] = useState<string | null>(null);
   const [conceptRevisions, setConceptRevisions] = useState<Record<string, ConceptRevision[]>>({});
+  const [conceptShareLinks, setConceptShareLinks] = useState<Record<string, string>>({});
+  const [conceptShareBusy, setConceptShareBusy] = useState<string | null>(null);
   const [scoreForm, setScoreForm] = useState({
     task: "concept.copy",
     provider: "groq",
@@ -1625,6 +1629,37 @@ export default function App() {
     const revisions = await listConceptRevisions(project.id);
     if (revisions) setConceptRevisions((prev) => ({ ...prev, [project.id]: revisions }));
     setNotice(`Restored version ${version} for ${project.business} as a new draft. Approval is required again.`);
+  }
+
+  async function onIssueConceptShareLink(project: ConceptProject) {
+    setConceptShareBusy(project.id);
+    const result = await issueConceptShareLink(project.id, 14);
+    setConceptShareBusy(null);
+    if (!result.shareUrl) {
+      setNotice(`Could not create client preview link (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    if (result.project) setConceptProjects((prev) => (prev ? prev.map((p) => (p.id === project.id ? result.project! : p)) : prev));
+    setConceptShareLinks((prev) => ({ ...prev, [project.id]: result.shareUrl! }));
+    try { await navigator.clipboard.writeText(result.shareUrl); } catch { /* clipboard may be blocked */ }
+    setNotice(`Client preview link for ${project.business} created and copied. Share it manually; it expires ${result.expiresAt ? shortDate(result.expiresAt) : "in 14 days"}. Nothing was sent automatically.`);
+  }
+
+  async function onRevokeConceptShareLink(project: ConceptProject) {
+    setConceptShareBusy(project.id);
+    const result = await revokeConceptShareLink(project.id);
+    setConceptShareBusy(null);
+    if (!result.project) {
+      setNotice(`Could not revoke client preview link (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    setConceptProjects((prev) => (prev ? prev.map((p) => (p.id === project.id ? result.project! : p)) : prev));
+    setConceptShareLinks((prev) => {
+      const next = { ...prev };
+      delete next[project.id];
+      return next;
+    });
+    setNotice(`Client preview link revoked for ${project.business}.`);
   }
 
   async function onSaveConceptScore(event: FormEvent) {
@@ -3964,6 +3999,22 @@ export default function App() {
                             </button>
                           )}
                         </div>
+                        {approved && (
+                          <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                            <button className="ghost" type="button" disabled={!live || conceptShareBusy === project.id} onClick={() => void onIssueConceptShareLink(project)}>
+                              {conceptShareBusy === project.id ? "Creating link…" : project.shareLinkActive ? "Regenerate client preview link" : "Create client preview link"}
+                            </button>
+                            {project.shareLinkActive && (
+                              <>
+                                <Pill tone="good">Share link active{project.shareLinkExpiresAt ? ` · expires ${shortDate(project.shareLinkExpiresAt)}` : ""}</Pill>
+                                <button className="ghost" type="button" disabled={!live || conceptShareBusy === project.id} onClick={() => void onRevokeConceptShareLink(project)}>Revoke link</button>
+                              </>
+                            )}
+                            {conceptShareLinks[project.id] && (
+                              <a className="small" href={conceptShareLinks[project.id]} target="_blank" rel="noreferrer">{conceptShareLinks[project.id]}</a>
+                            )}
+                          </div>
+                        )}
                         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                           <button className="ghost" type="button" disabled={!live || Boolean(conceptRevisionBusy)} onClick={() => setConceptRevisionFor(conceptRevisionFor === project.id ? null : project.id)}>
                             {conceptRevisionFor === project.id ? "Close revision" : "Revise concept"}
