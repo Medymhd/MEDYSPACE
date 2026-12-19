@@ -76,9 +76,10 @@ services:
       - key: OPENROUTER_MODEL
         value: google/gemma-4-31b-it:free
 
-  # Standalone Desk API (Phase 1 of the Desk extraction). Mounts only the Desk
-  # surface — no Velari routes, verticals, websockets or STT. Shares the current
-  # database until the dedicated schema move. DNS: desk-api.medyspace.co.ke.
+  # MedyDesk API (MEDYSPACE Desk + Reach). Standalone Desk/Reach service.
+  # Mounts only the Desk product surface, no Velari routes, verticals,
+  # websockets or STT. Shares the current database until the dedicated
+  # MedyDesk schema/database cutover. DNS: desk-api.medyspace.co.ke.
   - type: web
     name: medyspace-desk-api
     runtime: node
@@ -91,8 +92,9 @@ services:
       corepack enable &&
       corepack prepare pnpm@10.17.1 --activate &&
       pnpm install --frozen-lockfile --prod=false &&
-      pnpm --filter @app/api... build
-    startCommand: node apps/api/dist/deskServer.js
+      pnpm --filter @app/api exec prisma generate &&
+      pnpm --filter @app/medydesk-api... build
+    startCommand: node apps/medydesk-api/dist/deskServer.js
     envVars:
       - key: NODE_VERSION
         value: "22"
