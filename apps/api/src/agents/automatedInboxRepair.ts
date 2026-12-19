@@ -17,12 +17,19 @@ export interface AutomatedInboxRepairResult {
 }
 
 export async function repairAutomatedInbox(db: PrismaClient, workspaceId: string): Promise<AutomatedInboxRepairResult> {
-  const result: AutomatedInboxRepairResult = {
-    scanned: 0, flaggedMessages: 0, restoredLeads: 0, updatedThreads: 0, rejectedReplyDrafts: 0,
+  const result: AutomatedInboxRepairResult & { suppressedSystemLeads?: number } = {
+    scanned: 0, flaggedMessages: 0, restoredLeads: 0, updatedThreads: 0, rejectedReplyDrafts: 0, suppressedSystemLeads: 0,
   };
-  const threads = await db.deskThread.findMany({ where: { workspaceId }, select: { id: true } });
+  const threads = await db.deskThread.findMany({ where: { workspaceId }, select: { id: true, leadId: true } });
   const threadIds = threads.map((t) => t.id);
   if (!threadIds.length) return result;
+  const threadById = new Map(threads.map((t) => [t.id, t]));
+  const leadEmailById = new Map<string, string>();
+  const leadIdsForThreads = [...new Set(threads.map((t) => t.leadId).filter((id): id is string => Boolean(id)))];
+  if (leadIdsForThreads.length) {
+    const leads = await db.deskLead.findMany({ where: { workspaceId, id: { in: leadIdsForThreads } }, select: { id: true, email: true } });
+    for (const lead of leads) if (lead.email) leadEmailById.set(lead.id, lead.email);
+  }
   const inbound = await db.deskMessage.findMany({
     where: { threadId: { in: threadIds }, direction: "inbound", isAutomated: false },
     orderBy: { sentAt: "desc" },
@@ -32,7 +39,8 @@ export async function repairAutomatedInbox(db: PrismaClient, workspaceId: string
   result.scanned = inbound.length;
   const affectedThreadIds = new Set<string>();
   for (const msg of inbound) {
-    const detection = detectAutomatedEmail({ body: msg.body });
+    const leadId = threadById.get(msg.threadId)?.leadId ?? null;
+    const detection = detectAutomatedEmail({ body: msg.body, fromEmail: leadId ? leadEmailById.get(leadId) : null });
     if (!detection.automated) continue;
     await db.deskMessage.update({
       where: { id: msg.id },
@@ -77,6 +85,32 @@ export async function repairAutomatedInbox(db: PrismaClient, workspaceId: string
   for (const leadId of leadIds) {
     const lead = await db.deskLead.findFirst({ where: { id: leadId, workspaceId } });
     if (!lead) continue;
+    const email = String(lead.email ?? "").trim().toLowerCase();
+    const localPart = email.includes("@") ? email.split("@")[0] ?? "" : "";
+    const systemSender = /^(?:mailer-daemon|postmaster|bounces?|return|dsn)(?:[+._-].*)?$/.test(localPart)
+      || /^(?:no-?reply|do-?not-?reply|auto-?reply|autoresponder|notifications?|alerts?|system|mailer)(?:[+._-].*)?$/.test(localPart)
+      || /noreply|no-reply|donotreply|do-not-reply/.test(localPart);
+    if (systemSender) {
+      const openDrafts = await db.deskDraft.findMany({
+        where: { workspaceId, leadId, channel: "email", status: { in: ["pending", "approved"] } },
+        select: { id: true },
+      });
+      for (const draft of openDrafts) {
+        await db.deskDraft.update({ where: { id: draft.id }, data: { status: "rejected" } });
+        result.rejectedReplyDrafts += 1;
+      }
+      const qualification = (lead.qualificationJson && typeof lead.qualificationJson === "object"
+        ? lead.qualificationJson
+        : {}) as Record<string, unknown>;
+      const nextQualification = { ...qualification };
+      if (typeof nextQualification.lastMessage === "string" && detectAutomatedEmail({ body: nextQualification.lastMessage }).automated) delete nextQualification.lastMessage;
+      await db.deskLead.update({
+        where: { id: leadId },
+        data: { optOut: true, demoted: true, escalated: false, escalationReason: null, stage: "Lost", qualificationJson: nextQualification as never },
+      });
+      result.suppressedSystemLeads = (result.suppressedSystemLeads ?? 0) + 1;
+      continue;
+    }
     const [humanInbound, anyOutbound, automatedInbound] = await Promise.all([
       db.deskMessage.findFirst({
         where: { threadId: { in: threadIds }, direction: "inbound", isAutomated: false, thread: { leadId } },

@@ -33,9 +33,16 @@ test("headers, system senders, out-of-office and bounces are detected", () => {
   assert.equal(header.automated, true);
   assert.equal(header.kind, "auto_reply");
 
-  const sender = detectAutomatedEmail({ fromEmail: "no-reply@tickets.example", subject: "Received", body: "We got it." });
+  const sender = detectAutomatedEmail({ fromEmail: "noreply@tickets.example", subject: "Received", body: "We got it." });
   assert.equal(sender.automated, true);
   assert.equal(sender.kind, "system_sender");
+
+  const survey = detectAutomatedEmail({
+    fromEmail: "noreply@builders.example",
+    subject: "Your case has been resolved",
+    body: "PLEASE RATE OUR SERVICE\nYour quick rating helps us understand how to keep delighting you. 1 2 3 4 5",
+  });
+  assert.equal(survey.automated, true);
 
   const ooo = detectAutomatedEmail({ fromEmail: "owner@shop.example", subject: "Automatic reply: Website idea", body: "Thank you for your email. I am out of the office until Monday and have limited access to email." });
   assert.equal(ooo.automated, true);
