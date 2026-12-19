@@ -12,6 +12,7 @@ type Theme = "light" | "dark";
 
 interface Props {
   theme: Theme;
+  initialMode?: "start" | "signin";
   onToggleTheme: () => void;
   onSignedIn: (notice?: string) => Promise<void> | void;
   onPreview: () => void;
@@ -120,8 +121,8 @@ function Brand() {
   );
 }
 
-export default function Onboarding({ theme, onToggleTheme, onSignedIn, onPreview }: Props) {
-  const [mode, setMode] = useState<"start" | "analyzing" | "result" | "signin">("start");
+export default function Onboarding({ theme, initialMode = "start", onToggleTheme, onSignedIn, onPreview }: Props) {
+  const [mode, setMode] = useState<"start" | "analyzing" | "result" | "signin">(initialMode);
   const [website, setWebsite] = useState("");
   const [description, setDescription] = useState("");
   const [showDescription, setShowDescription] = useState(false);

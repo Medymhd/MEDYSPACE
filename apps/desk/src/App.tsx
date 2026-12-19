@@ -502,6 +502,7 @@ export default function App() {
   }, [theme]);
   const toggleTheme = () => setTheme((current) => (current === "dark" ? "light" : "dark"));
   const [demoMode, setDemoMode] = useState(false);
+  const [authMode, setAuthMode] = useState<"start" | "signin">("start");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [leads, setLeads] = useState<Lead[] | null>(null);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -1357,6 +1358,26 @@ export default function App() {
     setNotice("Signed in. Showing live Desk data.");
   }
 
+  function signOutToLogin() {
+    clearSession();
+    setSession(false);
+    setDemoMode(false);
+    setAuthMode("signin");
+    setScreen("pipeline");
+    setMobileNavOpen(false);
+    setLeads(null);
+    setThreads(null);
+    setDrafts(null);
+    setReconCards(null);
+    setSocialPosts(null);
+    setSocialAccounts(null);
+    setFacts(null);
+    setNotes(null);
+    setRuns(null);
+    setSelectedLeadId(null);
+    setNotice(null);
+  }
+
   async function onStartEditDraft(draft: Draft) {
     setEditingDraftId(draft.id);
     setEditSubject(draft.subject ?? "");
@@ -1989,15 +2010,21 @@ export default function App() {
   if (apiEnabled() && !session && !demoMode) {
     return (
       <Onboarding
+        key={authMode}
         theme={theme}
+        initialMode={authMode}
         onToggleTheme={toggleTheme}
         onSignedIn={async (message) => {
           setSession(true);
           setDemoMode(false);
+          setAuthMode("start");
           await load();
           if (message) setNotice(message);
         }}
-        onPreview={() => setDemoMode(true)}
+        onPreview={() => {
+          setAuthMode("start");
+          setDemoMode(true);
+        }}
       />
     );
   }
@@ -2076,6 +2103,11 @@ export default function App() {
         <div className="foot small muted">
           <div>v0.1.0</div>
           <div>{live ? "Live data" : "Preview data"}</div>
+          {apiEnabled() && getToken() && (
+            <button className="ghost sidebar-signout" type="button" onClick={signOutToLogin}>
+              Sign out
+            </button>
+          )}
         </div>
         <div className="mobile-nav">
           {PRIMARY_NAV.map((item) => (
@@ -2098,7 +2130,12 @@ export default function App() {
           <div className="mobile-sheet" role="dialog" aria-label="All sections" onClick={(e) => e.stopPropagation()}>
             <div className="mobile-sheet-head">
               <b>All sections</b>
-              <button className="ghost" type="button" onClick={() => setMobileNavOpen(false)}>Close</button>
+              <div className="row" style={{ gap: 8 }}>
+                {apiEnabled() && getToken() && (
+                  <button className="ghost" type="button" onClick={signOutToLogin}>Sign out</button>
+                )}
+                <button className="ghost" type="button" onClick={() => setMobileNavOpen(false)}>Close</button>
+              </div>
             </div>
             {NAV_GROUPS.map((group) => (
               <div className="mobile-sheet-group" key={group.label}>
@@ -2124,10 +2161,27 @@ export default function App() {
         <div className="content-inner">
           <div className="fd-topline">
             <span className="kicker">MEDYSPACE Desk</span>
-            <div className="row" style={{ gap: 8 }}>
+            <div className="row desk-topline-actions">
               <span className="small muted">
                 {live ? "Connected" : apiEnabled() ? "Preview data · not signed in" : "Preview data · API URL not set"}
               </span>
+              {apiEnabled() && getToken() && (
+                <button className="ghost desk-signout" type="button" onClick={signOutToLogin}>
+                  Sign out
+                </button>
+              )}
+              {apiEnabled() && !getToken() && (
+                <button
+                  className="ghost desk-signout"
+                  type="button"
+                  onClick={() => {
+                    setDemoMode(false);
+                    setAuthMode("signin");
+                  }}
+                >
+                  Sign in
+                </button>
+              )}
               <ThemeToggle theme={theme} onToggle={toggleTheme} />
             </div>
           </div>
@@ -4975,22 +5029,7 @@ export default function App() {
                       <button
                         className="ghost"
                         type="button"
-                        onClick={() => {
-                          clearSession();
-                          setSession(false);
-                          setDemoMode(false);
-                          setLeads(null);
-                          setThreads(null);
-                          setDrafts(null);
-                          setReconCards(null);
-                          setSocialPosts(null);
-                          setSocialAccounts(null);
-                          setFacts(null);
-                          setNotes(null);
-                          setRuns(null);
-                          setSelectedLeadId(null);
-                          setNotice("Signed out.");
-                        }}
+                        onClick={signOutToLogin}
                       >
                         Sign out
                       </button>
