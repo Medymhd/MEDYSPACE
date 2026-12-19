@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
-import { analyzeBusiness } from "../onboarding/analyze.js";
+import { analyzeBusiness, inferBusinessNameFromUrl } from "../onboarding/analyze.js";
+import { seedStarterProspects } from "../onboarding/starterProspects.js";
 
 type Json = Record<string, unknown>;
 
@@ -41,7 +42,7 @@ function filesOf(value: unknown): Array<{ filename: string; mimeType?: string; b
     .filter((f): f is { filename: string; mimeType?: string; base64: string } => Boolean(f));
 }
 
-export function onboardingRoutes(app: FastifyInstance, _db: PrismaClient): void {
+export function onboardingRoutes(app: FastifyInstance, db: PrismaClient): void {
   /**
    * Public onboarding analysis: website URL, description and/or up to 3
    * poster/flyer/PDF uploads. No account is created and nothing is sent.
@@ -69,16 +70,50 @@ export function onboardingRoutes(app: FastifyInstance, _db: PrismaClient): void 
       return reply.send({ analysis });
     } catch (error) {
       const code = String((error as Error)?.message ?? error);
+      const detectedName = website ? inferBusinessNameFromUrl(website) : "";
       if (code === "invalid_url") {
         return reply.status(400).send({ error: "invalid_url", hint: "Enter a valid public website address, e.g. yourbusiness.co.ke." });
       }
       if (code === "source_required" || code === "no_readable_sources") {
         return reply.status(422).send({ error: "no_readable_sources", hint: "We could not read enough from those sources. Add a short description of what you sell." });
       }
+      if (code === "website_blocked") {
+        return reply.status(422).send({
+          error: "website_blocked",
+          hint: `${website || "That website"} has a security check that blocked automatic reading. Add one sentence about what you sell or upload a screenshot/PDF and we'll continue.`,
+          website,
+          ...(detectedName ? { detectedName } : {}),
+        });
+      }
       if (code.startsWith("website_")) {
-        return reply.status(422).send({ error: "website_unreadable", hint: "That website could not be read. Check the address or upload a poster/PDF instead." });
+        return reply.status(422).send({
+          error: "website_unreadable",
+          hint: `We could not read ${website || "that website"} automatically. Add a short description or upload a screenshot/PDF and we'll continue.`,
+          website,
+          ...(detectedName ? { detectedName } : {}),
+        });
       }
       return reply.status(500).send({ error: "analysis_failed", hint: "Something went wrong while reading your business. Please try again." });
+    }
+  });
+
+  /**
+   * Starter prospect search for a workspace. Ranks the shared screened
+   * Recon Card inventory against this workspace's profile/ICP and copies a
+   * shortlist into the workspace. Idempotent: only fills up to the limit.
+   */
+  app.post("/v1/desk/find-prospects", async (req, reply) => {
+    const body = bodyOf(req);
+    const query = (req.query ?? {}) as Json;
+    const workspaceId = text(query.workspaceId, 120) || text(body.workspaceId, 120);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const limitRaw = Number(body.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(50, Math.floor(limitRaw)) : 20;
+    try {
+      const result = await seedStarterProspects(db, workspaceId, { limit });
+      return reply.send({ ok: true, ...result });
+    } catch {
+      return reply.status(500).send({ error: "prospect_search_failed", hint: "Could not search the starter prospect inventory right now. Please try again." });
     }
   });
 }

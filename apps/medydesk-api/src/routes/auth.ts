@@ -8,6 +8,7 @@ import { env } from "../env.js";
 import { hashPassword, passwordProblem, verifyPassword } from "../password.js";
 import { saveProfile } from "../agents/profile.js";
 import { playbookConfigFromAnalysis, type OnboardingIcp, type OnboardingSegment } from "../onboarding/analyze.js";
+import { seedStarterProspects } from "../onboarding/starterProspects.js";
 
 const ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 const attempts = new Map<string, { count: number; resetAt: number }>();
@@ -117,16 +118,19 @@ export function authRoutes(app: FastifyInstance, db: PrismaClient): void {
 
   /** Self-serve workspace creation after the public onboarding analysis. */
   app.post("/v1/auth/signup", async (req, reply) => {
-    if (rateLimited(clientKey(req, "signup"), 8)) {
-      return reply.status(429).send({ error: "too_many_attempts", hint: "Please wait a few minutes and try again." });
-    }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const email = emailOf(body.email);
+    if (rateLimited(clientKey(req, "signup-ip"), 30)) {
+      return reply.status(429).send({ error: "too_many_attempts", hint: "Please wait a few minutes and try again." });
+    }
+    if (email && rateLimited(`signup-email:${email}`, 8)) {
+      return reply.status(429).send({ error: "too_many_attempts", hint: "Please wait a few minutes and try again." });
+    }
     const password = typeof body.password === "string" ? body.password : "";
     const displayName = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 120) : "";
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return reply.status(400).send({ error: "invalid_email" });
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return reply.status(400).send({ error: "invalid_email", hint: "Enter a valid email address." });
     const problem = passwordProblem(password);
-    if (problem) return reply.status(400).send({ error: problem });
+    if (problem) return reply.status(400).send({ error: "weak_password", hint: `${problem.charAt(0).toUpperCase()}${problem.slice(1)}.` });
 
     const existing = await db.user.findUnique({ where: { email } });
     if (existing) return reply.status(409).send({ error: "account_exists", hint: "Sign in with that email instead." });
@@ -202,6 +206,8 @@ export function authRoutes(app: FastifyInstance, db: PrismaClient): void {
       }
     }
 
+    const starterSeed = await seedStarterProspects(db, workspaceId).catch(() => null);
+
     await writeAudit(db, {
       workspaceId,
       actorType: "user",
@@ -214,6 +220,7 @@ export function authRoutes(app: FastifyInstance, db: PrismaClient): void {
     return reply.status(201).send({
       token: issueToken(user.id),
       workspaceId,
+      starterProspects: starterSeed?.added ?? 0,
       user: { id: user.id, email: user.email, displayName: user.displayName },
     });
   });

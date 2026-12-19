@@ -15,6 +15,7 @@ import {
   draftLeadEmail,
   draftProfileFromWebsite,
   draftSocialPost,
+  findProspects,
   generateConceptProject,
   generateContract,
   generateQuotation,
@@ -571,6 +572,7 @@ export default function App() {
   const [cardSearch, setCardSearch] = useState("");
   const [cardSearchApplied, setCardSearchApplied] = useState("");
   const [cardsBusy, setCardsBusy] = useState(false);
+  const [findingProspects, setFindingProspects] = useState(false);
   const [loadingMoreCards, setLoadingMoreCards] = useState(false);
   const [batchCount, setBatchCount] = useState(10);
   const [batchBusy, setBatchBusy] = useState<{ done: number; total: number; current: string } | null>(null);
@@ -742,7 +744,10 @@ export default function App() {
     }
     setReconQueue(rq);
     setProfile(pr);
-    if (pr) setProfileForm(profileToForm(pr));
+    if (pr) {
+      setProfileForm(profileToForm(pr));
+      if (pr.website) setWebsiteInput((current) => current || pr.website || "");
+    }
     setPlaybooks(pb);
     setTemplates(pt);
     setLoading(false);
@@ -912,6 +917,31 @@ export default function App() {
     if (freshQueue) setReconQueue(freshQueue);
     setCardsBusy(false);
     setNotice("Candidates refreshed.");
+  }
+
+  async function onFindProspects() {
+    if (!apiEnabled() || !getToken()) {
+      setNotice("Sign in to find prospects.");
+      return;
+    }
+    setFindingProspects(true);
+    const result = await findProspects(20);
+    setFindingProspects(false);
+    if (!result.ok) {
+      setNotice(result.hint || "Could not search for prospects right now. Please try again.");
+      return;
+    }
+    setScreen("candidates");
+    await fetchCardPage({ q: cardSearchApplied, sort: cardSort, tier: cardTier, keepPane: true });
+    const freshQueue = await getReconQueue();
+    if (freshQueue) setReconQueue(freshQueue);
+    if (result.added) {
+      setNotice(`Added ${result.added} starter prospect${result.added === 1 ? "" : "s"} matched to your business.`);
+    } else if (result.total) {
+      setNotice(`Your candidate shortlist is ready with ${result.total} prospect${result.total === 1 ? "" : "s"}.`);
+    } else {
+      setNotice("No starter prospects are available yet. Try again after more screening runs.");
+    }
   }
 
   async function onChangeSort(next: ReconCardSort) {
@@ -2205,21 +2235,36 @@ export default function App() {
                 </div>
               </div>
 
-              {live && leads && leads.length === 0 && profile && (
-                <div className="card welcome-card">
-                  <div className="col" style={{ gap: 6 }}>
-                    <span className="kicker">Workspace ready</span>
-                    <h2 className="welcome-title">Find your first clients for {profile.companyName && profile.companyName !== "Your business" ? profile.companyName : "your business"}.</h2>
-                    <p className="small muted" style={{ margin: 0 }}>
-                      Your business profile and tailored outbound playbook are saved. Review the profile, then screen candidates to start building your list.
-                    </p>
+              {live && leads && leads.length === 0 && profile && (() => {
+                const matchedCount = reconCards?.length ?? 0;
+                return (
+                  <div className="card welcome-card">
+                    <div className="col" style={{ gap: 6 }}>
+                      <span className="kicker">{matchedCount > 0 ? "Starter shortlist ready" : "Workspace ready"}</span>
+                      <h2 className="welcome-title">
+                        {matchedCount > 0
+                          ? `${matchedCount} starter prospect${matchedCount === 1 ? "" : "s"} ready for ${profile.companyName && profile.companyName !== "Your business" ? profile.companyName : "your business"}.`
+                          : `Find your first clients for ${profile.companyName && profile.companyName !== "Your business" ? profile.companyName : "your business"}.`}
+                      </h2>
+                      <p className="small muted" style={{ margin: 0 }}>
+                        {matchedCount > 0
+                          ? "We matched public businesses to your profile and saved them as candidates. Review the shortlist, promote the best fits to Pipeline, then prepare drafts for your approval."
+                          : "Your business profile and tailored outbound playbook are saved. Find a starter shortlist matched to your profile, or review the profile first."}
+                      </p>
+                    </div>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      {matchedCount > 0 ? (
+                        <button className="primary" type="button" onClick={() => setScreen("candidates")}>Review starter prospects</button>
+                      ) : (
+                        <button className="primary" type="button" disabled={findingProspects} onClick={() => void onFindProspects()}>
+                          {findingProspects ? "Searching…" : "Find my first prospects"}
+                        </button>
+                      )}
+                      <button className="ghost" type="button" onClick={() => setScreen("brand")}>Review business profile</button>
+                    </div>
                   </div>
-                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                    <button className="primary" type="button" onClick={() => setScreen("candidates")}>Screen candidates</button>
-                    <button className="ghost" type="button" onClick={() => setScreen("brand")}>Review business profile</button>
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               <div className="fd-grid">
                 <div className="card stat"><span className="label">Leads</span><span className="value">{stats?.leads ?? shownLeads.length}</span></div>
@@ -2622,6 +2667,9 @@ export default function App() {
                     <button className="ghost" type="button" onClick={() => void onRefreshCards()} disabled={cardsBusy}>
                       Refresh
                     </button>
+                    <button className="primary" type="button" onClick={() => void onFindProspects()} disabled={findingProspects || cardsBusy}>
+                      {findingProspects ? "Searching…" : "Find prospects"}
+                    </button>
                   </form>
                   <div className="candidate-toolbar">
                     <label className="sort-field">
@@ -2710,14 +2758,31 @@ export default function App() {
                 <div className="card"><div className="empty">Sign in with the API connected to load screened Recon Cards.</div></div>
               )}
               {reconCards && reconCards.length === 0 && (
-                <div className="card">
-                  <div className="empty">
-                    {cardSearchApplied
-                      ? `No candidates match “${cardSearchApplied}”. Try a different name or clear the search.`
-                      : reconTotal > 0
-                        ? "No candidates on this page."
-                        : "No Recon Cards imported yet. Run the passive recon worker and import its batch to the API with the cron key."}
-                  </div>
+                <div className="card col" style={{ gap: 10 }}>
+                  {cardSearchApplied || reconTotal > 0 ? (
+                    <div className="empty">
+                      {cardSearchApplied
+                        ? `No candidates match “${cardSearchApplied}”. Try a different name or clear the search.`
+                        : "No candidates on this page."}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="col" style={{ gap: 4 }}>
+                        <b>No candidates yet.</b>
+                        <span className="small muted">
+                          Find starter prospects matched to your business profile, or relax the tier filter to see all saved candidates.
+                        </span>
+                      </div>
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <button className="primary" type="button" disabled={findingProspects} onClick={() => void onFindProspects()}>
+                          {findingProspects ? "Searching…" : "Find prospects"}
+                        </button>
+                        {cardTier !== "all" && (
+                          <button className="ghost" type="button" onClick={() => void onChangeTier("all")}>Show all tiers</button>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 

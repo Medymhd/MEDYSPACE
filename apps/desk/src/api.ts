@@ -197,7 +197,10 @@ export interface OnboardingInput {
 /** Public onboarding analysis ? no session required, nothing is sent. */
 export async function analyzeOnboarding(
   input: OnboardingInput,
-): Promise<{ ok: true; analysis: OnboardingAnalysis } | { ok: false; error: string; hint?: string }> {
+): Promise<
+  | { ok: true; analysis: OnboardingAnalysis }
+  | { ok: false; error: string; hint?: string; website?: string; detectedName?: string }
+> {
   if (!API_URL) return { ok: false, error: "api_not_configured" };
   try {
     const res = await fetch(`${API_URL}/v1/onboarding/analyze`, {
@@ -205,8 +208,22 @@ export async function analyzeOnboarding(
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
     });
-    const data = (await res.json().catch(() => ({}))) as { analysis?: OnboardingAnalysis; error?: string; hint?: string };
-    if (!res.ok || !data.analysis) return { ok: false, error: data.error ?? `http_${res.status}`, ...(data.hint ? { hint: data.hint } : {}) };
+    const data = (await res.json().catch(() => ({}))) as {
+      analysis?: OnboardingAnalysis;
+      error?: string;
+      hint?: string;
+      website?: string;
+      detectedName?: string;
+    };
+    if (!res.ok || !data.analysis) {
+      return {
+        ok: false,
+        error: data.error ?? `http_${res.status}`,
+        ...(data.hint ? { hint: data.hint } : {}),
+        ...(data.website ? { website: data.website } : {}),
+        ...(data.detectedName ? { detectedName: data.detectedName } : {}),
+      };
+    }
     return { ok: true, analysis: data.analysis };
   } catch {
     return { ok: false, error: "network_error", hint: "Check your connection and try again." };
@@ -225,7 +242,9 @@ export interface SignUpInput {
 }
 
 /** Self-serve sign-up after onboarding; stores the session token for the PWA. */
-export async function signUp(input: SignUpInput): Promise<{ ok: true } | { ok: false; error: string; hint?: string }> {
+export async function signUp(
+  input: SignUpInput,
+): Promise<{ ok: true; starterProspects?: number } | { ok: false; error: string; hint?: string }> {
   if (!API_URL) return { ok: false, error: "api_not_configured" };
   try {
     const res = await fetch(`${API_URL}/v1/auth/signup`, {
@@ -233,13 +252,38 @@ export async function signUp(input: SignUpInput): Promise<{ ok: true } | { ok: f
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
     });
-    const data = (await res.json().catch(() => ({}))) as { token?: string; workspaceId?: string; error?: string; hint?: string };
+    const data = (await res.json().catch(() => ({}))) as {
+      token?: string;
+      workspaceId?: string;
+      starterProspects?: number;
+      error?: string;
+      hint?: string;
+    };
     if (!res.ok || !data.token || !data.workspaceId) {
       return { ok: false, error: data.error ?? `http_${res.status}`, ...(data.hint ? { hint: data.hint } : {}) };
     }
     localStorage.setItem(TOKEN_KEY, data.token);
     localStorage.setItem(WORKSPACE_KEY, data.workspaceId);
-    return { ok: true };
+    return { ok: true, ...(typeof data.starterProspects === "number" ? { starterProspects: data.starterProspects } : {}) };
+  } catch {
+    return { ok: false, error: "network_error", hint: "Check your connection and try again." };
+  }
+}
+
+/** Runs the workspace's starter prospect search and refreshes from the shared inventory. */
+export async function findProspects(limit = 20): Promise<{ ok: boolean; added?: number; total?: number; error?: string; hint?: string }> {
+  if (!API_URL) return { ok: false, error: "api_not_configured" };
+  const token = getToken();
+  if (!token) return { ok: false, error: "unauthorized" };
+  try {
+    const res = await fetch(`${API_URL}/v1/desk/find-prospects`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ workspaceId: ws(), limit }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; added?: number; total?: number; error?: string; hint?: string };
+    if (!res.ok || !data.ok) return { ok: false, error: data.error ?? `http_${res.status}`, ...(data.hint ? { hint: data.hint } : {}) };
+    return { ok: true, added: data.added ?? 0, total: data.total };
   } catch {
     return { ok: false, error: "network_error", hint: "Check your connection and try again." };
   }

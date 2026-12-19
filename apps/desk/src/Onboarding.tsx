@@ -12,7 +12,7 @@ type Theme = "light" | "dark";
 
 interface Props {
   theme: Theme;
-  initialMode?: "start" | "signin";
+  initialMode?: "start" | "signin" | "signup";
   onToggleTheme: () => void;
   onSignedIn: (notice?: string) => Promise<void> | void;
   onPreview: () => void;
@@ -122,7 +122,7 @@ function Brand() {
 }
 
 export default function Onboarding({ theme, initialMode = "start", onToggleTheme, onSignedIn, onPreview }: Props) {
-  const [mode, setMode] = useState<"start" | "analyzing" | "result" | "signin">(initialMode);
+  const [mode, setMode] = useState<"start" | "analyzing" | "result" | "signin" | "signup">(initialMode);
   const [website, setWebsite] = useState("");
   const [description, setDescription] = useState("");
   const [showDescription, setShowDescription] = useState(false);
@@ -137,6 +137,7 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
   const [signupName, setSignupName] = useState("");
   const [signupEmail, setSignupEmail] = useState("");
   const [signupPassword, setSignupPassword] = useState("");
+  const [signupWebsite, setSignupWebsite] = useState("");
   const [signupBusy, setSignupBusy] = useState(false);
   const [signupError, setSignupError] = useState<string | null>(null);
 
@@ -201,6 +202,17 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
       ...(files.length ? { files: files.map((f) => ({ filename: f.name, mimeType: f.mimeType, base64: f.base64 })) } : {}),
     });
     if (!result.ok) {
+      if (result.error === "website_blocked" || result.error === "website_unreadable") {
+        setError(
+          result.hint ||
+            "We could not read that website automatically because it has a security check. Add one sentence about what you sell or upload a screenshot/PDF and we'll continue.",
+        );
+        if (result.detectedName && !signupBusiness.trim()) setSignupBusiness(result.detectedName);
+        setShowDescription(true);
+        setMode("start");
+        window.setTimeout(() => document.getElementById("ob-description")?.focus(), 80);
+        return;
+      }
       setMode("start");
       const map: Record<string, string> = {
         no_readable_sources: "We could not read enough from those sources. Add a short description of what you sell.",
@@ -217,6 +229,22 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
     setSignupBusiness(result.analysis.profile.companyName && result.analysis.profile.companyName !== "Your business" ? result.analysis.profile.companyName : "");
     setMode("result");
     window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function signupErrorMessage(result: { error: string; hint?: string }): string {
+    if (result.hint) return result.hint;
+    const messages: Record<string, string> = {
+      account_exists: "An account already exists for that email. Sign in instead.",
+      invalid_email: "Enter a valid email address.",
+      too_many_attempts: "Too many attempts — please wait a few minutes and try again.",
+      network_error: "Network error — check your connection and try again.",
+      api_not_configured: "Account creation is not configured on this build.",
+    };
+    if (/password/i.test(result.error)) {
+      const text = result.error.replace(/^password\s+/i, "Password ");
+      return `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`;
+    }
+    return messages[result.error] || "Could not create the workspace. Please try again.";
   }
 
   async function onSignup(event: FormEvent) {
@@ -244,16 +272,44 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
     });
     setSignupBusy(false);
     if (!result.ok) {
-      const messages: Record<string, string> = {
-        account_exists: "An account already exists for that email. Sign in instead.",
-        invalid_email: "Enter a valid email address.",
-        too_many_attempts: "Too many attempts — please wait a few minutes and try again.",
-        network_error: "Network error — check your connection and try again.",
-      };
-      setSignupError(result.hint || messages[result.error] || "Could not create the workspace. Please try again.");
+      setSignupError(signupErrorMessage(result));
       return;
     }
-    await onSignedIn(`Workspace ready for ${analysis.profile.companyName}. Your tailored outbound playbook is set up.`);
+    const prospects = result.starterProspects ? ` We added ${result.starterProspects} starter prospects matched to your ideal clients.` : "";
+    await onSignedIn(`Workspace ready for ${signupBusiness.trim()}.${prospects}`);
+  }
+
+  async function onCreateAccount(event: FormEvent) {
+    event.preventDefault();
+    if (!signupBusiness.trim()) {
+      setSignupError("Add your business name so we can set up the workspace.");
+      return;
+    }
+    if (!signupEmail.trim() || !signupPassword) {
+      setSignupError("Enter your email and a password to create the workspace.");
+      return;
+    }
+    setSignupBusy(true);
+    setSignupError(null);
+    const website = signupWebsite.trim();
+    const result = await signUp({
+      email: signupEmail.trim(),
+      password: signupPassword,
+      ...(signupName.trim() ? { displayName: signupName.trim() } : {}),
+      workspaceName: signupBusiness.trim(),
+      ...(website ? { website } : {}),
+      profile: {
+        companyName: signupBusiness.trim(),
+        ...(website ? { website } : {}),
+      },
+    });
+    setSignupBusy(false);
+    if (!result.ok) {
+      setSignupError(signupErrorMessage(result));
+      return;
+    }
+    const prospects = result.starterProspects ? ` We added ${result.starterProspects} starter prospects matched to your business.` : "";
+    await onSignedIn(`Workspace ready for ${signupBusiness.trim()}.${prospects}`);
   }
 
   async function onSignIn(event: FormEvent) {
@@ -298,9 +354,31 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
       <Brand />
       <div className="ob-nav-actions">
         <ThemeButton theme={theme} onToggle={onToggleTheme} />
-        {mode === "signin" ? (
-          <button className="ob-text-btn" type="button" onClick={() => { resetToStart(); }}>
-            Get started
+        {mode === "signup" ? (
+          <button
+            className="ob-text-btn"
+            type="button"
+            onClick={() => {
+              setMode("signin");
+              setSignupError(null);
+              setSigninError(null);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+          >
+            Sign in
+          </button>
+        ) : mode === "signin" ? (
+          <button
+            className="ob-text-btn"
+            type="button"
+            onClick={() => {
+              setMode("signup");
+              setSigninError(null);
+              setSignupError(null);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+          >
+            Create account
           </button>
         ) : (
           <button
@@ -319,6 +397,70 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
       </div>
     </header>
   );
+
+  if (mode === "signup") {
+    return (
+      <div className="ob-page">
+        {nav}
+        <main className="ob-auth-wrap">
+          <form className="ob-auth-card" onSubmit={onCreateAccount}>
+            <span className="ob-eyebrow">Create your workspace</span>
+            <h1 className="ob-serif">Start with your business basics.</h1>
+            <p className="ob-sub">Create your account now. You can add a website, poster or PDF inside your workspace to finish your profile and find starter prospects.</p>
+            {signupError && <div className="ob-error" role="alert">{signupError}</div>}
+            {signupError && /already exists|sign in/i.test(signupError) && (
+              <button
+                className="ob-link-btn"
+                type="button"
+                onClick={() => {
+                  setSigninEmail(signupEmail.trim());
+                  setSigninError(null);
+                  setSignupError(null);
+                  setMode("signin");
+                }}
+              >
+                Sign in with {signupEmail.trim() || "this email"}
+              </button>
+            )}
+            <label className="ob-field">
+              <span>Business name</span>
+              <input value={signupBusiness} onChange={(e) => setSignupBusiness(e.target.value)} placeholder="e.g. Tidy Touch" autoComplete="organization" required />
+            </label>
+            <label className="ob-field">
+              <span>Your name</span>
+              <input value={signupName} onChange={(e) => setSignupName(e.target.value)} placeholder="e.g. Jane Wanjiku" autoComplete="name" />
+            </label>
+            <label className="ob-field">
+              <span>Work email</span>
+              <input type="email" value={signupEmail} onChange={(e) => setSignupEmail(e.target.value)} placeholder="you@yourbusiness.co.ke" autoComplete="email" required />
+            </label>
+            <label className="ob-field">
+              <span>Password</span>
+              <input type="password" value={signupPassword} onChange={(e) => setSignupPassword(e.target.value)} placeholder="At least 8 characters" autoComplete="new-password" minLength={8} required />
+            </label>
+            <label className="ob-field">
+              <span>Website (optional)</span>
+              <input value={signupWebsite} onChange={(e) => setSignupWebsite(e.target.value)} placeholder="yourbusiness.co.ke" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+            </label>
+            <button className="ob-primary ob-primary--wide" type="submit" disabled={signupBusy}>
+              {signupBusy ? "Creating workspace…" : "Create account"}
+              {!signupBusy && <span aria-hidden="true">→</span>}
+            </button>
+            <button className="ob-link-btn" type="button" onClick={() => { setMode("signin"); setSignupError(null); setSigninError(null); }}>
+              Already have an account? Sign in
+            </button>
+            <button className="ob-ghost ob-ghost--wide" type="button" onClick={onPreview}>
+              Preview demo data instead
+            </button>
+          </form>
+        </main>
+        <footer className="ob-footer">
+          <span>MEDYSPACE Desk</span>
+          <span>No card required. You approve every email before anything sends.</span>
+        </footer>
+      </div>
+    );
+  }
 
   if (mode === "signin") {
     return (
@@ -341,6 +483,9 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
             <button className="ob-primary ob-primary--wide" type="submit" disabled={signinBusy}>
               {signinBusy ? "Signing in…" : "Sign in"}
               {!signinBusy && <span aria-hidden="true">→</span>}
+            </button>
+            <button className="ob-link-btn" type="button" onClick={() => { setMode("signup"); setSigninError(null); setSignupError(null); }}>
+              New here? Create an account
             </button>
             <button className="ob-link-btn" type="button" onClick={() => { resetToStart(); }}>
               ← Back to getting started
@@ -531,6 +676,20 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
                   Save this profile and playbook to <b>{profile.companyName}</b>. You&apos;ll review every draft before it sends.
                 </p>
                 {signupError && <div className="ob-error" role="alert">{signupError}</div>}
+                {signupError && /already exists|sign in/i.test(signupError) && (
+                  <button
+                    className="ob-link-btn"
+                    type="button"
+                    onClick={() => {
+                      setSigninEmail(signupEmail.trim());
+                      setSigninError(null);
+                      setSignupError(null);
+                      setMode("signin");
+                    }}
+                  >
+                    Sign in with {signupEmail.trim() || "this email"}
+                  </button>
+                )}
                 <form className="ob-signup-form" onSubmit={onSignup}>
                   <label className="ob-field">
                     <span>Business name</span>
@@ -549,7 +708,7 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
                     <input type="password" value={signupPassword} onChange={(e) => setSignupPassword(e.target.value)} placeholder="At least 8 characters" autoComplete="new-password" minLength={8} required />
                   </label>
                   <button className="ob-primary ob-primary--wide" type="submit" disabled={signupBusy}>
-                    {signupBusy ? "Creating workspace…" : "Create workspace & find clients"}
+                    {signupBusy ? "Creating workspace…" : "Create workspace & find prospects"}
                     {!signupBusy && <span aria-hidden="true">→</span>}
                   </button>
                 </form>
@@ -604,7 +763,7 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
                     spellCheck={false}
                   />
                   <button className="ob-primary" type="submit">
-                    Find my clients <span aria-hidden="true">→</span>
+                    Analyze my business <span aria-hidden="true">→</span>
                   </button>
                 </div>
               </label>
@@ -653,6 +812,7 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
                 <label className="ob-field">
                   <span>Describe your business</span>
                   <textarea
+                    id="ob-description"
                     rows={3}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
@@ -672,6 +832,7 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
             <p className="ob-hero-foot">
               Already have a workspace?{" "}
               <button className="ob-link-btn ob-link-btn--inline" type="button" onClick={() => { setMode("signin"); setSigninError(null); }}>Sign in</button>
+              {" "}· <button className="ob-link-btn ob-link-btn--inline" type="button" onClick={() => { setMode("signup"); setSignupError(null); }}>Create an account</button>
               {" "}· <button className="ob-link-btn ob-link-btn--inline" type="button" onClick={onPreview}>Preview the demo desk</button>
             </p>
           </div>
