@@ -151,7 +151,15 @@ export function buildBenchmarkPlan(
       weightNote,
     });
   }
-  items.sort((a, b) => b.dueTasks.length - a.dueTasks.length || a.providerKey.localeCompare(b.providerKey) || a.modelId.localeCompare(b.modelId));
+  // Prioritise endpoints never attempted yet, then the most due tasks; this
+  // cycles through the whole free shortlist instead of retrying one upstream pool.
+  items.sort((a, b) =>
+    Number(Boolean(a.lastAttemptAt)) - Number(Boolean(b.lastAttemptAt)) ||
+    b.missingTasks.length - a.missingTasks.length ||
+    b.dueTasks.length - a.dueTasks.length ||
+    a.providerKey.localeCompare(b.providerKey) ||
+    a.modelId.localeCompare(b.modelId),
+  );
   return {
     generatedAt: new Date(nowMs).toISOString(),
     staleDays,
