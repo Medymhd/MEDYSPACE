@@ -101,7 +101,7 @@ test("follow-up template reads as a follow-up to the prior email, not new outrea
   assert.match(last.body, /closing the loop/i);
 });
 
-test("outreach may quote published guide rates but rejects invented prices", () => {
+test("outreach rejects prices in first touch and requires an opt-out line", () => {
   const input = {
     business: "Vimak Dental Centre",
     evidence: ["No live website found for Vimak Dental Centre."],
@@ -125,15 +125,34 @@ test("outreach may quote published guide rates but rejects invented prices", () 
   };
 
   const body =
-    "Hi Vimak Dental Centre team,\n\nI could not find a live website for Vimak Dental Centre, so customers searching for you may not see what you offer. We can build a Landing Page from KES 30,000; this is a guide rate and final pricing depends on scope and your needs. Would a short outline be useful?\n\nMedy";
+    "Hi Vimak Dental Centre team,\n\nI could not find a live website for Vimak Dental Centre, so customers searching for you may not see what you offer. We can build a Landing Page and this is a guide rate; final pricing depends on scope and your needs. Would a short outline be useful?\n\nIf this isn't relevant, reply \"no\" and I won't follow up.\n\nMedy";
   assert.equal(validateOutreach("A website for Vimak Dental Centre", body, input), null);
 
-  const invented =
-    "Hi Vimak Dental Centre team,\n\nI could not find a live website for Vimak Dental Centre, so customers searching for you may not see what you offer. We can build a Landing Page from KES 20,000; this is a guide rate and final pricing depends on scope and your needs. Would a short outline be useful?\n\nMedy";
-  assert.equal(
-    validateOutreach("A website for Vimak Dental Centre", invented, input),
-    "risky_claim:unverified_price",
-  );
+  const withPrice =
+    "Hi Vimak Dental Centre team,\n\nI could not find a live website for Vimak Dental Centre, so customers searching for you may not see what you offer. We can build a Landing Page from KES 30,000; this is a guide rate and final pricing depends on scope and your needs. Would a short outline be useful?\n\nIf this isn't relevant, reply \"no\" and I won't follow up.\n\nMedy";
+  assert.equal(validateOutreach("A website for Vimak Dental Centre", withPrice, input), "price_in_first_touch");
+
+  const noOptOut =
+    "Hi Vimak Dental Centre team,\n\nI could not find a live website for Vimak Dental Centre, so customers searching for you may not see what you offer. We can build a Landing Page. Would a short outline be useful?\n\nMedy";
+  assert.equal(validateOutreach("A website for Vimak Dental Centre", noOptOut, input), "missing_opt_out");
+});
+
+test("outreach templates strip prices, sanitize long greetings and include opt-out", () => {
+  const draft = followUpTemplate({
+    business: "Openmaps Consulting |Land Surveyors Nairobi | Drone Survey Companies",
+    evidence: ["No live website found for Openmaps Consulting."],
+    findings: [{ title: "No website found yet", plainImpact: "Customers cannot find a website that turns interest into enquiries." }],
+    offer: "website",
+    channel: "email",
+    previousSubject: "Website idea for Openmaps Consulting",
+    previousBody: "Earlier note",
+    step: 0,
+    company: { name: "MEDYSPACE", description: "We build websites.", offers: ["Landing Page from KES 30,000"], signature: "Medy\nMEDYSPACE" },
+    facts: [],
+  });
+  assert.doesNotMatch(draft.body, /KES|30,000/);
+  assert.match(draft.body, /^Hi there,/);
+  assert.match(draft.body, /reply "no"/i);
 });
 
 test("free homepage concept is gated by score, account tier and website need", () => {

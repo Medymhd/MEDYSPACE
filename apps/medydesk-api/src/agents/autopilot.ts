@@ -19,6 +19,7 @@ import { dueFollowUpStep, loadConversationHistory, loadConversationState, loadLa
 import { draftFollowUp, draftOutreach, type OutreachFact, type OutreachFinding, type OutreachInput } from "./outreach.js";
 import { classifyReply, draftConversationReply, type ConversationReplyInput } from "./conversation.js";
 import { isEmailSuppressed } from "./suppression.js";
+import { emailVerificationInputForLead, screenOutreachEmail, verifyOutreachEmail } from "./emailVerification.js";
 
 const log = logger({ svc: "desk-autopilot" });
 
@@ -51,11 +52,11 @@ export interface AutopilotPolicyView extends AutopilotPolicy {
 
 export const DEFAULT_AUTOPILOT_POLICY: AutopilotPolicy = {
   mode: "manual",
-  dailyOutreachCap: 10,
-  dailyFollowupCap: 5,
-  dailyReplyCap: 20,
-  canaryOutreachCap: 3,
-  canaryFollowupCap: 2,
+  dailyOutreachCap: 3,
+  dailyFollowupCap: 2,
+  dailyReplyCap: 10,
+  canaryOutreachCap: 2,
+  canaryFollowupCap: 1,
   canaryReplyCap: 5,
   minOpportunity: 85,
   minConfidence: 50,
@@ -63,10 +64,10 @@ export const DEFAULT_AUTOPILOT_POLICY: AutopilotPolicy = {
   allowedTiers: ["core", "high_ticket_local"],
   allowedCountries: ["KE"],
   autoFollowUps: true,
-  quietStartHour: 21,
-  quietEndHour: 7,
+  quietStartHour: 17,
+  quietEndHour: 9,
   timezoneOffsetMinutes: 180,
-  weekdaysOnly: false,
+  weekdaysOnly: true,
 };
 
 function clampInt(raw: unknown, min: number, max: number, fallback: number): number {
@@ -553,6 +554,7 @@ export interface AutopilotStats {
   optedOut: number;
   notInterested: number;
   capped: number;
+  paced: number;
   ineligible: number;
   skippedHuman: number;
   staleRejected: number;
@@ -573,6 +575,7 @@ function emptyStats(mode: string, windowOpen: boolean): AutopilotStats {
     optedOut: 0,
     notInterested: 0,
     capped: 0,
+    paced: 0,
     ineligible: 0,
     skippedHuman: 0,
     staleRejected: 0,
@@ -595,7 +598,7 @@ const GENERIC_EMAIL_LOCALS = new Set([
   "frontdesk", "appointments", "appointment", "help", "marketing", "accounts", "billing",
 ]);
 
-function bestCardEmail(card: Record<string, unknown>): string | null {
+function bestCardEmailCandidate(card: Record<string, unknown>): { email: string; source: string; verified: string } | null {
   const identity = asRecord(card.identity);
   const candidates: Array<{ email: string; source: string; verified: string }> = [];
   for (const raw of asArray(identity.emails)) {
@@ -607,19 +610,28 @@ function bestCardEmail(card: Record<string, unknown>): string | null {
     const email = str(item.value).toLowerCase();
     if (email) candidates.push({ email, source: str(item.source), verified: str(item.verified) });
   }
-  let best: { email: string; rank: number } | null = null;
+  let best: { email: string; source: string; verified: string; rank: number } | null = null;
   const seen = new Set<string>();
   for (const candidate of candidates) {
     if (seen.has(candidate.email)) continue;
     seen.add(candidate.email);
     const [local = "", domain = ""] = candidate.email.split("@");
+    const observed = ["site_fetch", "website", "contact_page", "site_observed", "manual_verified"].includes(candidate.source.toLowerCase()) ||
+      ["observed", "site_fetch", "verified"].includes(candidate.verified.toLowerCase());
     let rank = 0;
     if (domain && !FREE_EMAIL_HOSTS.has(domain)) rank += 25;
     if (local.length >= 3 && !GENERIC_EMAIL_LOCALS.has(local) && !/^\d+$/.test(local)) rank += 15;
-    if (candidate.source === "site_fetch" || candidate.verified === "observed") rank += 20;
-    if (!best || rank > best.rank) best = { email: candidate.email, rank };
+    if (candidate.source === "site_fetch" || candidate.verified === "observed") rank += 40;
+    else if (observed) rank += 30;
+    if (GENERIC_EMAIL_LOCALS.has(local) && !observed) rank -= 12;
+    if (FREE_EMAIL_HOSTS.has(domain) && !observed) rank -= 10;
+    if (!best || rank > best.rank) best = { email: candidate.email, source: candidate.source, verified: candidate.verified, rank };
   }
-  return best?.email ?? null;
+  return best ? { email: best.email, source: best.source, verified: best.verified } : null;
+}
+
+function bestCardEmail(card: Record<string, unknown>): string | null {
+  return bestCardEmailCandidate(card)?.email ?? null;
 }
 
 function topCardEvidence(card: Record<string, unknown>, limit = 6): string[] {
@@ -647,17 +659,55 @@ async function autoPromoteCards(db: PrismaClient, workspaceId: string, policy: A
       contactQuality: { gte: policy.minContactQuality },
     },
     orderBy: [{ opportunity: "desc" }, { accountFit: "desc" }, { updatedAt: "desc" }],
-    take: 80,
+    take: 240,
   });
+  const ranked: Array<{
+    row: (typeof cards)[number];
+    card: Record<string, unknown>;
+    identity: Record<string, unknown>;
+    emailCandidate: { email: string; source: string; verified: string };
+    website: string;
+    country: string;
+    rank: number;
+  }> = [];
   for (const row of cards) {
-    if (promoted >= maxPromote) break;
     const card = asRecord(row.cardJson);
     const identity = asRecord(card.identity);
     const country = str(identity.country).toUpperCase();
     if (!country || !policy.allowedCountries.includes(country)) continue;
     if (str(identity.operatingStatus) === "permanently_closed") continue;
-    const email = bestCardEmail(card);
-    if (!email) continue;
+    const site = asRecord(asRecord(card.recon).site);
+    const website = str(identity.website) || str(site.finalUrl) || str(site.url) || "";
+    const emailCandidate = bestCardEmailCandidate(card);
+    if (!emailCandidate) continue;
+    const screened = screenOutreachEmail({
+      email: emailCandidate.email,
+      business: str(identity.name) || row.name,
+      website,
+      area: str(identity.area),
+      country,
+      source: emailCandidate.source,
+      verified: emailCandidate.verified,
+    });
+    if (!screened.ok) continue;
+    ranked.push({
+      row,
+      card,
+      identity,
+      emailCandidate,
+      website,
+      country,
+      rank: row.opportunity + (website ? 6 : 0) + (screened.observed ? 8 : 0),
+    });
+  }
+  ranked.sort((a, b) => b.rank - a.rank || b.row.accountFit - a.row.accountFit);
+  const categoryCounts = new Map<string, number>();
+  const categoryCap = Math.max(2, Math.ceil(maxPromote * 0.5));
+  for (const { row, card, identity, emailCandidate, website, country } of ranked) {
+    if (promoted >= maxPromote) break;
+    const email = emailCandidate.email;
+    const categoryKey = str(identity.categoryGroup) || str(identity.category) || "other";
+    if ((categoryCounts.get(categoryKey) ?? 0) >= categoryCap) continue;
     if (await isEmailSuppressed(db, workspaceId, email)) continue;
     const existing = await db.deskLead.findFirst({
       where: { workspaceId, email: { equals: email, mode: "insensitive" } },
@@ -668,7 +718,7 @@ async function autoPromoteCards(db: PrismaClient, workspaceId: string, policy: A
       continue;
     }
     const phone = str(asRecord(identity.phone).e164) || null;
-    const website = str(identity.website) || null;
+    const websiteValue = website || null;
     const claimList = topCardEvidence(card);
     const findings = asArray(card.findings).map(asRecord).filter((f) => str(f.plainImpact) || str(f.claim)).slice(0, 8).map((f) => ({
       code: str(f.code),
@@ -696,6 +746,10 @@ async function autoPromoteCards(db: PrismaClient, workspaceId: string, policy: A
       accountTier: row.accountTier,
       contactQuality: row.contactQuality,
       contactLabel: row.contactLabel,
+      emailSource: emailCandidate.source,
+      emailVerified: emailCandidate.verified,
+      contactSource: emailCandidate.source,
+      contactVerified: emailCandidate.verified,
       confidence: row.confidence,
       offer: row.offer,
       channel: row.channel,
@@ -723,7 +777,7 @@ async function autoPromoteCards(db: PrismaClient, workspaceId: string, policy: A
           stage: "New",
           email,
           phone,
-          website,
+          website: websiteValue,
           notes: noteLines.join("\n"),
           ownerAgent: "reach",
           score: row.opportunity,
@@ -731,6 +785,7 @@ async function autoPromoteCards(db: PrismaClient, workspaceId: string, policy: A
         },
       });
       await db.reconCard.update({ where: { id: row.id }, data: { status: "imported" } });
+      categoryCounts.set(categoryKey, (categoryCounts.get(categoryKey) ?? 0) + 1);
       promoted += 1;
       stats.promoted += 1;
     } catch (error) {
@@ -750,6 +805,7 @@ export function autopilotSummary(stats: AutopilotStats): string {
   if (stats.optedOut) parts.push(`${stats.optedOut} opt-out request(s) honoured.`);
   if (stats.notInterested) parts.push(`${stats.notInterested} not-interested lead(s) closed.`);
   if (stats.capped) parts.push(`${stats.capped} draft(s) held by daily caps.`);
+  if (stats.paced) parts.push(`${stats.paced} outreach action(s) held by pacing/warmup.`);
   if (stats.staleRejected) parts.push(`${stats.staleRejected} stale draft(s) rejected.`);
   if (stats.failed) parts.push(`${stats.failed} send(s) failed and stayed pending.`);
   if (stats.pendingForHuman) parts.push(`${stats.pendingForHuman} draft(s) need human review.`);
@@ -801,6 +857,27 @@ export async function runAutopilot(
   let remainingFollowup = Math.max(0, caps.followupCap - used.follow_up);
   let remainingReply = Math.max(0, caps.replyCap - used.reply);
 
+  // Warmup pacing: spread outreach across runs instead of dumping the daily
+  // cap in one minute. Replies to real humans are still allowed promptly.
+  const spacingMinutes = Math.max(1, Number(process.env.AUTOPILOT_MIN_SPACING_MINUTES ?? 20) || 20);
+  const lastAutoOutreach = await db.deskDraft.findFirst({
+    where: {
+      workspaceId,
+      autoSent: true,
+      status: "sent",
+      kind: { in: ["new", "follow_up"] },
+      reviewedAt: { not: null },
+    },
+    orderBy: { reviewedAt: "desc" },
+    select: { reviewedAt: true },
+  });
+  const outreachSpacingOpen = !lastAutoOutreach?.reviewedAt
+    || now.getTime() - new Date(lastAutoOutreach.reviewedAt).getTime() >= spacingMinutes * 60_000;
+  const MAX_OUTREACH_PER_RUN = 1;
+  const MAX_REPLIES_PER_RUN = 3;
+  let outreachSentThisRun = 0;
+  let repliesSentThisRun = 0;
+
   const profile = await loadProfile(db, workspaceId);
   const facts = await loadFacts(db, workspaceId);
   const activePlaybook = await loadActivePlaybook(db, workspaceId);
@@ -846,6 +923,26 @@ export async function runAutopilot(
       stats.ineligible += 1;
       continue;
     }
+    if (kind !== "reply") {
+      const verification = await verifyOutreachEmail(emailVerificationInputForLead(lead));
+      const qualificationWithCheck = {
+        ...asRecord(lead.qualificationJson),
+        emailVerification: {
+          ok: verification.ok,
+          reason: verification.reason,
+          checkedAt: verification.checkedAt,
+          mxChecked: verification.mxChecked ?? false,
+          smtpProbe: verification.smtpProbe ?? "skipped",
+        },
+      };
+      await db.deskLead.update({ where: { id: lead.id }, data: { qualificationJson: qualificationWithCheck as never } }).catch(() => null);
+      lead.qualificationJson = qualificationWithCheck;
+      if (!verification.ok) {
+        await rejectOpenEmailDrafts(db, workspaceId, lead.id);
+        stats.ineligible += 1;
+        continue;
+      }
+    }
     if (lead.escalated) {
       stats.skippedHuman += 1;
       stats.pendingForHuman += 1;
@@ -876,6 +973,10 @@ export async function runAutopilot(
     let agentId = draft.agentId ?? (kind === "reply" ? "reception" : "follow-up");
 
     if (kind === "reply") {
+      if (repliesSentThisRun >= MAX_REPLIES_PER_RUN) {
+        stats.paced += 1;
+        continue;
+      }
       const inbound = await latestInboundMessage(db, workspaceId, lead.id);
       if (!inbound) {
         await rejectedDraft(db, draft.id);
@@ -942,6 +1043,7 @@ export async function runAutopilot(
         continue;
       }
       remainingReply -= 1;
+      repliesSentThisRun += 1;
       stats.sentReplies += 1;
       if (classification.closing) {
         await db.deskLead.update({
@@ -962,6 +1064,10 @@ export async function runAutopilot(
     if (remainingFollowup <= 0) {
       stats.capped += 1;
       stats.pendingForHuman += 1;
+      continue;
+    }
+    if (!outreachSpacingOpen || outreachSentThisRun >= MAX_OUTREACH_PER_RUN) {
+      stats.paced += 1;
       continue;
     }
     const due = dueFollowUpStep(state, now);
@@ -990,11 +1096,12 @@ export async function runAutopilot(
       continue;
     }
     remainingFollowup -= 1;
+    outreachSentThisRun += 1;
     stats.sentFollowups += 1;
   }
 
   // ---- 2) Auto-promote top eligible screened cards, then cold outreach for New Recon leads.
-  if (remainingNew > 0) {
+  if (remainingNew > 0 && outreachSpacingOpen && outreachSentThisRun < MAX_OUTREACH_PER_RUN) {
     await autoPromoteCards(db, workspaceId, policy, remainingNew, stats);
     const candidates = await db.deskLead.findMany({
       where: {
@@ -1010,7 +1117,7 @@ export async function runAutopilot(
     });
     let providerFailed = false;
     for (const rawLead of candidates) {
-      if (remainingNew <= 0 || providerFailed) break;
+      if (remainingNew <= 0 || providerFailed || outreachSentThisRun >= MAX_OUTREACH_PER_RUN) break;
       const lead = rawLead as unknown as LeadRow;
       const email = str(lead.email);
       if (!email) continue;
@@ -1024,6 +1131,24 @@ export async function runAutopilot(
       const info = await reconLookup(db, workspaceId, lead);
       const gate = autoEligibleCold(policy, info);
       if (gate) {
+        stats.ineligible += 1;
+        continue;
+      }
+      const verification = await verifyOutreachEmail(emailVerificationInputForLead(lead));
+      const qualificationWithCheck = {
+        ...asRecord(lead.qualificationJson),
+        emailVerification: {
+          ok: verification.ok,
+          reason: verification.reason,
+          checkedAt: verification.checkedAt,
+          mxChecked: verification.mxChecked ?? false,
+          smtpProbe: verification.smtpProbe ?? "skipped",
+        },
+      };
+      await db.deskLead.update({ where: { id: lead.id }, data: { qualificationJson: qualificationWithCheck as never } }).catch(() => null);
+      lead.qualificationJson = qualificationWithCheck;
+      if (!verification.ok) {
+        await rejectOpenEmailDrafts(db, workspaceId, lead.id);
         stats.ineligible += 1;
         continue;
       }
@@ -1071,6 +1196,7 @@ export async function runAutopilot(
         continue;
       }
       remainingNew -= 1;
+      outreachSentThisRun += 1;
       stats.sentNew += 1;
     }
   }

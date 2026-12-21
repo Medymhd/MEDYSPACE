@@ -60,7 +60,7 @@ services:
       - key: EMAIL_FROM
         value: "MEDYSPACE <hello@medyspace.co.ke>"
       - key: EMAIL_REPLY_TO
-        value: medyspaces@gmail.com
+        value: hello@medyspace.co.ke
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_MODEL
