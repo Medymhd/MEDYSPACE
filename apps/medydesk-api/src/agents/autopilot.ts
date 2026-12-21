@@ -659,7 +659,7 @@ async function autoPromoteCards(db: PrismaClient, workspaceId: string, policy: A
       contactQuality: { gte: policy.minContactQuality },
     },
     orderBy: [{ opportunity: "desc" }, { accountFit: "desc" }, { updatedAt: "desc" }],
-    take: 240,
+    take: 600,
   });
   const ranked: Array<{
     row: (typeof cards)[number];
@@ -859,7 +859,7 @@ export async function runAutopilot(
 
   // Warmup pacing: spread outreach across runs instead of dumping the daily
   // cap in one minute. Replies to real humans are still allowed promptly.
-  const spacingMinutes = Math.max(1, Number(process.env.AUTOPILOT_MIN_SPACING_MINUTES ?? 20) || 20);
+  const spacingMinutes = Math.max(1, Number(process.env.AUTOPILOT_MIN_SPACING_MINUTES ?? 8) || 8);
   const lastAutoOutreach = await db.deskDraft.findFirst({
     where: {
       workspaceId,
@@ -874,7 +874,7 @@ export async function runAutopilot(
   const outreachSpacingOpen = !lastAutoOutreach?.reviewedAt
     || now.getTime() - new Date(lastAutoOutreach.reviewedAt).getTime() >= spacingMinutes * 60_000;
   const MAX_OUTREACH_PER_RUN = 1;
-  const MAX_REPLIES_PER_RUN = 3;
+  const MAX_REPLIES_PER_RUN = 5;
   let outreachSentThisRun = 0;
   let repliesSentThisRun = 0;
 

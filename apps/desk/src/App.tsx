@@ -236,10 +236,48 @@ function numberOrZero(raw: string): number {
 }
 
 function modeLabel(mode: string): string {
-  if (mode === "autopilot") return "Autopilot · within daily caps";
-  if (mode === "canary") return "Canary · small auto batch only";
-  return "Manual · every draft waits";
+  if (mode === "autopilot") return "Autopilot — within daily caps";
+  if (mode === "canary") return "Canary — small auto batch only";
+  return "Manual — every draft waits";
 }
+
+const AUTOPILOT_WARMUP_PRESET: Partial<AutopilotPolicy> = {
+  dailyOutreachCap: 3,
+  dailyFollowupCap: 2,
+  dailyReplyCap: 10,
+  canaryOutreachCap: 2,
+  canaryFollowupCap: 1,
+  canaryReplyCap: 5,
+  minOpportunity: 85,
+  minConfidence: 50,
+  minContactQuality: 55,
+  allowedTiers: ["core", "high_ticket_local"],
+  allowedCountries: ["KE"],
+  autoFollowUps: true,
+  quietStartHour: 17,
+  quietEndHour: 9,
+  timezoneOffsetMinutes: 180,
+  weekdaysOnly: true,
+};
+
+const AUTOPILOT_REACH_PRESET: Partial<AutopilotPolicy> = {
+  dailyOutreachCap: 30,
+  dailyFollowupCap: 20,
+  dailyReplyCap: 50,
+  canaryOutreachCap: 15,
+  canaryFollowupCap: 10,
+  canaryReplyCap: 25,
+  minOpportunity: 80,
+  minConfidence: 45,
+  minContactQuality: 50,
+  allowedTiers: ["enterprise", "core", "high_ticket_local", "small"],
+  allowedCountries: ["KE"],
+  autoFollowUps: true,
+  quietStartHour: 20,
+  quietEndHour: 8,
+  timezoneOffsetMinutes: 180,
+  weekdaysOnly: false,
+};
 
 function profileToForm(p: BusinessProfile) {
   return {
@@ -4957,6 +4995,28 @@ export default function App() {
                     <Pill tone={autopilotForm.mode === "manual" ? "warn" : autopilotForm.mode === "canary" ? "info" : "good"}>
                       {modeLabel(autopilotForm.mode)}
                     </Pill>
+                  </div>
+
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span className="small muted">
+                      Quick presets: Max reach = 30 new + 20 follow-ups + 50 replies/day, every day 08:00–20:00 EAT, enterprise/core/high-ticket/small tiers (scheduler still paces about one outreach per 15 minutes). Choose Mode + Save to activate.
+                    </span>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        className="ghost"
+                        type="button"
+                        onClick={() => setAutopilotForm({ ...autopilotForm, ...AUTOPILOT_REACH_PRESET, allowedTiers: [...(AUTOPILOT_REACH_PRESET.allowedTiers ?? [])], allowedCountries: [...(AUTOPILOT_REACH_PRESET.allowedCountries ?? [])] })}
+                      >
+                        Max-reach preset
+                      </button>
+                      <button
+                        className="ghost"
+                        type="button"
+                        onClick={() => setAutopilotForm({ ...autopilotForm, ...AUTOPILOT_WARMUP_PRESET, allowedTiers: [...(AUTOPILOT_WARMUP_PRESET.allowedTiers ?? [])], allowedCountries: [...(AUTOPILOT_WARMUP_PRESET.allowedCountries ?? [])] })}
+                      >
+                        Warmup preset
+                      </button>
+                    </div>
                   </div>
 
                   <div className="row" style={{ gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
