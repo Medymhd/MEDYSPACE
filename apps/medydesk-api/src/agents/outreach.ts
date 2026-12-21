@@ -125,6 +125,26 @@ const BANNED_PHRASES: RegExp[] = [
   /\bdigital clone\b/i,
 ];
 
+const OPT_OUT_RE = /\b(reply\s+["']?no|not relevant|unsubscribe|opt[- ]?out|won['’]?t follow up|leave it with you|no reply is needed|do not follow up)\b/i;
+const PRICE_PHRASE = /(?:\bfrom\s+)?(?:\bkes\b|\bksh\b|\busd\b|\$)\s?\d[\d,]*(?:\.\d+)?(?:\s?k)?(?:\s*(?:\/|per)\s*(?:month|mo|year|yr))?/gi;
+
+function withOptOutFooter(body: string): string {
+  const text = String(body ?? "").trimEnd();
+  if (!text) return text;
+  if (OPT_OUT_RE.test(text)) return text;
+  return `${text}\n\nIf this isn't relevant, reply "no" and I won't follow up.`;
+}
+
+function withoutPricePhrases(text: string): string {
+  return String(text ?? "")
+    .replace(PRICE_PHRASE, " ")
+    .replace(/\bfrom\s*$/i, "")
+    .replace(/\s+([,.;:])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s,;:.-]+|[\s,;:.-]+$/g, "")
+    .trim();
+}
+
 const PLAIN_JARGON = /\b(http|https|ssl|tls|h1|html|css|viewport|meta tag|robots\.txt|rdap|dns|spf|dmarc|dkim|status code|redirect)\b/i;
 
 function companyOf(input: OutreachInput): OutreachCompany {
@@ -156,13 +176,23 @@ function signatureText(company: OutreachCompany): string {
   return signatureLines(company).join(" / ");
 }
 
+function greetingBusinessName(raw: string): string {
+  const first = String(raw ?? "").split(/\s+[|–—-]\s+/)[0]?.trim() || String(raw ?? "").trim();
+  const words = first.split(/\s+/).filter(Boolean).slice(0, 4).join(" ");
+  return words.length > 30 ? "" : words;
+}
+
 function greetingName(input: OutreachInput): string {
   const contact = String(input.contactName ?? "").trim();
   if (contact) {
     const first = contact.split(/\s+/)[0] ?? "";
-    if (first.length >= 2) return first;
+    if (first.length >= 2 && !/^(dr|mr|mrs|ms|prof|eng)\.?$/i.test(first)) return first;
+    const next = contact.split(/\s+/)[1] ?? "";
+    if (next && next.length >= 2) return next;
   }
-  return `${input.business.trim() || "there"} team`;
+  const business = greetingBusinessName(input.business);
+  if (business && business.length <= 28 && !/[|/\\]/.test(business)) return `${business} team`;
+  return "there";
 }
 
 function offerWord(offer: string | null | undefined): string {
@@ -216,7 +246,7 @@ function pickServiceLine(input: OutreachInput, technical: boolean): string {
   const relevantOffer = offerKeyword
     ? offers.find((line) => line.toLowerCase().includes(offerKeyword))
     : null;
-  const description = asSentence(company.description ?? "");
+  const description = asSentence(withoutPricePhrases(company.description ?? ""));
 
   if (offer === "website" && /free homepage concept/.test(factsHay)) {
     if (shouldOfferFreeConcept(input)) {
@@ -225,14 +255,19 @@ function pickServiceLine(input: OutreachInput, technical: boolean): string {
     return `${company.name} can build a focused website around what customers need to see first, with a clear path to enquire or book.`;
   }
   if (relevantOffer) {
-    return `${company.name} offers ${relevantOffer.replace(/[.]$/, "")}.`;
+    const cleaned = withoutPricePhrases(relevantOffer);
+    if (cleaned) return `${company.name} offers ${cleaned.replace(/[.]$/, "")}.`;
   }
   if (offers.length) {
-    const picked = offers.slice(0, technical ? 2 : 1).join("; ");
-    return `${company.name} offers ${picked.replace(/[.]$/, "")}.`;
+    const picked = offers
+      .map((line) => withoutPricePhrases(line))
+      .filter(Boolean)
+      .slice(0, technical ? 2 : 1)
+      .join("; ");
+    if (picked) return `${company.name} offers ${picked.replace(/[.]$/, "")}.`;
   }
   if (description) return description;
-  const factDescription = input.facts.find((f) => /what the company does/i.test(f.title))?.body ?? input.facts.find((f) => f.kind === "fact")?.body ?? "";
+  const factDescription = withoutPricePhrases(input.facts.find((f) => /what the company does/i.test(f.title))?.body ?? input.facts.find((f) => f.kind === "fact")?.body ?? "");
   if (factDescription) return asSentence(factDescription);
   if (offerKeyword) return `${company.name} helps clients with ${offerKeyword}.`;
   return `${company.name} helps businesses with this.`;
@@ -255,7 +290,7 @@ export function plainObservation(claim: string, business: string): string {
     return `There's no easy way for a customer to book or message you straight from your website, so interested visitors may leave without reaching you.`;
   }
   if (/did not verify|no response|unreachable|http 404|http 410|non-html|did not load/.test(c)) {
-    return `I checked your website and it didn't load properly for visitors. If someone searches for you today, they may hit a dead end.`;
+    return `I tried the website address listed for ${name}, but it did not load when I checked. Customers searching for you today may hit the same dead end.`;
   }
   if (/expired on|expires on|registration.*expired|expired/.test(c)) {
     return `Your website address looks like it may have lapsed or is close to expiring, which can put your site and email at risk.`;
@@ -298,7 +333,7 @@ function fallbackObservation(input: OutreachInput, technical: boolean): string {
 }
 
 function subjectFor(input: OutreachInput, technical: boolean): string {
-  const name = input.business.trim() || "your business";
+  const name = greetingBusinessName(input.business) || "your business";
   const offer = offerWord(input.offer);
   if (technical) {
     if (offer === "website") return `${name} - website idea`;
@@ -307,9 +342,9 @@ function subjectFor(input: OutreachInput, technical: boolean): string {
     if (offer === "seo") return `${name} - search visibility note`;
     return `A quick note for ${name}`;
   }
-  if (offer === "website") return `A quick idea for ${name}'s website`;
-  if (offer === "booking") return `Making it easier for customers to book with ${name}`;
-  if (offer === "care") return `A quick note about ${name}'s website`;
+  if (offer === "website") return `A website idea for ${name}`;
+  if (offer === "booking") return `A simpler way for customers to book ${name}`;
+  if (offer === "care") return `A note about ${name}'s website`;
   if (offer === "seo") return `Helping more customers find ${name}`;
   if (offer === "samples") return `Samples for ${name}`;
   if (offer === "concept") return `A concept idea for ${name}`;
@@ -322,7 +357,7 @@ function fallbackDraft(input: OutreachInput): { subject: string; body: string } 
   const persona = input.persona?.type ?? "non_technical";
   const technical = persona === "technical";
   const observation = fallbackObservation(input, technical);
-  const intro = observation || `${input.business.trim() || "Your business"} caught my eye${input.area ? ` in ${input.area}` : ""}, and I wanted to reach out properly.`;
+  const intro = observation || `${input.business.trim() || "Your business"} came up while I was looking at businesses${input.area ? ` in ${input.area}` : ""}.`;
   const signature = signatureLines(company);
   const body = [
     `Hi ${greetingName(input)},`,
@@ -333,7 +368,7 @@ function fallbackDraft(input: OutreachInput): { subject: string; body: string } 
     "",
     "Would it be useful if I sent a short, no-obligation outline of what I would change first?",
     "",
-    "If this isn't relevant, just reply \"no\" and I won't follow up.",
+    "If this isn't relevant, reply \"no\" and I won't follow up.",
     "",
     ...signature,
   ].join("\n");
@@ -372,7 +407,9 @@ export function validateOutreach(subject: string, body: string, input: OutreachI
   const all = `${subject}\n${body}`;
   for (const pattern of BANNED_PHRASES) if (pattern.test(all)) return `banned_phrase:${pattern.source}`;
   for (const pattern of RISKY_CLAIM_PATTERNS) if (pattern.test(all)) return `risky_claim:${pattern.source}`;
+  if (currencyAmounts(all).size > 0) return "price_in_first_touch";
   if (hasUnverifiedPrice(all, input)) return "risky_claim:unverified_price";
+  if (!OPT_OUT_RE.test(body)) return "missing_opt_out";
   const persona = input.persona?.type ?? "non_technical";
   if (persona !== "technical" && PLAIN_JARGON.test(all)) return "jargon_for_non_technical_reader";
   const lower = all.toLowerCase();
@@ -435,14 +472,17 @@ function promptCommon(input: OutreachInput, systemHeader: string[]): { system: s
     `Company: ${company.name}. ${company.description ?? ""}`.trim(),
     offers.length ? `What the company offers: ${offers.join("; ")}.` : "",
     "Use only the company facts, verified findings and evidence supplied. Never invent clients, metrics, prices, guarantees, awards, rankings, deadlines or capabilities.",
-    "Published prices: you may mention a price ONLY when that exact amount appears in the company facts or offers. Present it as an indicative guide rate and say final pricing depends on scope and the client's needs. Never invent, discount, guarantee or commit to a price. Keep cold first-touch emails focused on one point; do not list a full price menu.",
+    "Never mention prices, fees, packages, currency amounts or guide rates in a first-touch or follow-up email. Pricing is discussed only after the prospect replies. Do not include any KES/KSh/USD/$ amount at all.",
     offerRuleFor(input),
-    "Voice: warm, direct, human, specific, like a sharp account manager — not an engineer and not a brochure.",
-    "Focus the message on discovery and sales: how the prospect gets found and turns visitors/enquiries into customers. If their website cannot convert visits into leads or sales, say respectfully that it needs some work — never insult them.",
-    "Keep it short (70-130 words in the body), one observation, one relevant offer, one easy ask. No emoji, no markdown headings, no 'I hope this finds you well', no placeholders like [Name].",
+    "Voice: warm, direct, human, specific, like a sharp account manager - not an engineer and not a brochure.",
+    "Focus the message on discovery and sales: how the prospect gets found and turns visitors/enquiries into customers. If their website cannot convert visits into leads or sales, say respectfully that it needs some work - never insult them.",
+    "Open with ONE specific observation from the verified evidence. If no observation is available, keep it a short honest introduction without inventing a problem.",
+    "Do not paste a long legal name or SEO title into the greeting. Use the greeting supplied below.",
+    "Keep it short (60-100 words in the body), one observation, one relevant offer, one easy ask. No emoji, no markdown headings, no 'I hope this finds you well', no placeholders like [Name].",
+    "End with the opt-out sentence exactly once: If this isn't relevant, reply \"no\" and I won't follow up.",
     personaInstruction(persona),
     "Translate technical findings into customer experience (e.g. 'shows as Not secure in browsers', 'hard to use on a phone', 'no easy way to book'). Only technical readers get specifics.",
-    "Subject: short, specific, benefit-led, 4-8 words, no clickbait and no ALL CAPS.",
+    "Subject: short, natural, specific, 4-8 words, no clickbait and no ALL CAPS.",
     `Sign off exactly with these lines: ${signatureText(company)}`,
     "Return strict JSON only: {\"subject\":\"...\",\"body\":\"...\"} with body using \\n for line breaks.",
   ]
@@ -511,9 +551,10 @@ export async function draftOutreach(input: OutreachInput): Promise<OutreachDraft
     const completion = await completeWithChain({ system, user: taskUser, temperature: 0.6, maxTokens: 520 });
     const parsed = parseJsonDraft(completion.text);
     if (!parsed) return fallback("unparseable_model_output");
-    const problem = validateOutreach(parsed.subject, parsed.body, input);
+    const bodyWithFooter = withOptOutFooter(parsed.body);
+    const problem = validateOutreach(parsed.subject, bodyWithFooter, input);
     if (problem) return fallback(problem);
-    return { subject: parsed.subject.slice(0, 140), body: parsed.body, provider: completion.provider, model: completion.model };
+    return { subject: parsed.subject.slice(0, 140), body: bodyWithFooter, provider: completion.provider, model: completion.model };
   } catch (error) {
     return fallback(String((error as Error)?.message ?? error).slice(0, 120));
   }
@@ -577,6 +618,8 @@ export function followUpTemplate(input: FollowUpInput): { subject: string; body:
         "",
         "Worth a look, or should I leave it with you?",
         "",
+        "If this isn't relevant, reply \"no\" and I won't follow up.",
+        "",
         ...signature,
       ].join("\n"),
     };
@@ -589,6 +632,8 @@ export function followUpTemplate(input: FollowUpInput): { subject: string; body:
       `I am closing the loop on my earlier note about ${name} so I do not keep nudging.`,
       "",
       `${service} If this is something you want to look at later, just reply "later" and I will check back then. If not, no reply is needed and I will leave it there.`,
+      "",
+      "If this isn't relevant, reply \"no\" and I won't follow up.",
       "",
       ...signature,
     ].join("\n"),
@@ -633,9 +678,10 @@ export async function draftFollowUp(input: FollowUpInput): Promise<OutreachDraft
     const completion = await completeWithChain({ system, user: taskUser, temperature: 0.55, maxTokens: 420 });
     const parsed = parseJsonDraft(completion.text);
     if (!parsed) return fallback("unparseable_model_output");
-    const problem = validateOutreach(parsed.subject, parsed.body, input);
+    const bodyWithFooter = withOptOutFooter(parsed.body);
+    const problem = validateOutreach(parsed.subject, bodyWithFooter, input);
     if (problem) return fallback(problem);
-    return { subject: parsed.subject.slice(0, 140), body: parsed.body, provider: completion.provider, model: completion.model };
+    return { subject: parsed.subject.slice(0, 140), body: bodyWithFooter, provider: completion.provider, model: completion.model };
   } catch (error) {
     return fallback(String((error as Error)?.message ?? error).slice(0, 120));
   }
@@ -675,12 +721,13 @@ export async function reviseOutreach(input: RevisionInput): Promise<RevisionResu
         lastProblem = "unparseable_model_output";
         continue;
       }
-      const problem = validateOutreach(parsed.subject, parsed.body, input);
+      const bodyWithFooter = withOptOutFooter(parsed.body);
+      const problem = validateOutreach(parsed.subject, bodyWithFooter, input);
       if (problem) {
         lastProblem = problem;
         continue;
       }
-      return { subject: parsed.subject.slice(0, 140), body: parsed.body, provider: completion.provider, model: completion.model };
+      return { subject: parsed.subject.slice(0, 140), body: bodyWithFooter, provider: completion.provider, model: completion.model };
     } catch (error) {
       lastError = error as Error;
       if (String(lastError.message ?? "").includes("no_llm_configured")) break;

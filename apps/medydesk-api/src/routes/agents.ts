@@ -7,6 +7,7 @@ import { draftFollowUp, draftOutreach, reviseOutreach } from "../agents/outreach
 import { detectPersona } from "../agents/persona.js";
 import { loadActivePlaybook, loadProfile } from "../agents/profile.js";
 import { isEmailSuppressed } from "../agents/suppression.js";
+import { emailVerificationInputForLead, verifyOutreachEmail } from "../agents/emailVerification.js";
 import { classifyReply, draftConversationReply } from "../agents/conversation.js";
 import { repairAutomatedInbox } from "../agents/automatedInboxRepair.js";
 import {
@@ -145,6 +146,23 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
         return reply.status(409).send({
           error: "awaiting_reply",
           hint: "This lead is already contacted and waiting for a reply. No new draft was created; a follow-up only becomes due after the timed wait.",
+        });
+      }
+    }
+    if (!state.needsReply) {
+      const verification = await verifyOutreachEmail(emailVerificationInputForLead({
+        email: lead.email,
+        business: lead.business,
+        website: lead.website,
+        area: lead.area,
+        source: lead.source,
+        qualificationJson: lead.qualificationJson,
+      }));
+      if (!verification.ok) {
+        return reply.status(409).send({
+          error: "email_unverified",
+          reason: verification.reason,
+          hint: verification.hint ?? "Verify this email address before drafting outreach.",
         });
       }
     }

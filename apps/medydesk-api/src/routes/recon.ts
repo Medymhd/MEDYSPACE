@@ -606,6 +606,9 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
         sourceUrl: str(f.sourceUrl) || null,
         observedAt: str(f.observedAt) || null,
       }));
+    const emailContact = asArray(card.contacts).map(asObject).find((c) => str(c.type) === "email" && str(c.value).toLowerCase() === String(email ?? "").toLowerCase());
+    const emailSource = str(emailContact?.source) || "overture";
+    const emailVerified = str(emailContact?.verified) || "single_source";
     const reconMeta = {
       cardId: str(record.cardId),
       rowId: str(record.id),
@@ -620,6 +623,10 @@ export function reconRoutes(app: FastifyInstance, db: PrismaClient): void {
       accountTier: record.accountTier,
       contactQuality: contactInfo.score,
       contactLabel: contactInfo.label,
+      emailSource,
+      emailVerified,
+      contactSource: emailSource,
+      contactVerified: emailVerified,
       websiteScore: websiteScore || null,
       confidence: record.confidence,
       offer: record.offer,

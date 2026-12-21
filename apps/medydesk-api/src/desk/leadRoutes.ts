@@ -11,6 +11,7 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import type { EmailSender } from "../integrations/resend.js";
+import { emailVerificationInputForLead, verifyOutreachEmail } from "../agents/emailVerification.js";
 import { deskAgents } from "./agents.js";
 
 type Json = Record<string, unknown>;
@@ -621,6 +622,24 @@ function registerLeadRoutes(register: RouteRegistrar, services: LeadServices) {
             error: "email_blocked",
             hint: "this address bounced or complained and is suppressed; update the lead email before sending",
           });
+        }
+
+        if (str(draft.kind) !== "reply") {
+          const verification = await verifyOutreachEmail(emailVerificationInputForLead({
+            email: str(lead.email),
+            business: str(lead.business),
+            website: str(lead.website),
+            area: str(lead.area),
+            source: str(lead.source),
+            qualificationJson: lead.qualificationJson,
+          }));
+          if (!verification.ok) {
+            return reply.status(409).send({
+              error: "email_unverified",
+              reason: verification.reason,
+              hint: verification.hint ?? "Verify this email address before sending.",
+            });
+          }
         }
 
         const guard = await draftSendGuard(db, workspaceId, lead.id, draft);

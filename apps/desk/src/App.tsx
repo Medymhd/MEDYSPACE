@@ -5096,7 +5096,7 @@ export default function App() {
                   </div>
 
                   <span className="small muted">
-                    Quiet hours use the workspace offset (UTC+{Math.round(autopilotForm.timezoneOffsetMinutes / 60)}). Enterprise, small and micro tiers stay human-reviewed by default.
+                    Quiet hours use the workspace offset (UTC+{Math.round(autopilotForm.timezoneOffsetMinutes / 60)}). Every cold/follow-up email is screened for valid syntax, business-domain match, safe role inbox and MX/mailbox verification before sending; generic role inboxes without website proof stay unsent. Local businesses without a verified email contact should be reached by phone or WhatsApp. Enterprise, small and micro tiers stay human-reviewed by default.
                     Safety rules: opt-outs, demotions and suppressed emails stop at once; legal, negotiation, complaints, AI-identity questions, contract edits, procurement and closing requests escalate to you.
                     Concepts and non-standard contracts are never auto-sent.
                   </span>

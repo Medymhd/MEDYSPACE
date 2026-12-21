@@ -42,7 +42,7 @@ export const env = {
   /** Resend key. When absent, the Desk reports email as not connected. */
   resendApiKey: process.env.RESEND_API_KEY ?? "",
   emailFrom: process.env.EMAIL_FROM ?? "MEDYSPACE <hello@medyspace.co.ke>",
-  emailReplyTo: process.env.EMAIL_REPLY_TO ?? "medyspaces@gmail.com",
+  emailReplyTo: process.env.EMAIL_REPLY_TO?.trim() || "hello@medyspace.co.ke",
   /** Resend webhook signing secret (whsec_...). Empty keeps the events endpoint dormant. */
   resendWebhookSecret: process.env.RESEND_WEBHOOK_SECRET ?? "",
   /** Shared secret for the scheduler's publish-due call. */
