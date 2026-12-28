@@ -9,6 +9,7 @@ export interface OutboundEmail {
   subject: string;
   text: string;
   replyTo?: string;
+  headers?: Record<string, string>;
 }
 
 export interface EmailSender {
@@ -19,6 +20,10 @@ export function resendSender(apiKey: string, from: string, defaultReplyTo?: stri
   return {
     async send(input) {
       const replyTo = input.replyTo ?? defaultReplyTo;
+      const headers: Record<string, string> = {
+        ...(replyTo ? { "List-Unsubscribe": `<mailto:${replyTo}?subject=unsubscribe>` } : {}),
+        ...(input.headers ?? {}),
+      };
       const res = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
@@ -31,6 +36,7 @@ export function resendSender(apiKey: string, from: string, defaultReplyTo?: stri
           subject: input.subject,
           text: input.text,
           ...(replyTo ? { reply_to: replyTo } : {}),
+          ...(Object.keys(headers).length ? { headers } : {}),
         }),
       });
 

@@ -4,6 +4,7 @@ import Onboarding from "./Onboarding";
 import {
   apiEnabled,
   approveConceptProject,
+  checkApiReady,
   approveSocialPost,
   clearSession,
   createSocialAccount,
@@ -107,41 +108,42 @@ import {
   type WorkspaceNote,
 } from "./api";
 
-type Screen = "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "concepts" | "models" | "brand" | "settings";
+type Screen = "today" | "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "concepts" | "models" | "brand" | "settings";
 
 const NAV_GROUPS: Array<{ label: string; items: Array<{ id: Screen; label: string; hint: string }> }> = [
   {
-    label: "Workspace",
+    label: "Reach",
     items: [
-      { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
+      { id: "today", label: "Today", hint: "What needs you now" },
+      { id: "pipeline", label: "Leads", hint: "Leads and stages" },
       { id: "candidates", label: "Candidates", hint: "Screened Recon Cards" },
       { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
       { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
-      { id: "concepts", label: "Concepts", hint: "Previews, memory & approval" },
     ],
   },
   {
-    label: "Growth",
+    label: "Setup",
+    items: [
+      { id: "brand", label: "Brand", hint: "Business profile and playbooks" },
+      { id: "campaigns", label: "Campaigns", hint: "Sequences" },
+      { id: "settings", label: "Settings", hint: "Sending, persona and channels" },
+    ],
+  },
+  {
+    label: "Labs",
     items: [
       { id: "agents", label: "Agents", hint: "Autonomous follow-up" },
-      { id: "campaigns", label: "Campaigns", hint: "Sequences" },
+      { id: "concepts", label: "Concepts", hint: "Previews, memory & approval" },
       { id: "social", label: "Social", hint: "Post and approve" },
-      { id: "brand", label: "Brand", hint: "Business profile and playbooks" },
-    ],
-  },
-  {
-    label: "System",
-    items: [
       { id: "models", label: "Model Intel", hint: "Discovery, benchmarks & rankings" },
       { id: "memory", label: "Memory", hint: "What the agents may say" },
-      { id: "settings", label: "Settings", hint: "Persona and channels" },
     ],
   },
 ];
 
 const PRIMARY_NAV: Array<{ id: Screen; label: string; hint: string }> = [
-  { id: "pipeline", label: "Pipeline", hint: "Leads and stages" },
-  { id: "candidates", label: "Candidates", hint: "Screened Recon Cards" },
+  { id: "today", label: "Today", hint: "What needs you now" },
+  { id: "pipeline", label: "Leads", hint: "Leads and stages" },
   { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
   { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
 ];
@@ -535,6 +537,14 @@ function NavIcon({ name }: { name: Screen | "more" }) {
     "aria-hidden": true,
   };
   switch (name) {
+    case "today":
+      return (
+        <svg {...common}>
+          <path d="M4 11.5 12 4l8 7.5" />
+          <path d="M6 10v9h12v-9" />
+          <path d="M10 19v-5h4v5" />
+        </svg>
+      );
     case "pipeline":
       return (
         <svg {...common}>
@@ -634,9 +644,48 @@ function NavIcon({ name }: { name: Screen | "more" }) {
   }
 }
 
+function OutageScreen({
+  outage,
+  loading,
+  onRetry,
+  onSignOut,
+}: {
+  outage: { kind: "database" | "api"; message: string };
+  loading: boolean;
+  onRetry: () => void;
+  onSignOut: () => void;
+}) {
+  const database = outage.kind === "database";
+  return (
+    <div className="outage-page">
+      <div className="outage-card">
+        <img src="/brand-mark.svg" alt="" width={44} height={44} />
+        <span className="kicker">Connection problem</span>
+        <h1>{database ? "Your workspace data is temporarily unavailable." : "We can’t reach the Desk API right now."}</h1>
+        <p>
+          {database
+            ? "The API is running, but its database is unreachable. Your data has not been replaced with preview or sample data."
+            : "The API did not respond. Check your connection and try again. We won’t show preview data while you are signed in."}
+        </p>
+        <div className="outage-detail">
+          <span>{database ? "Database: unreachable" : "API: unreachable"}</span>
+          <span>Nothing is being sent while this is unresolved.</span>
+        </div>
+        <div className="outage-actions">
+          <button className="primary" type="button" onClick={onRetry} disabled={loading}>
+            {loading ? "Checking…" : "Retry connection"}
+          </button>
+          <button className="ghost" type="button" onClick={onSignOut}>Sign out</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
-  const [screen, setScreen] = useState<Screen>("pipeline");
+  const [screen, setScreen] = useState<Screen>("today");
   const [session, setSession] = useState<boolean>(() => Boolean(getToken()));
+  const [apiOutage, setApiOutage] = useState<{ kind: "database" | "api"; message: string } | null>(null);
   const [theme, setTheme] = useState<Theme>(storedTheme);
 
   useEffect(() => {
@@ -838,66 +887,96 @@ export default function App() {
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
-    const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi] = await Promise.all([
-      listLeads(),
-      listThreads(),
-      listDrafts(),
-      listSocialPosts(),
-      listSocialAccounts(),
-      listMemoryFacts(),
-      listMemoryNotes(),
-      listAgentRuns(),
-      listReconCards({ limit: 100, sort: "account", tier: "target" }),
-      getReconQueue(),
-      getBusinessProfile(),
-      listPlaybooks(),
-      listPlaybookTemplates(),
-      getAutopilot(),
-      getConceptModels(),
-      getConceptSystem(),
-      listConceptProjects(),
-      listConceptAssets(),
-      getModelIntelligenceOverview({ limit: 100 }),
-    ]);
-    setMiOverview(mi);
-    setAutopilot(ap);
-    if (ap) setAutopilotForm(ap.policy);
-    setConceptModels(cm);
-    setConceptSystem(cs);
-    setConceptProjects(cp);
-    setConceptAssets(ca);
-    if (cm?.providers?.length) {
-      setScoreForm((prev) => ({
-        ...prev,
-        provider: cm.providers.some((p) => p.provider === prev.provider) ? prev.provider : cm.providers[0]!.provider,
-        model: prev.model || cm.providers[0]!.defaultModel,
-      }));
+    try {
+      const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi] = await Promise.all([
+        listLeads(),
+        listThreads(),
+        listDrafts(),
+        listSocialPosts(),
+        listSocialAccounts(),
+        listMemoryFacts(),
+        listMemoryNotes(),
+        listAgentRuns(),
+        listReconCards({ limit: 100, sort: "account", tier: "target" }),
+        getReconQueue(),
+        getBusinessProfile(),
+        listPlaybooks(),
+        listPlaybookTemplates(),
+        getAutopilot(),
+        getConceptModels(),
+        getConceptSystem(),
+        listConceptProjects(),
+        listConceptAssets(),
+        getModelIntelligenceOverview({ limit: 100 }),
+      ]);
+      const allFailed = [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi].every((value) => value == null);
+      if (allFailed) {
+        const ready = await checkApiReady();
+        setApiOutage({
+          kind: ready.database === "unreachable" ? "database" : "api",
+          message: ready.error ?? "api_unavailable",
+        });
+        setLoading(false);
+        return;
+      }
+      setApiOutage(null);
+      setMiOverview(mi);
+      setAutopilot(ap);
+      if (ap) setAutopilotForm(ap.policy);
+      setConceptModels(cm);
+      setConceptSystem(cs);
+      setConceptProjects(cp);
+      setConceptAssets(ca);
+      if (cm?.providers?.length) {
+        setScoreForm((prev) => ({
+          ...prev,
+          provider: cm.providers.some((p) => p.provider === prev.provider) ? prev.provider : cm.providers[0]!.provider,
+          model: prev.model || cm.providers[0]!.defaultModel,
+        }));
+      }
+      setLeads(l);
+      setThreads(t);
+      setDrafts(d);
+      setSocialPosts(p);
+      setSocialAccounts(a);
+      setFacts(f);
+      setNotes(n);
+      setRuns(r);
+      setReconCards(rc?.cards ?? null);
+      setReconTotal(rc?.total ?? 0);
+      setReconStats(rc?.stats ?? null);
+      const firstCard = rc?.cards?.[0];
+      if (rc?.cards?.some((c) => c.id === selectedCardId)) {
+        /* keep current selection */
+      } else if (firstCard) {
+        setSelectedCardId(firstCard.id);
+      }
+      setReconQueue(rq);
+      setProfile(pr);
+      if (pr) {
+        setProfileForm(profileToForm(pr));
+        if (pr.website) setWebsiteInput((current) => current || pr.website || "");
+      }
+      setPlaybooks(pb);
+      setTemplates(pt);
+    } finally {
+      setLoading(false);
     }
-    setLeads(l);
-    setThreads(t);
-    setDrafts(d);
-    setSocialPosts(p);
-    setSocialAccounts(a);
-    setFacts(f);
-    setNotes(n);
-    setRuns(r);
-    setReconCards(rc?.cards ?? null);
-    setReconTotal(rc?.total ?? 0);
-    setReconStats(rc?.stats ?? null);
-    const firstCard = rc?.cards?.[0];
-    if (rc?.cards?.some((c) => c.id === selectedCardId)) {
-      /* keep current selection */
-    } else if (firstCard) {
-      setSelectedCardId(firstCard.id);
+  }
+
+  async function onRetryConnection() {
+    setLoading(true);
+    const ready = await checkApiReady();
+    if (!ready.ok) {
+      setApiOutage({
+        kind: ready.database === "unreachable" ? "database" : "api",
+        message: ready.error ?? "api_unavailable",
+      });
+      setLoading(false);
+      return;
     }
-    setReconQueue(rq);
-    setProfile(pr);
-    if (pr) {
-      setProfileForm(profileToForm(pr));
-      if (pr.website) setWebsiteInput((current) => current || pr.website || "");
-    }
-    setPlaybooks(pb);
-    setTemplates(pt);
+    setApiOutage(null);
+    await load();
     setLoading(false);
   }
 
@@ -1495,6 +1574,7 @@ export default function App() {
       clearSession();
       setSession(false);
       setDemoMode(false);
+      setApiOutage(null);
       setLeads(null);
       setThreads(null);
       setDrafts(null);
@@ -1506,8 +1586,20 @@ export default function App() {
       setRuns(null);
       setNotice("Your session expired. Sign in again to load live data.");
     };
+    const onApiError = (event: Event) => {
+      const detail = (event as CustomEvent<{ status?: number; error?: string }>).detail;
+      if (!getToken()) return;
+      setApiOutage({
+        kind: /can't reach database|database server/i.test(detail?.error ?? "") ? "database" : "api",
+        message: "database_unreachable",
+      });
+    };
     window.addEventListener("desk:unauthorized", onUnauthorized);
-    return () => window.removeEventListener("desk:unauthorized", onUnauthorized);
+    window.addEventListener("desk:api-error", onApiError as EventListener);
+    return () => {
+      window.removeEventListener("desk:unauthorized", onUnauthorized);
+      window.removeEventListener("desk:api-error", onApiError as EventListener);
+    };
   }, []);
 
   const stats = useMemo(() => {
@@ -1532,6 +1624,7 @@ export default function App() {
     }
     setSession(true);
     setDemoMode(false);
+    setApiOutage(null);
     await load();
     setNotice("Signed in. Showing live Desk data.");
   }
@@ -1540,8 +1633,9 @@ export default function App() {
     clearSession();
     setSession(false);
     setDemoMode(false);
+    setApiOutage(null);
     setAuthMode("signin");
-    setScreen("pipeline");
+    setScreen("today");
     setMobileNavOpen(false);
     setLeads(null);
     setThreads(null);
@@ -2195,6 +2289,7 @@ export default function App() {
         onSignedIn={async (message) => {
           setSession(true);
           setDemoMode(false);
+          setApiOutage(null);
           setAuthMode("start");
           await load();
           if (message) setNotice(message);
@@ -2203,6 +2298,17 @@ export default function App() {
           setAuthMode("start");
           setDemoMode(true);
         }}
+      />
+    );
+  }
+
+  if (apiEnabled() && Boolean(getToken()) && apiOutage) {
+    return (
+      <OutageScreen
+        outage={apiOutage}
+        loading={loading}
+        onRetry={() => void onRetryConnection()}
+        onSignOut={signOutToLogin}
       />
     );
   }
@@ -2376,6 +2482,158 @@ export default function App() {
             </div>
           )}
           {loading && <div className="loading">Loading live desk…</div>}
+
+          {screen === "today" && (() => {
+            const leadCount = shownLeads.length;
+            const contacted = shownLeads.filter((l) => ["Contacted", "Replied", "Call booked", "Won"].includes(l.stage)).length;
+            const repliedCount = shownLeads.filter((l) => ["Replied", "Call booked", "Won"].includes(l.stage)).length;
+            const meetings = shownLeads.filter((l) => ["Call booked", "Won"].includes(l.stage)).length;
+            const sent = shownDrafts.filter((d) => d.status === "sent").length;
+            const bounced = shownLeads.filter((l) => l.emailStatus === "bounced").length;
+            const pending = shownDrafts.filter((d) => d.status === "pending").length;
+            const approvedNotSent = shownDrafts.filter((d) => d.status === "approved").length;
+            const needsReply = shownThreads.filter((t) => t.status === "needs_reply").length;
+            const bounceRate = sent ? Math.round((bounced / sent) * 100) : 0;
+            const matched = reconCards?.length ?? 0;
+            const actions: Array<{ count: number; title: string; detail: string; action: string; target: Screen }> = [
+              { count: needsReply, title: "Replies waiting", detail: "Answer real human replies without losing context.", action: "Open inbox", target: "inbox" },
+              { count: pending, title: "Drafts ready to review", detail: "Approve, edit or reject messages before anything sends.", action: "Review drafts", target: "approvals" },
+              { count: approvedNotSent, title: "Approved but not sent", detail: "Press Send now to deliver these messages.", action: "Open approvals", target: "approvals" },
+              { count: matched, title: "Starter prospects to review", detail: "Promote the best fits into your pipeline.", action: "Review candidates", target: "candidates" },
+            ];
+            return (
+              <section className="col">
+                <div className="page-header">
+                  <div className="titles">
+                    <span className="kicker">Today</span>
+                    <h2>{live ? "Here’s what needs you." : "Preview: here’s what needs you."}</h2>
+                  </div>
+                  <div className="actions">
+                    <button className="primary" type="button" disabled={findingProspects} onClick={() => void onFindProspects()}>
+                      {findingProspects ? "Searching…" : "Find prospects"}
+                    </button>
+                  </div>
+                </div>
+
+                {!live && (
+                  <div className="notice notice--warn">
+                    <span>You are viewing preview data. Sign in to see your live workspace.</span>
+                  </div>
+                )}
+
+                {live && leadCount === 0 && profile && (
+                  <div className="card welcome-card">
+                    <div className="col" style={{ gap: 6 }}>
+                      <span className="kicker">{matched > 0 ? "Starter shortlist ready" : "Workspace ready"}</span>
+                      <h2 className="welcome-title">
+                        {matched > 0
+                          ? `${matched} starter prospect${matched === 1 ? "" : "s"} ready for ${profile.companyName && profile.companyName !== "Your business" ? profile.companyName : "your business"}.`
+                          : `Find your first clients for ${profile.companyName && profile.companyName !== "Your business" ? profile.companyName : "your business"}.`}
+                      </h2>
+                      <p className="small muted" style={{ margin: 0 }}>
+                        {matched > 0
+                          ? "Review the starter shortlist, promote the best fits into Leads, then draft tailored outreach for your approval."
+                          : "Your business profile and playbook are saved. Find a starter shortlist matched to your profile, or refine your business profile first."}
+                      </p>
+                    </div>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      {matched > 0 ? (
+                        <button className="primary" type="button" onClick={() => setScreen("candidates")}>Review starter prospects</button>
+                      ) : (
+                        <button className="primary" type="button" disabled={findingProspects} onClick={() => void onFindProspects()}>
+                          {findingProspects ? "Searching…" : "Find my first prospects"}
+                        </button>
+                      )}
+                      <button className="ghost" type="button" onClick={() => setScreen("brand")}>Review business profile</button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="fd-grid today-metrics">
+                  <div className="card stat"><span className="label">Leads</span><span className="value">{leadCount}</span></div>
+                  <div className="card stat"><span className="label">Contacted</span><span className="value">{contacted}</span></div>
+                  <div className="card stat"><span className="label">Replies</span><span className="value">{repliedCount}</span></div>
+                  <div className="card stat"><span className="label">Meetings</span><span className="value">{meetings}</span></div>
+                </div>
+
+                <div className="today-grid">
+                  <div className="card col today-actions-card">
+                    <span className="kicker">Needs you now</span>
+                    {actions.map((item) => (
+                      <button
+                        key={item.title}
+                        type="button"
+                        className={`today-action${item.count > 0 ? " is-due" : ""}`}
+                        onClick={() => setScreen(item.target)}
+                      >
+                        <span className="today-action-count">{item.count}</span>
+                        <span className="today-action-copy">
+                          <b>{item.title}</b>
+                          <span className="small muted">{item.detail}</span>
+                        </span>
+                        <span className="small muted">{item.action} →</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="card col today-health-card">
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                      <div className="col" style={{ gap: 3 }}>
+                        <span className="kicker">Outbound health</span>
+                        <b>{sent === 0 ? "No sends yet" : bounceRate >= 5 ? "Deliverability needs attention" : "Sending looks healthy"}</b>
+                      </div>
+                      <Pill tone={sent === 0 ? "neutral" : bounceRate >= 5 ? "warn" : "good"}>
+                        {sent === 0 ? "Not started" : `${100 - bounceRate}% delivered`}
+                      </Pill>
+                    </div>
+                    <div className="today-progress" aria-hidden="true">
+                      <i style={{ width: `${sent === 0 ? 0 : Math.max(0, Math.min(100, 100 - bounceRate))}%` }} />
+                    </div>
+                    <span className="small muted">
+                      {sent} sent · {bounced} bounced{sent ? ` · ${bounceRate}% bounce rate` : ""} · {pending} drafts pending
+                    </span>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <button className="ghost" type="button" onClick={() => setScreen("settings")}>Sending settings</button>
+                      <button className="ghost" type="button" onClick={() => setScreen("approvals")}>Review drafts</button>
+                      <button className="ghost" type="button" onClick={() => setScreen("candidates")}>Find more prospects</button>
+                    </div>
+                    <span className="small muted">
+                      Emails are filtered for deliverable contacts before sending. Watch bounce rate; below 2% is healthy, above 5% needs pausing and cleaning.
+                    </span>
+                  </div>
+                </div>
+
+                <div className="card col">
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <span className="kicker">Recent conversations</span>
+                    <button className="ghost" type="button" style={{ minHeight: 32, padding: "4px 10px", fontSize: 12 }} onClick={() => setScreen("inbox")}>Open inbox</button>
+                  </div>
+                  {shownThreads.length === 0 ? (
+                    <div className="empty">No conversations yet. Replies from prospects will appear here.</div>
+                  ) : (
+                    <div className="col" style={{ gap: 8 }}>
+                      {shownThreads.slice(0, 5).map((thread) => (
+                        <button
+                          key={thread.id}
+                          type="button"
+                          className="thread-btn"
+                          onClick={() => { setScreen("inbox"); setSelectedThreadId(thread.id); }}
+                        >
+                          <span className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <b>{thread.subject || "(no subject)"}</b>
+                            <Pill tone={thread.status === "needs_reply" ? "warn" : thread.status === "replied" ? "good" : "neutral"}>
+                              {thread.status.replace(/_/g, " ")}
+                            </Pill>
+                          </span>
+                          <span className="small muted">{thread.channel}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            );
+          })()}
 
           {screen === "pipeline" && (
             <section className="col">
