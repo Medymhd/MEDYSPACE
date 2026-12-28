@@ -2,7 +2,7 @@
           "name": "app",
           "private": true,
           "version": "0.1.0",
-          "description": "MEDYSPACE — modular AI agent platform. First vertical: Interview Intelligence.",
+          "description": "VELARI — modular AI agent platform. First vertical: Interview Intelligence.",
           "packageManager": "pnpm@10.17.1",
           "engines": {
                     "node": ">=20"

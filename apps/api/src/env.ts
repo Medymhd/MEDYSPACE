@@ -33,7 +33,7 @@ export const env = {
     .map((value) => value.trim())
     .filter(Boolean),
   /** Emails allowed to claim the first password through the bootstrap endpoint. */
-  allowedEmails: (process.env.DESK_ALLOWED_EMAILS ?? "medyspaces@gmail.com,hemedymhd@gmail.com")
+  allowedEmails: (process.env.ALLOWED_EMAILS ?? process.env.DESK_ALLOWED_EMAILS ?? "medyspaces@gmail.com,hemedymhd@gmail.com")
     .split(",")
     .map((value) => value.trim().toLowerCase())
     .filter(Boolean),
@@ -41,7 +41,7 @@ export const env = {
   bootstrapToken: process.env.BOOTSTRAP_TOKEN ?? "",
   /** Resend key for optional platform email delivery. */
   resendApiKey: process.env.RESEND_API_KEY ?? "",
-  emailFrom: process.env.EMAIL_FROM ?? "MEDYSPACE <hello@medyspace.co.ke>",
+  emailFrom: process.env.EMAIL_FROM ?? "VELARI <hello@medyspace.co.ke>",
   emailReplyTo: process.env.EMAIL_REPLY_TO ?? "medyspaces@gmail.com",
   /** Resend webhook signing secret (whsec_...). Empty keeps the events endpoint dormant. */
   resendWebhookSecret: process.env.RESEND_WEBHOOK_SECRET ?? "",

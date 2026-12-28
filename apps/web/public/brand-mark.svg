@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="MEDYSPACE">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="VELARI">
   <defs>
     <linearGradient id="blade1" x1="0" y1="160" x2="0" y2="325" gradientUnits="userSpaceOnUse"><stop stop-color="#00E4F4"/><stop offset=".42" stop-color="#008CFF"/><stop offset=".78" stop-color="#064BFF"/><stop offset="1" stop-color="#13DDF1"/></linearGradient>
     <linearGradient id="blade2" x1="0" y1="105" x2="0" y2="325" gradientUnits="userSpaceOnUse"><stop stop-color="#09D8F5"/><stop offset=".35" stop-color="#087BFF"/><stop offset=".68" stop-color="#5511F5"/><stop offset="1" stop-color="#F20AE8"/></linearGradient>
