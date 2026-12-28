@@ -45,6 +45,16 @@ import {
 import { LOCAL_TEMPLATES, localTemplate, suggestLocalTemplate } from "../local/templates.js";
 import { bookingPageHeaders, buildBookingPageHtml } from "../local/publicPage.js";
 import { assertRole } from "./workspaces.js";
+import { mergeTruthFromLocal } from "../growth/truth.js";
+import { attributionFromRequest, recordGrowthEvent } from "../growth/events.js";
+
+interface LeadAttribution {
+  source: string;
+  medium: string;
+  campaign: string;
+  content: string;
+  referrer: string;
+}
 
 type BookingWithWorkspace = { workspaceId: string; config: LocalConfig; state: LocalState };
 
@@ -174,6 +184,7 @@ async function createOrLinkLead(
   workspaceId: string,
   config: LocalConfig,
   booking: LocalBooking,
+  attribution?: LeadAttribution,
 ): Promise<string | null> {
   try {
     const email = booking.email.trim().toLowerCase();
@@ -190,6 +201,7 @@ async function createOrLinkLead(
       const nextQualification = {
         ...qualification,
         booking: { ref: booking.ref, serviceId: booking.serviceId, serviceName: booking.serviceName, date: booking.date, time: booking.time, kind: booking.kind },
+        ...(attribution ? { attribution: { ...(asJsonObject(qualification.attribution)), ...attribution } } : {}),
       };
       const stage = booking.kind === "meeting" && ["New", ""].includes(existing.stage)
         ? "Call booked"
@@ -218,6 +230,7 @@ async function createOrLinkLead(
         notes: bookingLine,
         qualificationJson: {
           booking: { ref: booking.ref, serviceId: booking.serviceId, serviceName: booking.serviceName, date: booking.date, time: booking.time, kind: booking.kind },
+          ...(attribution ? { attribution } : {}),
         } as never,
       },
       select: { id: true },
@@ -235,6 +248,7 @@ interface PersistBookingInput {
   service: LocalService;
   request: BookingRequest;
   source: LocalBooking["source"];
+  attribution?: LeadAttribution;
   skipSlotCheck?: boolean;
   now?: Date;
 }
@@ -277,11 +291,21 @@ async function persistBooking(db: PrismaClient, input: PersistBookingInput): Pro
   state.bookings.unshift(booking);
   upsertCustomer(state, booking);
   await writeState(db, workspaceId, state);
-  const leadId = await createOrLinkLead(db, workspaceId, config, booking);
+  const leadId = await createOrLinkLead(db, workspaceId, config, booking, input.attribution);
   if (leadId) {
     booking.leadId = leadId;
     await writeState(db, workspaceId, state);
   }
+  await recordGrowthEvent(db, workspaceId, {
+    type: "booking_request",
+    source: input.attribution?.source || (input.source === "manual" ? "front_desk" : "booking_page"),
+    medium: input.attribution?.medium || (input.source === "manual" ? "manual" : "owned"),
+    campaign: input.attribution?.campaign || "",
+    content: input.attribution?.content || "",
+    path: `/book/${config.bookingToken}`,
+    leadId,
+    metadata: { bookingId: booking.id, ref: booking.ref, serviceName: booking.serviceName, kind: booking.kind, date: booking.date, time: booking.time },
+  });
   await pushWorkspaceNotification(db, workspaceId, {
     kind: "booking",
     title: `New ${booking.kind === "meeting" ? "meeting" : "booking"}: ${booking.serviceName}`,
@@ -383,10 +407,11 @@ export function localRoutes(app: FastifyInstance, db: PrismaClient): void {
       next.bookingToken = newBookingToken();
     }
     await writeConfig(db, workspaceId, next);
+    await mergeTruthFromLocal(db, workspaceId, next).catch(() => null);
     return reply.send({
       config: next,
       publicUrl: `${env.publicUrl.replace(/\/$/, "")}/book/${next.bookingToken}`,
-      note: "Saved. The public booking page uses this config immediately.",
+      note: "Saved. The public booking page uses this config immediately and Business Truth stays in sync.",
     });
   });
 
@@ -611,6 +636,12 @@ export function localRoutes(app: FastifyInstance, db: PrismaClient): void {
     }
     const service = found.config.services.find((s) => s.id === parsed.value.serviceId && s.active);
     if (!service) return reply.status(404).send({ ok: false, error: "service_not_found", message: "That service is no longer available." });
+    const attribution = attributionFromRequest({
+      body: (req.body ?? {}) as Record<string, unknown>,
+      referrer: typeof req.headers.referer === "string" ? req.headers.referer : null,
+      path: `/book/${token}`,
+      fallbackSource: "booking_page",
+    });
     try {
       const created = await persistBooking(db, {
         workspaceId: found.workspaceId,
@@ -619,6 +650,7 @@ export function localRoutes(app: FastifyInstance, db: PrismaClient): void {
         service,
         request: parsed.value,
         source: "public_page",
+        attribution,
       });
       return reply.status(201).send({ ok: true, booking: publicBookingView(created.booking) });
     } catch (error) {

@@ -16,6 +16,12 @@
   "prefer_related_applications": false,
   "shortcuts": [
     {
+      "name": "Growth OS",
+      "short_name": "Growth",
+      "description": "Score, next actions, Business Truth, visibility and attribution",
+      "url": "/growth"
+    },
+    {
       "name": "Concept Studio",
       "short_name": "Studio",
       "description": "Build a website concept, revise in chat and publish",

@@ -57,6 +57,7 @@ import {
   sitePublicUrl,
 } from "../concepts/site.js";
 import { pushWorkspaceNotification } from "../workspaceState.js";
+import { attributionFromRequest, recordGrowthEvent } from "../growth/events.js";
 import { buildConceptCopyPrompts, parseAndCleanConceptCopy } from "../concepts/copy.js";
 import { isVideoUpload, prepareUploadVideo } from "../concepts/videoAssets.js";
 import { selectBestFreeModel } from "../modelIntelligence/selector.js";
@@ -1190,6 +1191,13 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
       },
     });
     const base = env.publicUrl.replace(/\/+$/, "");
+    await recordGrowthEvent(db, workspaceId, {
+      type: "concept_shared",
+      source: "concept_share_link",
+      medium: "client_preview",
+      path: `/client/concept/${token.slice(0, 8)}…`,
+      metadata: { conceptId: id, business: row.business },
+    }).catch(() => null);
     return reply.send({
       project: compactProject(updated as unknown as Record<string, unknown>),
       shareUrl: `${base}/client/concept/${encodeURIComponent(token)}`,
@@ -1618,6 +1626,21 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!row) return reply.status(404).type("text/html").send("<h1>Page not found</h1>");
     const site = readSiteState(row.feedbackJson);
     if (!site || site.status !== "live") return reply.status(404).type("text/html").send("<h1>This site is not published</h1>");
+    const viewAttribution = attributionFromRequest({
+      body: (req.query ?? {}) as Record<string, unknown>,
+      referrer: typeof req.headers.referer === "string" ? req.headers.referer : null,
+      path: `/sites/${slug}`,
+      fallbackSource: "website",
+    });
+    await recordGrowthEvent(db, row.workspaceId, {
+      type: "site_view",
+      source: viewAttribution.source,
+      medium: viewAttribution.medium,
+      campaign: viewAttribution.campaign,
+      content: viewAttribution.content,
+      path: `/sites/${slug}`,
+      metadata: { conceptId: row.id, referrer: viewAttribution.referrer },
+    }).catch(() => null);
     try {
       const rendered = await renderProjectHtml({
         db,
@@ -1628,6 +1651,36 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     } catch {
       return reply.status(500).type("text/html").send("<h1>This site could not be rendered</h1>");
     }
+  });
+
+  app.get("/sites/:slug/sitemap.xml", async (req, reply) => {
+    const slug = String((req.params as { slug?: string })?.slug ?? "").trim();
+    if (!/^[A-Za-z0-9_-]{4,60}$/.test(slug)) return reply.status(404).type("text/plain").send("Not found");
+    const row = await db.conceptProject.findFirst({
+      where: { feedbackJson: { path: ["site", "slug"], equals: slug } } as never,
+      select: { feedbackJson: true, updatedAt: true },
+    }).catch(() => null);
+    const site = row ? readSiteState(row.feedbackJson) : null;
+    if (!row || !site || site.status !== "live") return reply.status(404).type("text/plain").send("Not found");
+    const base = env.publicUrl.replace(/\/$/, "");
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>${base}/sites/${slug}</loc>\n    <lastmod>${(row.updatedAt instanceof Date ? row.updatedAt : new Date()).toISOString().slice(0, 10)}</lastmod>\n  </url>\n</urlset>\n`;
+    return reply.header("content-type", "application/xml; charset=utf-8").header("cache-control", "no-store").send(xml);
+  });
+
+  app.get("/sites/:slug/robots.txt", async (req, reply) => {
+    const slug = String((req.params as { slug?: string })?.slug ?? "").trim();
+    if (!/^[A-Za-z0-9_-]{4,60}$/.test(slug)) return reply.status(404).type("text/plain").send("Not found");
+    const row = await db.conceptProject.findFirst({
+      where: { feedbackJson: { path: ["site", "slug"], equals: slug } } as never,
+      select: { feedbackJson: true },
+    }).catch(() => null);
+    const site = row ? readSiteState(row.feedbackJson) : null;
+    if (!row || !site || site.status !== "live") return reply.status(404).type("text/plain").send("Not found");
+    const base = env.publicUrl.replace(/\/$/, "");
+    return reply
+      .header("content-type", "text/plain; charset=utf-8")
+      .header("cache-control", "no-store")
+      .send(`User-agent: *\nAllow: /\nSitemap: ${base}/sites/${slug}/sitemap.xml\n`);
   });
 
   app.post("/sites/:slug/enquiry", { bodyLimit: 64 * 1024 }, async (req, reply) => {
@@ -1660,14 +1713,21 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     const parsed = parseEnquiryContact(contact);
     const reference = enquiryReference();
     const brief = asRecord(row.briefJson);
+    const attribution = attributionFromRequest({
+      body,
+      referrer: typeof req.headers.referer === "string" ? req.headers.referer : null,
+      path: `/sites/${slug}`,
+      fallbackSource: "website",
+    });
     const noteParts = [
       `Website enquiry via ${row.business} (${reference})`,
       service ? `Interested in: ${service}` : "",
       message ? `Message: ${message}` : "",
       `Contact: ${contact}`,
     ].filter(Boolean);
+    let enquiryLeadId: string | null = null;
     try {
-      await db.deskLead.create({
+      const createdLead = await db.deskLead.create({
         data: {
           workspaceId: row.workspaceId,
           business: name,
@@ -1685,12 +1745,25 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
               reference, projectId: row.id, siteSlug: slug, siteBusiness: row.business,
               service: service || null, message: message || null, contact,
             },
+            attribution,
           } as never,
         },
+        select: { id: true },
       });
+      enquiryLeadId = createdLead.id;
     } catch {
       return reply.status(503).send({ ok: false, error: "lead_save_failed", message: "Could not deliver the enquiry right now. Please try again or use email / WhatsApp." });
     }
+    await recordGrowthEvent(db, row.workspaceId, {
+      type: "enquiry",
+      source: attribution.source,
+      medium: attribution.medium,
+      campaign: attribution.campaign,
+      content: attribution.content,
+      path: `/sites/${slug}`,
+      leadId: enquiryLeadId,
+      metadata: { reference, siteSlug: slug, service: service || null, referrer: attribution.referrer },
+    }).catch(() => null);
     void pushWorkspaceNotification(db, row.workspaceId, {
       kind: "enquiry",
       title: `New website enquiry from ${name}`,

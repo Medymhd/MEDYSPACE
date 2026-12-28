@@ -9,6 +9,7 @@ import {
   saveProfile,
   templateList,
 } from "../agents/profile.js";
+import { mergeTruthFromProfile } from "../growth/truth.js";
 
 type Json = Record<string, unknown>;
 
@@ -45,6 +46,7 @@ export function workspaceProfileRoutes(app: FastifyInstance, db: PrismaClient): 
       return reply.status(400).send({ error: "companyName required" });
     }
     const profile = await saveProfile(db, workspaceId, body);
+    await mergeTruthFromProfile(db, workspaceId, profile).catch(() => null);
     return reply.send({ profile });
   });
 

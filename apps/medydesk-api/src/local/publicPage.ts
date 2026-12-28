@@ -263,6 +263,15 @@ footer{padding:30px 0 46px;border-top:1px solid var(--line);display:flex;justify
       email: $('email').value.trim(),
       notes: $('notes').value.trim()
     };
+    try {
+      var incoming = new URLSearchParams(window.location.search);
+      payload.source = incoming.get('utm_source') || incoming.get('source') || '';
+      payload.utm_source = incoming.get('utm_source') || '';
+      payload.utm_medium = incoming.get('utm_medium') || '';
+      payload.utm_campaign = incoming.get('utm_campaign') || '';
+      payload.utm_content = incoming.get('utm_content') || '';
+      payload.referrer = document.referrer || '';
+    } catch (e) {}
     if (!payload.serviceId || !payload.date) { setStatus('Choose a service and a date.', 'err'); return; }
     if (!payload.time) { setStatus('Pick one of the available times.', 'err'); return; }
     if (!payload.name) { setStatus('Enter your name so the team knows who is coming.', 'err'); return; }

@@ -31,6 +31,11 @@ test("standalone MedyDesk API mounts Desk routes and guards them", async () => {
       "/v1/local/overview?workspaceId=ws_test",
       "/v1/media/studio?workspaceId=ws_test",
       "/v1/media/assets?workspaceId=ws_test",
+      "/v1/growth/overview?workspaceId=ws_test",
+      "/v1/growth/truth?workspaceId=ws_test",
+      "/v1/growth/visibility?workspaceId=ws_test",
+      "/v1/growth/attribution?workspaceId=ws_test",
+      "/v1/growth/inbox?workspaceId=ws_test",
       "/v1/desk/suppressions?workspaceId=ws_test",
       "/v1/desk/workspace-export?workspaceId=ws_test",
     ]) {
