@@ -137,6 +137,24 @@ import {
   type WorkspaceNote,
 } from "./api";
 import {
+  createArrival,
+  createMediaJob,
+  createOfferCards,
+  deleteArrival,
+  deleteMediaAsset,
+  deleteMediaProvider,
+  getMediaStudio,
+  pollMediaJob,
+  saveMediaProvider,
+  updateArrival,
+  uploadMediaAsset,
+  type ArrivalProjectInfo,
+  type ArrivalResponse,
+  type MediaAssetInfo,
+  type MediaJobInfo,
+  type MediaStudioInfo,
+} from "./mediaApi";
+import {
   addSocialInboxMessage,
   addSocialReview,
   addSuppression,
@@ -198,7 +216,7 @@ import {
   type SuppressionInfo,
 } from "./growthApi";
 
-type Screen = "today" | "pipeline" | "candidates" | "inbox" | "agents" | "social" | "frontdesk" | "memory" | "campaigns" | "approvals" | "concepts" | "models" | "brand" | "settings";
+type Screen = "today" | "pipeline" | "candidates" | "inbox" | "agents" | "social" | "frontdesk" | "media" | "memory" | "campaigns" | "approvals" | "concepts" | "models" | "brand" | "settings";
 
 function initialScreen(): Screen {
   try {
@@ -208,6 +226,7 @@ function initialScreen(): Screen {
     if (["concept", "concepts", "studio", "concept-studio"].includes(tool) || path === "/studio" || path === "/concepts") return "concepts";
     if (["frontdesk", "front-desk", "bookings", "local"].includes(tool) || path === "/frontdesk" || path === "/front-desk") return "frontdesk";
     if (["social", "social-studio"].includes(tool) || path === "/social") return "social";
+    if (["media", "media-studio", "visuals"].includes(tool) || path === "/media") return "media";
     const hash = window.location.hash.replace(/^#/, "").toLowerCase();
     if (["studio", "concepts"].includes(hash)) return "concepts";
   } catch {
@@ -231,6 +250,7 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: Screen; label: strin
     label: "Studio",
     items: [
       { id: "concepts", label: "Concept Studio", hint: "Standalone websites, chat revision, publish & export" },
+      { id: "media", label: "Media Studio", hint: "BYOK product shots, video, offer cards & arrival pages" },
       { id: "social", label: "Social Studio", hint: "Plan, compose, connect, inbox, reviews & ads" },
       { id: "frontdesk", label: "Front Desk", hint: "Bookings, services, reminders and local tools" },
     ],
@@ -738,6 +758,14 @@ function NavIcon({ name }: { name: Screen | "more" }) {
           <path d="m20.5 3.5-6.7 17-3.6-6.7-6.7-3.6 17-6.7Z" />
         </svg>
       );
+    case "media":
+      return (
+        <svg {...common}>
+          <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+          <circle cx="9" cy="10" r="1.6" />
+          <path d="m4.5 17 5-4.5 3.2 2.7 2.6-2.2 4.2 4" />
+        </svg>
+      );
     case "social":
       return (
         <svg {...common}>
@@ -829,6 +857,55 @@ function OutageScreen({
           <button className="ghost" type="button" onClick={onSignOut}>Sign out</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function MediaPicker({
+  assets,
+  selected,
+  onChange,
+  multiple = true,
+  imagesOnly = false,
+  limit = 12,
+}: {
+  assets: MediaAssetInfo[];
+  selected: string[];
+  onChange: (ids: string[]) => void;
+  multiple?: boolean;
+  imagesOnly?: boolean;
+  limit?: number;
+}) {
+  const visible = assets.filter((asset) => !imagesOnly || asset.mediaKind === "image").slice(0, limit);
+  if (!visible.length) return <span className="small muted">No media yet. Upload a photo or video in Library.</span>;
+  return (
+    <div className="media-grid">
+      {visible.map((asset) => {
+        const active = selected.includes(asset.id);
+        return (
+          <button
+            key={asset.id}
+            type="button"
+            className={"media-card" + (active ? " on" : "")}
+            aria-pressed={active}
+            onClick={() => {
+              if (multiple) onChange(active ? selected.filter((id) => id !== asset.id) : [...selected, asset.id]);
+              else onChange(active ? [] : [asset.id]);
+            }}
+            style={{ cursor: "pointer" }}
+          >
+            {asset.mediaKind === "video" ? (
+              <video className="media-thumb" src={asset.url} muted loop playsInline preload="metadata" />
+            ) : (
+              <img className="media-thumb" src={asset.url} alt={asset.alt || asset.description || asset.filename} loading="lazy" />
+            )}
+            <div className="media-meta">
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={asset.description || asset.filename}>{asset.description || asset.filename}</span>
+              <span>{active ? "✓" : asset.mediaKind}</span>
+            </div>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -945,6 +1022,54 @@ export default function App() {
   const [exportBusy, setExportBusy] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
+  const [mediaStudio, setMediaStudio] = useState<MediaStudioInfo | null>(null);
+  const [mediaTab, setMediaTab] = useState<"generate" | "offercards" | "arrival" | "library" | "providers">("generate");
+  const [mediaBusy, setMediaBusy] = useState<string | null>(null);
+  const [mediaProviderForm, setMediaProviderForm] = useState({ provider: "gemini", secret: "", modelId: "", baseUrl: "" });
+  const [mediaJobForm, setMediaJobForm] = useState({
+    kind: "image" as "image" | "video",
+    provider: "gemini",
+    mode: "product_shot",
+    model: "",
+    prompt: "",
+    sourceAssetIds: [] as string[],
+    aspectRatio: "1:1",
+    durationSeconds: "5",
+    description: "",
+    providerInput: "",
+  });
+  const [mediaLastJob, setMediaLastJob] = useState<MediaJobInfo | null>(null);
+  const [mediaLastAssets, setMediaLastAssets] = useState<MediaAssetInfo[]>([]);
+  const [mediaUploadDesc, setMediaUploadDesc] = useState("");
+  const [offerForm, setOfferForm] = useState({
+    assetId: "",
+    logoAssetId: "",
+    headline: "",
+    subline: "",
+    offer: "",
+    badge: "",
+    cta: "Book now",
+    theme: "cobalt",
+    formats: ["square", "portrait"] as string[],
+  });
+  const [arrivalForm, setArrivalForm] = useState({
+    businessName: "",
+    tagline: "",
+    address: "",
+    destinationQuery: "",
+    originQuery: "",
+    entranceAssetId: "",
+    interiorAssetIds: [] as string[],
+    logoAssetId: "",
+    videoAssetId: "",
+    phone: "",
+    whatsapp: "",
+    email: "",
+    bookingUrl: "",
+    mapUrl: "",
+  });
+  const [arrivalEditingId, setArrivalEditingId] = useState<string | null>(null);
+  const [arrivalResult, setArrivalResult] = useState<ArrivalResponse | null>(null);
   const [facts, setFacts] = useState<WorkspaceFact[] | null>(null);
   const [notes, setNotes] = useState<WorkspaceNote[] | null>(null);
   const [factKind, setFactKind] = useState("fact");
@@ -1133,13 +1258,13 @@ export default function App() {
     return () => { alive = false; };
   }, [screen]);
 
-  const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards || socialStudio || frontdesk));
+  const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards || socialStudio || frontdesk || mediaStudio));
 
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
     try {
-      const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq, gs, gl, gsup] = await Promise.all([
+      const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq, gs, gl, gsup, gm] = await Promise.all([
         listLeads(),
         listThreads(),
         listDrafts(),
@@ -1165,8 +1290,9 @@ export default function App() {
         getSocialStudio(),
         getLocalOverview(),
         listSuppressions(),
+        getMediaStudio(),
       ]);
-      const allFailed = [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq, gs.data ?? null, gl.data ?? null, gsup.data ?? null].every((value) => value == null);
+      const allFailed = [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq, gs.data ?? null, gl.data ?? null, gsup.data ?? null, gm.data ?? null].every((value) => value == null);
       if (allFailed) {
         const ready = await checkApiReady();
         setApiOutage({
@@ -1229,6 +1355,7 @@ export default function App() {
       }
       if (gl.ok && gl.data) applyFrontdesk(gl.data, true);
       if (gsup.ok && gsup.data) setSuppressions(gsup.data.suppressions);
+      if (gm.ok && gm.data) setMediaStudio(gm.data);
       if (si) {
         setSendingIdentity(si.identity);
         setSendingHealth(si.health);
@@ -1850,6 +1977,324 @@ export default function App() {
       const ok = Object.values(updated.results ?? {}).some((entry) => entry.ok);
       setNotice(ok ? "Published." : "Nothing sent: no channel is connected for those platforms yet.");
     }
+  }
+
+  async function refreshMediaStudio(showError = true): Promise<MediaStudioInfo | null> {
+    const res = await getMediaStudio();
+    if (res.ok && res.data) {
+      setMediaStudio(res.data);
+      return res.data;
+    }
+    if (showError) setNotice(res.hint ?? res.error ?? "Could not load Media Studio.");
+    return null;
+  }
+
+  async function syncConceptAssetsFromLibrary() {
+    const fresh = await listConceptAssets();
+    if (fresh) setConceptAssets(fresh);
+  }
+
+  function mediaCopy(text: string, label: string) {
+    void navigator.clipboard.writeText(text).then(() => setNotice(`${label} copied.`)).catch(() => setNotice(`Could not copy ${label.toLowerCase()} automatically — select and copy it manually.`));
+  }
+
+  async function onSaveMediaProvider(event: FormEvent) {
+    event.preventDefault();
+    if (!mediaProviderForm.secret.trim()) return;
+    setMediaBusy("provider-save");
+    const res = await saveMediaProvider({
+      provider: mediaProviderForm.provider,
+      secret: mediaProviderForm.secret.trim(),
+      ...(mediaProviderForm.modelId.trim() ? { modelId: mediaProviderForm.modelId.trim() } : {}),
+      ...(mediaProviderForm.provider === "openai" && mediaProviderForm.baseUrl.trim() ? { baseUrl: mediaProviderForm.baseUrl.trim() } : {}),
+    });
+    setMediaBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not save the media provider key.");
+      return;
+    }
+    setMediaProviderForm({ ...mediaProviderForm, secret: "" });
+    await refreshMediaStudio(false);
+    setNotice("Media provider key encrypted and saved. It is never returned by the API.");
+  }
+
+  async function onDeleteMediaProvider(provider: string, label: string) {
+    setMediaBusy(`provider-del:${provider}`);
+    const res = await deleteMediaProvider(provider);
+    setMediaBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not remove the provider key.");
+      return;
+    }
+    await refreshMediaStudio(false);
+    setNotice(`${label} key removed.`);
+  }
+
+  async function onUploadMediaAssets(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!files.length) return;
+    setMediaBusy("upload");
+    let ok = 0;
+    let failed = 0;
+    let lastError = "";
+    for (const file of files.slice(0, 4)) {
+      if (file.size > 8 * 1024 * 1024) {
+        failed += 1;
+        lastError = `${file.name} is over 8MB`;
+        continue;
+      }
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(reader.error ?? new Error("read_failed"));
+          reader.readAsDataURL(file);
+        });
+        const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, "");
+        const isVideo = /^video\//i.test(file.type) || /\.(mp4|webm)$/i.test(file.name);
+        const res = await uploadMediaAsset({
+          kind: isVideo ? "video" : "image",
+          filename: file.name,
+          base64,
+          ...(mediaUploadDesc.trim() ? { description: mediaUploadDesc.trim(), alt: mediaUploadDesc.trim() } : {}),
+        });
+        if (res.ok) ok += 1;
+        else {
+          failed += 1;
+          lastError = res.hint ?? res.error ?? "upload_failed";
+        }
+      } catch {
+        failed += 1;
+        lastError = "Could not read file";
+      }
+    }
+    setMediaBusy(null);
+    setMediaUploadDesc("");
+    await refreshMediaStudio(false);
+    setNotice(ok ? `${ok} file${ok === 1 ? "" : "s"} uploaded and optimised${failed ? `; ${failed} failed (${lastError})` : ""}.` : `No files uploaded${lastError ? ` (${lastError})` : ""}. Use JPG/PNG/WebP/AVIF or MP4/WebM up to 8MB.`);
+  }
+
+  async function onDeleteMediaAsset(item: MediaAssetInfo) {
+    setMediaBusy(`asset:${item.id}`);
+    const res = await deleteMediaAsset(item.id);
+    setMediaBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not delete the asset.");
+      return;
+    }
+    if (offerForm.assetId === item.id) setOfferForm((prev) => ({ ...prev, assetId: "" }));
+    if (arrivalForm.entranceAssetId === item.id) setArrivalForm((prev) => ({ ...prev, entranceAssetId: "" }));
+    setArrivalForm((prev) => ({ ...prev, interiorAssetIds: prev.interiorAssetIds.filter((id) => id !== item.id) }));
+    await refreshMediaStudio(false);
+    await syncConceptAssetsFromLibrary();
+    setNotice("Asset deleted from the workspace library.");
+  }
+
+  async function onGenerateMediaJob(event: FormEvent) {
+    event.preventDefault();
+    if (!mediaJobForm.prompt.trim() && mediaJobForm.sourceAssetIds.length === 0) {
+      setNotice("Describe what to create or attach a reference photo.");
+      return;
+    }
+    let providerInput: Record<string, unknown> | undefined;
+    if (mediaJobForm.providerInput.trim()) {
+      try {
+        const parsed = JSON.parse(mediaJobForm.providerInput) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not_object");
+        providerInput = parsed as Record<string, unknown>;
+      } catch {
+        setNotice("Advanced model input must be a JSON object, e.g. {\"seed\": 42}.");
+        return;
+      }
+    }
+    setMediaBusy("generate");
+    const res = await createMediaJob({
+      kind: mediaJobForm.kind,
+      provider: mediaJobForm.provider,
+      mode: mediaJobForm.mode,
+      prompt: mediaJobForm.prompt.trim(),
+      ...(mediaJobForm.model.trim() ? { model: mediaJobForm.model.trim() } : {}),
+      sourceAssetIds: mediaJobForm.sourceAssetIds,
+      aspectRatio: mediaJobForm.aspectRatio,
+      ...(mediaJobForm.kind === "video" ? { durationSeconds: numberOrZero(mediaJobForm.durationSeconds) || 5 } : {}),
+      ...(mediaJobForm.description.trim() ? { description: mediaJobForm.description.trim() } : {}),
+      ...(providerInput ? { providerInput } : {}),
+    });
+    setMediaBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not start generation.");
+      return;
+    }
+    setMediaLastJob(res.data.job);
+    setMediaLastAssets([...(res.data.asset ? [res.data.asset] : []), ...(res.data.assets ?? [])]);
+    await refreshMediaStudio(false);
+    if (res.data.job.status === "completed") await syncConceptAssetsFromLibrary();
+    setNotice(`${res.data.note}${res.data.job.error ? ` (${res.data.job.error})` : ""}`);
+  }
+
+  async function onPollMediaJob(job: MediaJobInfo) {
+    setMediaBusy(`poll:${job.id}`);
+    const res = await pollMediaJob(job.id);
+    setMediaBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not check job status.");
+      return;
+    }
+    setMediaLastJob(res.data.job);
+    if (res.data.asset || res.data.assets) {
+      setMediaLastAssets([...(res.data.asset ? [res.data.asset] : []), ...(res.data.assets ?? [])]);
+    }
+    await refreshMediaStudio(false);
+    if (res.data.job.status === "completed") await syncConceptAssetsFromLibrary();
+    setNotice(`${res.data.note}${res.data.job.error ? ` (${res.data.job.error})` : ""}`);
+  }
+
+  async function onGenerateOfferCards(event: FormEvent) {
+    event.preventDefault();
+    if (!offerForm.assetId) {
+      setNotice("Choose a product or place photo from the library first.");
+      return;
+    }
+    if (!offerForm.headline.trim()) {
+      setNotice("Add the main headline for the offer card.");
+      return;
+    }
+    if (!offerForm.formats.length) {
+      setNotice("Choose at least one format.");
+      return;
+    }
+    setMediaBusy("offercards");
+    const res = await createOfferCards({
+      assetId: offerForm.assetId,
+      ...(offerForm.logoAssetId ? { logoAssetId: offerForm.logoAssetId } : {}),
+      headline: offerForm.headline.trim(),
+      subline: offerForm.subline.trim(),
+      offer: offerForm.offer.trim(),
+      badge: offerForm.badge.trim(),
+      cta: offerForm.cta.trim(),
+      theme: offerForm.theme,
+      formats: offerForm.formats,
+    });
+    setMediaBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not generate offer cards.");
+      return;
+    }
+    setMediaLastJob(res.data.job);
+    setMediaLastAssets(res.data.cards);
+    await refreshMediaStudio(false);
+    await syncConceptAssetsFromLibrary();
+    await refreshSocialStudio(false);
+    setNotice(res.data.note);
+  }
+
+  async function onBuildArrival(event: FormEvent) {
+    event.preventDefault();
+    if (!arrivalForm.address.trim() && !arrivalForm.destinationQuery.trim()) {
+      setNotice("Enter the business address or place name first.");
+      return;
+    }
+    const payload = {
+      businessName: arrivalForm.businessName.trim(),
+      tagline: arrivalForm.tagline.trim(),
+      address: arrivalForm.address.trim(),
+      destinationQuery: arrivalForm.destinationQuery.trim(),
+      originQuery: arrivalForm.originQuery.trim(),
+      ...(arrivalForm.entranceAssetId ? { entranceAssetId: arrivalForm.entranceAssetId } : {}),
+      interiorAssetIds: arrivalForm.interiorAssetIds,
+      ...(arrivalForm.logoAssetId ? { logoAssetId: arrivalForm.logoAssetId } : {}),
+      ...(arrivalForm.videoAssetId ? { videoAssetId: arrivalForm.videoAssetId } : {}),
+      phone: arrivalForm.phone.trim(),
+      whatsapp: arrivalForm.whatsapp.trim(),
+      email: arrivalForm.email.trim(),
+      bookingUrl: arrivalForm.bookingUrl.trim(),
+      mapUrl: arrivalForm.mapUrl.trim(),
+    };
+    setMediaBusy("arrival");
+    const res = arrivalEditingId ? await updateArrival(arrivalEditingId, payload) : await createArrival(payload);
+    setMediaBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not build the arrival page.");
+      return;
+    }
+    setArrivalResult(res.data);
+    setArrivalEditingId(res.data.arrival.id);
+    await refreshMediaStudio(false);
+    setNotice(res.data.note ?? "Arrival page saved.");
+  }
+
+  function onEditArrival(project: ArrivalProjectInfo) {
+    setArrivalEditingId(project.id);
+    setArrivalForm({
+      businessName: project.businessName,
+      tagline: project.tagline,
+      address: project.address,
+      destinationQuery: project.destinationQuery,
+      originQuery: project.originQuery,
+      entranceAssetId: project.entranceAssetId ?? "",
+      interiorAssetIds: project.interiorAssetIds,
+      logoAssetId: project.logoAssetId ?? "",
+      videoAssetId: project.videoAssetId ?? "",
+      phone: project.phone,
+      whatsapp: project.whatsapp,
+      email: project.email,
+      bookingUrl: project.bookingUrl,
+      mapUrl: project.mapUrl,
+    });
+    if (project.storyboard && project.publicUrl && project.mapsUrl) {
+      setArrivalResult({ arrival: project, publicUrl: project.publicUrl, mapsUrl: project.mapsUrl, storyboard: project.storyboard, media: [] });
+    } else {
+      setArrivalResult(null);
+    }
+    setMediaTab("arrival");
+  }
+
+  function resetArrivalForm() {
+    setArrivalEditingId(null);
+    setArrivalResult(null);
+    setArrivalForm({
+      businessName: mediaStudio?.businessName ?? "",
+      tagline: "",
+      address: "",
+      destinationQuery: "",
+      originQuery: "",
+      entranceAssetId: "",
+      interiorAssetIds: [],
+      logoAssetId: "",
+      videoAssetId: "",
+      phone: "",
+      whatsapp: "",
+      email: "",
+      bookingUrl: "",
+      mapUrl: "",
+    });
+  }
+
+  async function onDeleteArrival(project: ArrivalProjectInfo) {
+    setMediaBusy(`arrival-del:${project.id}`);
+    const res = await deleteArrival(project.id);
+    setMediaBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not delete the arrival page.");
+      return;
+    }
+    if (arrivalEditingId === project.id) resetArrivalForm();
+    await refreshMediaStudio(false);
+    setNotice("Arrival page deleted. Its public link no longer works.");
+  }
+
+  async function onRecomputeArrival(project: ArrivalProjectInfo) {
+    setMediaBusy(`arrival-route:${project.id}`);
+    const res = await updateArrival(project.id, { recomputeRoute: true });
+    setMediaBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not recompute the route.");
+      return;
+    }
+    if (arrivalEditingId === project.id) setArrivalResult(res.data);
+    await refreshMediaStudio(false);
+    setNotice(res.data.note ?? "Route recomputed.");
   }
 
   async function onMoveLeadStage(lead: Lead, stage: string) {
@@ -6714,6 +7159,680 @@ export default function App() {
             );
           })()}
 
+          {screen === "media" && (() => {
+            const assets = mediaStudio?.assets ?? [];
+            const providers = mediaStudio?.providers ?? [];
+            const jobs = mediaStudio?.jobs ?? [];
+            const arrivals = mediaStudio?.arrivals ?? [];
+            const availableProviders = providers.filter((provider) => provider.capabilities.includes(mediaJobForm.kind) && provider.connected);
+            const selectedProvider = providers.find((provider) => provider.provider === mediaJobForm.provider) ?? null;
+            const modesForKind = (mediaStudio?.modes ?? []).filter((mode) => mode.kind === mediaJobForm.kind);
+            const currentArrival: ArrivalProjectInfo | null = arrivalResult?.arrival ?? (arrivalEditingId ? arrivals.find((item) => item.id === arrivalEditingId) ?? null : null);
+            const arrivalPublic = arrivalResult?.publicUrl ?? currentArrival?.publicUrl ?? "";
+            const arrivalStoryboard = arrivalResult?.storyboard ?? currentArrival?.storyboard ?? null;
+            const arrivalMaps = arrivalResult?.mapsUrl ?? currentArrival?.mapsUrl ?? "";
+            const offerResults = mediaLastAssets.length ? mediaLastAssets : assets.filter((asset) => asset.filename.startsWith("offer-")).slice(0, 8);
+            const playableAssets = mediaLastAssets.length ? mediaLastAssets : assets.filter((asset) => asset.library === "generated").slice(0, 8);
+            return (
+              <section className="col">
+                <div className="page-header">
+                  <div className="titles">
+                    <span className="kicker">Media Studio</span>
+                    <h2>Product shots, ad creatives and arrival films — with your own model keys.</h2>
+                  </div>
+                  <span className="small muted">BYOK image + video · free local offer cards &amp; OpenStreetMap route pages</span>
+                </div>
+
+                <div className="studio-tabs" role="tablist" aria-label="Media Studio sections">
+                  {([
+                    ["generate", "Image & video"],
+                    ["offercards", "Offer cards (free)"],
+                    ["arrival", "How to find us"],
+                    ["library", `Library${assets.length ? ` (${assets.length})` : ""}`],
+                    ["providers", `Providers${providers.filter((p) => p.connected).length ? ` (${providers.filter((p) => p.connected).length})` : ""}`],
+                  ] as const).map(([key, label]) => (
+                    <button key={key} type="button" role="tab" aria-selected={mediaTab === key} className={"studio-tab" + (mediaTab === key ? " on" : "")} onClick={() => setMediaTab(key)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {!live && <div className="notice notice--warn"><span>Sign in to use Media Studio. Generated media, keys and arrival pages are workspace data.</span></div>}
+
+                {mediaTab === "generate" && (
+                  <>
+                    <div className="notice">
+                      <span>
+                        Media generation uses <b>your own provider key</b> and is billed by that provider to your account. Nothing runs automatically, nothing retries a paid call, and generated files are saved only when the provider returns them. No key yet? Use <b>Offer cards (free)</b> and the <b>Library</b> meanwhile.
+                      </span>
+                    </div>
+                    <div className="fd-split">
+                      <form className="card col" style={{ gap: 10 }} onSubmit={(event) => void onGenerateMediaJob(event)}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                          <div className="col" style={{ gap: 2 }}>
+                            <span className="kicker">Generate image or video</span>
+                            <b className="small">Upload or pick a real product/place photo, describe the result, keep the subject faithful.</b>
+                          </div>
+                        </div>
+                        {availableProviders.length === 0 && (
+                          <div className="g-card g-card--accent">
+                            <span className="small">No connected provider supports {mediaJobForm.kind} yet.</span>
+                            <button className="ghost" type="button" onClick={() => setMediaTab("providers")} style={{ alignSelf: "flex-start" }}>Add a BYOK media key</button>
+                            <span className="small muted">Tip: Google Gemini or OpenAI Images for images; fal.ai or Replicate for video (choose a model id).</span>
+                          </div>
+                        )}
+                        <div className="g-grid-3">
+                          <label className="g-label">
+                            <span>Output</span>
+                            <select
+                              className="g-select"
+                              value={mediaJobForm.kind}
+                              onChange={(event) => {
+                                const kind = event.target.value as "image" | "video";
+                                const nextProviders = providers.filter((provider) => provider.capabilities.includes(kind) && provider.connected);
+                                const nextModes = (mediaStudio?.modes ?? []).filter((mode) => mode.kind === kind);
+                                setMediaJobForm({
+                                  ...mediaJobForm,
+                                  kind,
+                                  provider: nextProviders.some((p) => p.provider === mediaJobForm.provider) ? mediaJobForm.provider : nextProviders[0]?.provider ?? mediaJobForm.provider,
+                                  mode: nextModes.some((m) => m.key === mediaJobForm.mode) ? mediaJobForm.mode : nextModes[0]?.key ?? mediaJobForm.mode,
+                                  model: "",
+                                  aspectRatio: kind === "video" ? "9:16" : mediaJobForm.aspectRatio,
+                                });
+                              }}
+                            >
+                              <option value="image">Image</option>
+                              <option value="video">Video clip</option>
+                            </select>
+                          </label>
+                          <label className="g-label">
+                            <span>Provider (BYOK)</span>
+                            <select
+                              className="g-select"
+                              value={mediaJobForm.provider}
+                              onChange={(event) => setMediaJobForm({ ...mediaJobForm, provider: event.target.value, model: "" })}
+                            >
+                              {providers.filter((provider) => provider.capabilities.includes(mediaJobForm.kind)).map((provider) => (
+                                <option key={provider.provider} value={provider.provider}>{provider.provider}{provider.connected ? " · connected" : " · not connected"}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="g-label">
+                            <span>What is this for?</span>
+                            <select
+                              className="g-select"
+                              value={mediaJobForm.mode}
+                              onChange={(event) => setMediaJobForm({ ...mediaJobForm, mode: event.target.value })}
+                            >
+                              {modesForKind.map((mode) => <option key={mode.key} value={mode.key}>{mode.label}</option>)}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="g-grid-3">
+                          <label className="g-label">
+                            <span>Model id (blank = provider default)</span>
+                            <input
+                              className="g-input"
+                              value={mediaJobForm.model}
+                              onChange={(event) => setMediaJobForm({ ...mediaJobForm, model: event.target.value })}
+                              placeholder={selectedProvider?.modelId || selectedProvider?.defaultModel || selectedProvider?.modelHint || "e.g. fal-ai/flux/dev"}
+                            />
+                          </label>
+                          <label className="g-label">
+                            <span>Aspect ratio</span>
+                            <select className="g-select" value={mediaJobForm.aspectRatio} onChange={(event) => setMediaJobForm({ ...mediaJobForm, aspectRatio: event.target.value })}>
+                              <option value="1:1">Square 1:1</option>
+                              <option value="4:5">Portrait 4:5</option>
+                              <option value="9:16">Story / Reel 9:16</option>
+                              <option value="16:9">Landscape 16:9</option>
+                              <option value="3:2">Photo 3:2</option>
+                            </select>
+                          </label>
+                          {mediaJobForm.kind === "video" ? (
+                            <label className="g-label">
+                              <span>Duration (seconds, 1–30)</span>
+                              <input className="g-input" type="number" min={1} max={30} value={mediaJobForm.durationSeconds} onChange={(event) => setMediaJobForm({ ...mediaJobForm, durationSeconds: event.target.value })} />
+                            </label>
+                          ) : (
+                            <label className="g-label">
+                              <span>Short description (saved with file)</span>
+                              <input className="g-input" value={mediaJobForm.description} onChange={(event) => setMediaJobForm({ ...mediaJobForm, description: event.target.value })} placeholder="e.g. Coffee bag studio hero" />
+                            </label>
+                          )}
+                        </div>
+                        <label className="g-label">
+                          <span>Prompt / brief — what should the result look like?</span>
+                          <textarea
+                            className="g-textarea"
+                            rows={4}
+                            value={mediaJobForm.prompt}
+                            onChange={(event) => setMediaJobForm({ ...mediaJobForm, prompt: event.target.value })}
+                            placeholder="e.g. Transform this phone photo into a premium studio product shot on a warm stone counter, soft window light, gentle contact shadow, keep label and packaging exactly."
+                          />
+                        </label>
+                        {mediaJobForm.kind === "video" && (
+                          <label className="g-label">
+                            <span>Short description (saved with video)</span>
+                            <input className="g-input" value={mediaJobForm.description} onChange={(event) => setMediaJobForm({ ...mediaJobForm, description: event.target.value })} placeholder="e.g. Entrance reveal clip" />
+                          </label>
+                        )}
+                        <div className="col" style={{ gap: 5 }}>
+                          <span className="small muted">Reference photos/video from the library (up to 6; click to select). For video, pick the real entrance/interior/product photo.</span>
+                          <MediaPicker
+                            assets={assets}
+                            selected={mediaJobForm.sourceAssetIds}
+                            onChange={(ids) => setMediaJobForm({ ...mediaJobForm, sourceAssetIds: ids.slice(0, 6) })}
+                            limit={18}
+                          />
+                          {mediaJobForm.sourceAssetIds.length > 0 && <span className="small muted">{mediaJobForm.sourceAssetIds.length} source asset{mediaJobForm.sourceAssetIds.length === 1 ? "" : "s"} selected. fal/Replicate models receive signed public URLs, so PUBLIC_URL must be https in production.</span>}
+                        </div>
+                        <details>
+                          <summary className="small muted">Advanced: provider-specific input overrides (JSON)</summary>
+                          <textarea
+                            className="g-textarea"
+                            rows={3}
+                            value={mediaJobForm.providerInput}
+                            onChange={(event) => setMediaJobForm({ ...mediaJobForm, providerInput: event.target.value })}
+                            placeholder='{"seed": 42, "negative_prompt": "blurry"}'
+                            style={{ marginTop: 8 }}
+                          />
+                          <span className="small muted">Merged over the default input for your chosen model (useful for model-specific fields like seed, guidance_scale, image_url, etc.).</span>
+                        </details>
+                        <div className="g-row">
+                          <button className="primary" type="submit" disabled={!live || mediaBusy === "generate" || availableProviders.length === 0}>
+                            {mediaBusy === "generate" ? "Sending to provider..." : `Generate ${mediaJobForm.kind} with ${mediaJobForm.provider}`}
+                          </button>
+                          <span className="small muted">Uses your provider key and quota. Keys never leave the encrypted server vault.</span>
+                        </div>
+                      </form>
+
+                      <div className="col" style={{ gap: 10 }}>
+                        {mediaLastJob && (
+                          <div className="card col" style={{ gap: 8, borderColor: mediaLastJob.status === "failed" ? "rgba(255,120,80,.4)" : "var(--border)" }}>
+                            <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                              <span className="kicker">Latest job</span>
+                              <Pill tone={mediaLastJob.status === "completed" ? "good" : mediaLastJob.status === "failed" ? "warn" : "info"}>{mediaLastJob.status}</Pill>
+                            </div>
+                            <span className="small">{mediaLastJob.kind} · {mediaLastJob.mode} · {mediaLastJob.provider}/{mediaLastJob.model || "default"}</span>
+                            {mediaLastJob.error && <span className="small" style={{ color: "#ffb340" }}>{mediaLastJob.error}</span>}
+                            {["queued", "running"].includes(mediaLastJob.status) && (
+                              <button className="primary" type="button" disabled={!live || mediaBusy === `poll:${mediaLastJob.id}`} onClick={() => void onPollMediaJob(mediaLastJob)} style={{ alignSelf: "flex-start" }}>
+                                {mediaBusy === `poll:${mediaLastJob.id}` ? "Checking..." : "Check status"}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {playableAssets.length > 0 && (
+                          <div className="card col" style={{ gap: 8 }}>
+                            <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                              <span className="kicker">Latest generated media</span>
+                              <button className="ghost" type="button" onClick={() => setMediaTab("library")} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Open library</button>
+                            </div>
+                            <div className="g-grid-2">
+                              {playableAssets.slice(0, 6).map((asset) => (
+                                <div key={asset.id} className="g-card" style={{ gap: 6 }}>
+                                  {asset.mediaKind === "video" ? (
+                                    <video className="media-preview" src={asset.url} controls muted loop playsInline />
+                                  ) : (
+                                    <img className="media-preview" src={asset.url} alt={asset.alt || asset.description || asset.filename} loading="lazy" />
+                                  )}
+                                  <span className="small muted">{asset.filename}</span>
+                                  <span className="g-row">
+                                    <a className="palette-btn" href={asset.url} target="_blank" rel="noreferrer">Open</a>
+                                    <button className="palette-btn" type="button" onClick={() => mediaCopy(asset.url, "Media URL")}>Copy URL</button>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                            <span className="small muted">Generated media is saved in your shared library and appears in Concept Studio assets and Social Studio media.</span>
+                          </div>
+                        )}
+                        <div className="card col" style={{ gap: 8 }}>
+                          <span className="kicker">Recent generation jobs</span>
+                          {jobs.length === 0 && <span className="small muted">No generation jobs yet.</span>}
+                          {jobs.slice(0, 8).map((job) => (
+                            <div key={job.id} className="g-card" style={{ gap: 4 }}>
+                              <div className="row" style={{ justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                                <b className="small">{job.kind} · {job.mode} · {job.provider}</b>
+                                <Pill tone={job.status === "completed" ? "good" : job.status === "failed" ? "warn" : "info"}>{job.status}</Pill>
+                              </div>
+                              <span className="small muted">{job.model || "default model"} · {shortDate(job.createdAt)}</span>
+                              {job.error && <span className="small" style={{ color: "#ffb340" }}>{job.error}</span>}
+                              <div className="g-row">
+                                {["queued", "running"].includes(job.status) && (
+                                  <button className="ghost" type="button" disabled={!live || mediaBusy === `poll:${job.id}`} onClick={() => void onPollMediaJob(job)} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>
+                                    {mediaBusy === `poll:${job.id}` ? "Checking..." : "Check status"}
+                                  </button>
+                                )}
+                                {job.assetId && (
+                                  <button
+                                    className="ghost"
+                                    type="button"
+                                    style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}
+                                    onClick={() => {
+                                      const asset = assets.find((item) => item.id === job.assetId);
+                                      if (asset) { setMediaLastAssets([asset]); setMediaLastJob(job); }
+                                    }}
+                                  >
+                                    Preview
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {mediaTab === "offercards" && (
+                  <div className="fd-split">
+                    <form className="card col" style={{ gap: 10 }} onSubmit={(event) => void onGenerateOfferCards(event)}>
+                      <div className="col" style={{ gap: 2 }}>
+                        <span className="kicker">Free local offer cards</span>
+                        <b>Turn a real product or place photo into polished social ad cards — no AI key needed.</b>
+                        <span className="small muted">Composited locally with sharp: real photo, gradient scrim, headline, badge, CTA and optional logo. Nothing is invented; every word comes from you. Saves square / portrait / story / landscape WebPs.</span>
+                      </div>
+                      <div className="col" style={{ gap: 5 }}>
+                        <span className="small muted">Background photo (required)</span>
+                        <MediaPicker assets={assets} selected={offerForm.assetId ? [offerForm.assetId] : []} onChange={(ids) => setOfferForm({ ...offerForm, assetId: ids[0] ?? "" })} multiple={false} imagesOnly />
+                      </div>
+                      <div className="col" style={{ gap: 5 }}>
+                        <span className="small muted">Logo (optional)</span>
+                        <MediaPicker assets={assets.filter((asset) => asset.id !== offerForm.assetId)} selected={offerForm.logoAssetId ? [offerForm.logoAssetId] : []} onChange={(ids) => setOfferForm({ ...offerForm, logoAssetId: ids[0] ?? "" })} multiple={false} imagesOnly limit={10} />
+                      </div>
+                      <div className="g-grid-2">
+                        <label className="g-label" style={{ gridColumn: "1 / -1" }}>
+                          <span>Headline *</span>
+                          <input className="g-input" value={offerForm.headline} onChange={(event) => setOfferForm({ ...offerForm, headline: event.target.value })} placeholder="e.g. Fresh laundry, folded and delivered" maxLength={140} />
+                        </label>
+                        <label className="g-label" style={{ gridColumn: "1 / -1" }}>
+                          <span>Subline</span>
+                          <input className="g-input" value={offerForm.subline} onChange={(event) => setOfferForm({ ...offerForm, subline: event.target.value })} placeholder="e.g. Free pickup in Westlands" maxLength={200} />
+                        </label>
+                        <label className="g-label">
+                          <span>Offer badge (top right — only real offers)</span>
+                          <input className="g-input" value={offerForm.offer} onChange={(event) => setOfferForm({ ...offerForm, offer: event.target.value })} placeholder="e.g. 20% off this week" maxLength={80} />
+                        </label>
+                        <label className="g-label">
+                          <span>Small badge (optional alt)</span>
+                          <input className="g-input" value={offerForm.badge} onChange={(event) => setOfferForm({ ...offerForm, badge: event.target.value })} placeholder="e.g. New opening" maxLength={80} />
+                        </label>
+                        <label className="g-label">
+                          <span>Call to action</span>
+                          <input className="g-input" value={offerForm.cta} onChange={(event) => setOfferForm({ ...offerForm, cta: event.target.value })} placeholder="Book now" maxLength={80} />
+                        </label>
+                        <label className="g-label">
+                          <span>Theme</span>
+                          <select className="g-select" value={offerForm.theme} onChange={(event) => setOfferForm({ ...offerForm, theme: event.target.value })}>
+                            {(mediaStudio?.offerThemes ?? []).map((theme) => <option key={theme.key} value={theme.key}>{theme.label}</option>)}
+                          </select>
+                        </label>
+                      </div>
+                      <div className="col" style={{ gap: 4 }}>
+                        <span className="small muted">Formats</span>
+                        <div className="g-row">
+                          {(mediaStudio?.offerFormats ?? []).map((format) => (
+                            <label key={format.key} className="g-row" style={{ gap: 5 }}>
+                              <input
+                                type="checkbox"
+                                checked={offerForm.formats.includes(format.key)}
+                                onChange={(event) => setOfferForm({
+                                  ...offerForm,
+                                  formats: event.target.checked ? [...offerForm.formats, format.key] : offerForm.formats.filter((key) => key !== format.key),
+                                })}
+                              />
+                              <span className="small">{format.label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="g-row">
+                        <button className="primary" type="submit" disabled={!live || mediaBusy === "offercards" || !offerForm.assetId || !offerForm.headline.trim()}>
+                          {mediaBusy === "offercards" ? "Designing cards..." : "Create offer cards (free)"}
+                        </button>
+                        <span className="small muted">No model call, no cost. Saved to shared library.</span>
+                      </div>
+                    </form>
+                    <div className="card col" style={{ gap: 10 }}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <span className="kicker">Cards</span>
+                        <button className="ghost" type="button" onClick={() => setMediaTab("library")} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Library</button>
+                      </div>
+                      {offerResults.length === 0 && <span className="small muted">No offer cards yet. Pick a photo, write your real offer, and create cards for free.</span>}
+                      <div className="g-grid-2">
+                        {offerResults.map((asset) => (
+                          <div key={asset.id} className="g-card" style={{ gap: 6 }}>
+                            <img className="media-preview" src={asset.url} alt={asset.alt || asset.description || asset.filename} loading="lazy" />
+                            <span className="small muted">{asset.filename}</span>
+                            <span className="g-row">
+                              <a className="palette-btn" href={asset.url} target="_blank" rel="noreferrer">Open</a>
+                              <button className="palette-btn" type="button" onClick={() => mediaCopy(asset.url, "Card URL")}>Copy URL</button>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {mediaTab === "arrival" && (
+                  <div className="col" style={{ gap: 12 }}>
+                    <div className="notice">
+                      <span>
+                        Borrowing the route-first storytelling of Google Earth/Street View arrival videos and real-estate walkthroughs: enter the business location + a starting landmark + real entrance/interior photos. Desk geocodes and routes with free OpenStreetMap/OSRM data (attributed) and builds an animated <b>How to find us</b> page. Nothing about the address or photos is invented; if routing fails, directions still open in Google Maps. Use the generated shot prompts with any video model in the Generate tab to create AI clips from your real photos.
+                      </span>
+                    </div>
+                    <div className="fd-split">
+                      <form className="card col" style={{ gap: 10 }} onSubmit={(event) => void onBuildArrival(event)}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                          <div className="col" style={{ gap: 2 }}>
+                            <span className="kicker">{arrivalEditingId ? "Edit arrival page" : "New arrival page"}</span>
+                            <b className="small">From the nearest landmark to your door, then inside.</b>
+                          </div>
+                          {arrivalEditingId && (
+                            <button className="ghost" type="button" onClick={resetArrivalForm} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>New page</button>
+                          )}
+                        </div>
+                        <div className="g-grid-2">
+                          <label className="g-label">
+                            <span>Business name</span>
+                            <input className="g-input" value={arrivalForm.businessName} onChange={(event) => setArrivalForm({ ...arrivalForm, businessName: event.target.value })} placeholder="e.g. Tidy Touch Salon" />
+                          </label>
+                          <label className="g-label">
+                            <span>Tagline / short welcome</span>
+                            <input className="g-input" value={arrivalForm.tagline} onChange={(event) => setArrivalForm({ ...arrivalForm, tagline: event.target.value })} placeholder="Calm hair care in Westlands" />
+                          </label>
+                          <label className="g-label" style={{ gridColumn: "1 / -1" }}>
+                            <span>Business address / place name * (shown on page + maps fallback)</span>
+                            <input className="g-input" value={arrivalForm.address} onChange={(event) => setArrivalForm({ ...arrivalForm, address: event.target.value })} placeholder="e.g. Mpaka Road, Westlands, Nairobi" />
+                          </label>
+                          <label className="g-label">
+                            <span>Destination search override (optional)</span>
+                            <input className="g-input" value={arrivalForm.destinationQuery} onChange={(event) => setArrivalForm({ ...arrivalForm, destinationQuery: event.target.value })} placeholder="Defaults to the address above" />
+                          </label>
+                          <label className="g-label">
+                            <span>Starting landmark / junction (for route animation)</span>
+                            <input className="g-input" value={arrivalForm.originQuery} onChange={(event) => setArrivalForm({ ...arrivalForm, originQuery: event.target.value })} placeholder="e.g. Westlands Roundabout, Nairobi" />
+                          </label>
+                          <label className="g-label">
+                            <span>Phone</span>
+                            <input className="g-input" value={arrivalForm.phone} onChange={(event) => setArrivalForm({ ...arrivalForm, phone: event.target.value })} placeholder="+254..." />
+                          </label>
+                          <label className="g-label">
+                            <span>WhatsApp</span>
+                            <input className="g-input" value={arrivalForm.whatsapp} onChange={(event) => setArrivalForm({ ...arrivalForm, whatsapp: event.target.value })} placeholder="+254..." />
+                          </label>
+                          <label className="g-label">
+                            <span>Email</span>
+                            <input className="g-input" value={arrivalForm.email} onChange={(event) => setArrivalForm({ ...arrivalForm, email: event.target.value })} placeholder="hello@business.co.ke" />
+                          </label>
+                          <label className="g-label">
+                            <span>Booking / order link (https)</span>
+                            <input className="g-input" value={arrivalForm.bookingUrl} onChange={(event) => setArrivalForm({ ...arrivalForm, bookingUrl: event.target.value })} placeholder="https://..." />
+                          </label>
+                          <label className="g-label" style={{ gridColumn: "1 / -1" }}>
+                            <span>Custom map link override (optional — defaults to Google Maps directions)</span>
+                            <input className="g-input" value={arrivalForm.mapUrl} onChange={(event) => setArrivalForm({ ...arrivalForm, mapUrl: event.target.value })} placeholder="https://maps.google.com/..." />
+                          </label>
+                        </div>
+                        <div className="col" style={{ gap: 5 }}>
+                          <span className="small muted">Entrance photo or short clip (shown as “The real entrance”)</span>
+                          <MediaPicker assets={assets} selected={arrivalForm.entranceAssetId ? [arrivalForm.entranceAssetId] : []} onChange={(ids) => setArrivalForm({ ...arrivalForm, entranceAssetId: ids[0] ?? "" })} multiple={false} limit={18} />
+                        </div>
+                        <div className="col" style={{ gap: 5 }}>
+                          <span className="small muted">Interior photos (up to 6 — click to select)</span>
+                          <MediaPicker assets={assets.filter((asset) => asset.id !== arrivalForm.entranceAssetId)} selected={arrivalForm.interiorAssetIds} onChange={(ids) => setArrivalForm({ ...arrivalForm, interiorAssetIds: ids.slice(0, 6) })} limit={18} imagesOnly />
+                        </div>
+                        <div className="g-grid-2">
+                          <div className="col" style={{ gap: 5 }}>
+                            <span className="small muted">Logo (optional)</span>
+                            <MediaPicker assets={assets.filter((asset) => asset.id !== arrivalForm.entranceAssetId && !arrivalForm.interiorAssetIds.includes(asset.id))} selected={arrivalForm.logoAssetId ? [arrivalForm.logoAssetId] : []} onChange={(ids) => setArrivalForm({ ...arrivalForm, logoAssetId: ids[0] ?? "" })} multiple={false} imagesOnly limit={6} />
+                          </div>
+                          <label className="g-label">
+                            <span>Optional arrival film clip (MP4/WebM from generate job)</span>
+                            <select className="g-select" value={arrivalForm.videoAssetId} onChange={(event) => setArrivalForm({ ...arrivalForm, videoAssetId: event.target.value })}>
+                              <option value="">No clip</option>
+                              {assets.filter((asset) => asset.mediaKind === "video").map((asset) => <option key={asset.id} value={asset.id}>{asset.filename}</option>)}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="g-row">
+                          <button className="primary" type="submit" disabled={!live || mediaBusy === "arrival" || (!arrivalForm.address.trim() && !arrivalForm.destinationQuery.trim())}>
+                            {mediaBusy === "arrival" ? "Building page & routing..." : arrivalEditingId ? "Update arrival page" : "Build arrival page"}
+                          </button>
+                          <span className="small muted">Geocoding/routing uses free OpenStreetMap services and may take a few seconds.</span>
+                        </div>
+                        <details>
+                          <summary className="small muted">Free vs AI arrival video — how to use this</summary>
+                          <div className="col" style={{ gap: 6, marginTop: 8 }}>
+                            <span className="small muted">The shareable /visit link is a self-contained animated route + real photo tour you can post now. For AI video: open the shot prompts on the right, go to <b>Image &amp; video</b>, choose a video provider (BYOK), attach that shot&apos;s source photo and paste the prompt (mode: Photo → cinematic video). Assemble the clips in your editor. Never fake the street or signage — use real photos as reference.</span>
+                          </div>
+                        </details>
+                      </form>
+
+                      <div className="col" style={{ gap: 10 }}>
+                        {arrivalResult && (
+                          <div className="card col" style={{ gap: 8 }}>
+                            <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <span className="kicker">Shareable arrival page</span>
+                              <Pill tone={arrivalResult.arrival.route?.status === "ok" ? "good" : "warn"}>{arrivalResult.arrival.route?.status === "ok" ? "Route ready" : "Address only"}</Pill>
+                            </div>
+                            <div className="g-row">
+                              <input className="g-input" style={{ flex: 1, minWidth: 190 }} readOnly value={arrivalPublic} aria-label="Arrival page URL" />
+                              <button className="ghost" type="button" onClick={() => mediaCopy(arrivalPublic, "Arrival link")}>Copy link</button>
+                              <a className="palette-btn" href={arrivalPublic} target="_blank" rel="noreferrer">Open page</a>
+                            </div>
+                            {arrivalMaps && <a className="small" href={arrivalMaps} target="_blank" rel="noreferrer">Open directions in Google Maps</a>}
+                            {arrivalResult.arrival.route?.status === "ok" ? (
+                              <div className="col" style={{ gap: 4 }}>
+                                <span className="small"><b>{arrivalResult.arrival.route.distanceMeters >= 1000 ? `${(arrivalResult.arrival.route.distanceMeters / 1000).toFixed(1)} km` : `${arrivalResult.arrival.route.distanceMeters} m`}</b> · about {Math.max(1, Math.round(arrivalResult.arrival.route.durationSeconds / 60))} min drive · from {arrivalResult.arrival.origin?.label ?? arrivalResult.arrival.originQuery}</span>
+                                <ol className="small muted" style={{ margin: 0, paddingLeft: 18 }}>
+                                  {arrivalResult.arrival.route.steps.slice(0, 8).map((step, index) => <li key={index}>{step.instruction}</li>)}
+                                </ol>
+                                <span className="small muted">{arrivalResult.arrival.route.attribution}</span>
+                              </div>
+                            ) : (
+                              <span className="small" style={{ color: "#ffb340" }}>Route preview unavailable{arrivalResult.arrival.routeError ? ` (${arrivalResult.arrival.routeError})` : ""}. Add a starting landmark or retry; visitors still get the address + Google Maps directions.</span>
+                            )}
+                            {arrivalResult.note && <span className="small muted">{arrivalResult.note}</span>}
+                          </div>
+                        )}
+
+                        {arrivalStoryboard && (
+                          <div className="card col" style={{ gap: 8 }}>
+                            <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <div className="col" style={{ gap: 1 }}>
+                                <span className="kicker">AI video storyboard</span>
+                                <span className="small muted">{arrivalStoryboard.totalSeconds}s · {arrivalStoryboard.aspectRatio} · {arrivalStoryboard.routeSummary}</span>
+                              </div>
+                              <button
+                                className="ghost"
+                                type="button"
+                                onClick={() => mediaCopy(arrivalStoryboard.shots.map((shot) => `# ${shot.title} (${shot.durationSeconds}s)\nSource: ${shot.sourceAssetId ?? "text only"}\nOn-screen: ${shot.onScreenText}\nPrompt: ${shot.prompt}`).join("\n\n"), "Storyboard prompts")}
+                                style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}
+                              >
+                                Copy all prompts
+                              </button>
+                            </div>
+                            {arrivalStoryboard.shots.map((shot) => (
+                              <div key={shot.id} className="g-card" style={{ gap: 4 }}>
+                                <div className="row" style={{ justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                                  <b className="small">{shot.title} <span className="small muted">· {shot.durationSeconds}s</span></b>
+                                  <span className="small muted">{shot.sourceAssetId ? "needs source photo" : "text only"}</span>
+                                </div>
+                                <span className="small muted">{shot.camera}{shot.onScreenText ? ` · on-screen: ${shot.onScreenText}` : ""}</span>
+                                <span className="small">{shot.prompt}</span>
+                                <button className="ghost" type="button" onClick={() => mediaCopy(shot.prompt, `${shot.title} prompt`)} style={{ alignSelf: "flex-start", minHeight: 26, padding: "2px 8px", fontSize: 11 }}>Copy prompt</button>
+                              </div>
+                            ))}
+                            <span className="small muted">{arrivalStoryboard.workflowNote}</span>
+                          </div>
+                        )}
+
+                        <div className="card col" style={{ gap: 8 }}>
+                          <span className="kicker">Saved arrival pages ({arrivals.length})</span>
+                          {arrivals.length === 0 && <span className="small muted">No arrival pages yet. Create one on the left.</span>}
+                          {arrivals.map((project) => (
+                            <div key={project.id} className="g-card" style={{ gap: 6 }}>
+                              <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 6, flexWrap: "wrap" }}>
+                                <div className="col" style={{ gap: 1 }}>
+                                  <b className="small">{project.businessName}</b>
+                                  <span className="small muted">{project.address || "No address"}{project.originQuery ? ` · from ${project.originQuery}` : ""}</span>
+                                </div>
+                                <Pill tone={project.route?.status === "ok" ? "good" : "warn"}>{project.route?.status === "ok" ? "routed" : "address only"}</Pill>
+                              </div>
+                              {project.publicUrl && (
+                                <div className="g-row">
+                                  <a className="palette-btn" href={project.publicUrl} target="_blank" rel="noreferrer">Open page</a>
+                                  <button className="palette-btn" type="button" onClick={() => mediaCopy(project.publicUrl!, "Arrival link")}>Copy link</button>
+                                </div>
+                              )}
+                              <div className="g-row">
+                                <button className="ghost" type="button" onClick={() => onEditArrival(project)} style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}>Edit</button>
+                                <button className="ghost" type="button" disabled={!live || mediaBusy === `arrival-route:${project.id}`} onClick={() => void onRecomputeArrival(project)} style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}>
+                                  {mediaBusy === `arrival-route:${project.id}` ? "Routing..." : "Recompute route"}
+                                </button>
+                                <button className="ghost" type="button" disabled={!live || mediaBusy === `arrival-del:${project.id}`} onClick={() => void onDeleteArrival(project)} style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}>Delete</button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {mediaTab === "library" && (
+                  <div className="col" style={{ gap: 10 }}>
+                    <div className="card col" style={{ gap: 8 }}>
+                      <div className="col" style={{ gap: 2 }}>
+                        <span className="kicker">Upload source photos &amp; short video</span>
+                        <b>Real pictures of your product, place, entrance and interior power generation, offer cards and arrival pages.</b>
+                        <span className="small muted">Images are optimised to WebP (max 1600px); video accepts MP4/WebM up to 8MB. Add a description so AI drafts and pages can caption them accurately.</span>
+                      </div>
+                      <div className="g-row g-row--end">
+                        <label className="g-label" style={{ flex: 1, minWidth: 220 }}>
+                          <span>Description (optional)</span>
+                          <input className="g-input" value={mediaUploadDesc} onChange={(event) => setMediaUploadDesc(event.target.value)} placeholder="e.g. Front entrance on Mpaka Road / coffee bag label" />
+                        </label>
+                        <label className="ghost" style={{ display: "inline-flex", alignItems: "center", padding: "8px 12px", borderRadius: 10, border: "1px solid var(--border)", cursor: !live || mediaBusy === "upload" ? "not-allowed" : "pointer", fontSize: 12, opacity: !live || mediaBusy === "upload" ? 0.55 : 1 }}>
+                          {mediaBusy === "upload" ? "Uploading..." : "Upload image / video"}
+                          <input type="file" accept="image/png,image/jpeg,image/webp,image/avif,video/mp4,video/webm" multiple disabled={!live || mediaBusy === "upload"} onChange={(event) => void onUploadMediaAssets(event)} style={{ display: "none" }} />
+                        </label>
+                      </div>
+                    </div>
+                    <div className="card col" style={{ gap: 10 }}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span className="kicker">Workspace media library ({assets.length})</span>
+                        <span className="small muted">Generated &amp; offer card assets are also available in Concept Studio and Social Studio.</span>
+                      </div>
+                      {assets.length === 0 && <span className="small muted">No media yet. Upload a product photo or entrance picture to get started.</span>}
+                      <div className="media-grid">
+                        {assets.map((asset) => (
+                          <div key={asset.id} className="g-card" style={{ gap: 6, padding: 8 }}>
+                            <a href={asset.url} target="_blank" rel="noreferrer" style={{ display: "block", borderRadius: 10, overflow: "hidden", background: "#000" }}>
+                              {asset.mediaKind === "video" ? (
+                                <video className="media-thumb" src={asset.url} muted loop playsInline preload="metadata" style={{ height: 110 }} />
+                              ) : (
+                                <img className="media-thumb" src={asset.url} alt={asset.alt || asset.description || asset.filename} loading="lazy" style={{ height: 110 }} />
+                              )}
+                            </a>
+                            <b className="small" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={asset.filename}>{asset.filename}</b>
+                            <span className="small muted">{asset.library} · {asset.mediaKind}{asset.width && asset.height ? ` · ${asset.width}×${asset.height}` : ""}</span>
+                            {asset.description && <span className="small muted" title={asset.description} style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{asset.description}</span>}
+                            <div className="g-row">
+                              <button className="palette-btn" type="button" onClick={() => mediaCopy(asset.url, "Media URL")}>Copy URL</button>
+                              <button className="palette-btn" type="button" disabled={!live || mediaBusy === `asset:${asset.id}`} onClick={() => void onDeleteMediaAsset(asset)}>Delete</button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {mediaTab === "providers" && (
+                  <div className="col" style={{ gap: 12 }}>
+                    <div className="notice">
+                      <span>
+                        Bring your own image/video model keys (BYOK). Keys are sealed with AES-256-GCM server-side and never returned or logged. Usage is billed by each provider to your own account — Desk never stores card details and never charges you for generation. Free tools (offer cards, arrival pages) work with no keys.
+                      </span>
+                    </div>
+                    <div className="g-grid-2">
+                      {providers.map((provider) => (
+                        <div key={provider.provider} className="g-card">
+                          <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                            <div className="col" style={{ gap: 2 }}>
+                              <b>{provider.label}</b>
+                              <span className="g-row">
+                                {provider.capabilities.map((capability) => <Pill key={capability} tone="neutral">{capability}</Pill>)}
+                                <Pill tone={provider.connected ? "good" : "neutral"}>{provider.connected ? "connected" : "not connected"}</Pill>
+                              </span>
+                            </div>
+                            {provider.connected && (
+                              <button className="ghost" type="button" disabled={!live || mediaBusy === `provider-del:${provider.provider}`} onClick={() => void onDeleteMediaProvider(provider.provider, provider.label)} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>
+                                Remove key
+                              </button>
+                            )}
+                          </div>
+                          <span className="small muted">{provider.notes}</span>
+                          {provider.connected && (
+                            <span className="small muted">Model: {provider.modelId || provider.defaultModel || "(per request)"}{provider.baseUrl ? ` · ${provider.baseUrl}` : ""}</span>
+                          )}
+                          <span className="small muted">Key hint: {provider.keyHint} · Model hint: {provider.modelHint}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <form className="card col" style={{ gap: 10 }} onSubmit={(event) => void onSaveMediaProvider(event)}>
+                      <div className="col" style={{ gap: 2 }}>
+                        <span className="kicker">Add or replace a media key</span>
+                        <b>Owner / admin only</b>
+                      </div>
+                      <div className="g-grid-2">
+                        <label className="g-label">
+                          <span>Provider</span>
+                          <select
+                            className="g-select"
+                            value={mediaProviderForm.provider}
+                            onChange={(event) => {
+                              const provider = event.target.value;
+                              const def = providers.find((item) => item.provider === provider);
+                              setMediaProviderForm({ ...mediaProviderForm, provider, modelId: def?.defaultModel ?? "", baseUrl: "" });
+                            }}
+                          >
+                            {providers.map((provider) => <option key={provider.provider} value={provider.provider}>{provider.label}</option>)}
+                          </select>
+                        </label>
+                        <label className="g-label">
+                          <span>Default / model id{["fal", "replicate"].includes(mediaProviderForm.provider) ? " (required)" : " (optional)"}</span>
+                          <input className="g-input" value={mediaProviderForm.modelId} onChange={(event) => setMediaProviderForm({ ...mediaProviderForm, modelId: event.target.value })} placeholder={providers.find((p) => p.provider === mediaProviderForm.provider)?.modelHint ?? ""} />
+                        </label>
+                        {mediaProviderForm.provider === "openai" && (
+                          <label className="g-label" style={{ gridColumn: "1 / -1" }}>
+                            <span>Base URL (optional — leave blank for https://api.openai.com/v1)</span>
+                            <input className="g-input" value={mediaProviderForm.baseUrl} onChange={(event) => setMediaProviderForm({ ...mediaProviderForm, baseUrl: event.target.value })} placeholder="https://api.openai.com/v1" />
+                          </label>
+                        )}
+                        <label className="g-label" style={{ gridColumn: "1 / -1" }}>
+                          <span>API key (stored encrypted, never shown again)</span>
+                          <input className="g-input" type="password" value={mediaProviderForm.secret} onChange={(event) => setMediaProviderForm({ ...mediaProviderForm, secret: event.target.value })} placeholder={providers.find((p) => p.provider === mediaProviderForm.provider)?.keyHint ?? "Paste key"} autoComplete="off" />
+                        </label>
+                      </div>
+                      <div className="g-row">
+                        <button className="primary" type="submit" disabled={!live || mediaBusy === "provider-save" || !mediaProviderForm.secret.trim()}>
+                          {mediaBusy === "provider-save" ? "Sealing..." : "Save media key"}
+                        </button>
+                        <span className="small muted">You can override the model id per generation request in the Generate tab.</span>
+                      </div>
+                    </form>
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
           {screen === "memory" && (
             <section className="col">
               <div className="page-header">
@@ -9263,6 +10382,9 @@ export default function App() {
           run: () => setScreen(item.id),
         })));
         const quickActions = [
+          { label: "Generate product shot / video (BYOK)", hint: "Media Studio · Image & video", group: "Action", run: () => { setScreen("media"); setMediaTab("generate"); } },
+          { label: "Create free offer cards", hint: "Media Studio · Offer cards", group: "Action", run: () => { setScreen("media"); setMediaTab("offercards"); } },
+          { label: "Build a how-to-find-us arrival page", hint: "Media Studio · How to find us", group: "Action", run: () => { setScreen("media"); setMediaTab("arrival"); } },
           { label: "Social inbox — draft a reply", hint: "Social Studio · Inbox", group: "Action", run: () => { setScreen("social"); setSocialTab("inbox"); } },
           { label: "Generate weekly content plan", hint: "Social Studio · Content calendar", group: "Action", run: () => { setScreen("social"); setSocialTab("calendar"); } },
           { label: "Plan an ad campaign", hint: "Social Studio · Ads planner", group: "Action", run: () => { setScreen("social"); setSocialTab("ads"); } },

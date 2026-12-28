@@ -72,7 +72,7 @@ export function providerConnectionRoutes(app: FastifyInstance, db: PrismaClient)
     const workspaceId = workspaceOf(req);
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
     const rows = await db.providerConnection.findMany({
-      where: { workspaceId },
+      where: { workspaceId, NOT: { provider: { startsWith: "media_" } } },
       orderBy: { createdAt: "desc" },
     });
     return reply.send({ connections: rows.map((row) => view(row as unknown as Record<string, unknown>)) });

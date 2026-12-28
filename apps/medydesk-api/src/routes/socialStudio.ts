@@ -68,6 +68,7 @@ import {
   type Json,
 } from "../workspaceState.js";
 import { normaliseLocalConfig, defaultLocalConfig } from "../local/booking.js";
+import { mediaUrlFor, safeMediaName, validMediaSignature } from "../media/urls.js";
 
 const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
 
@@ -132,35 +133,12 @@ async function withSocialState<T>(
 }
 
 // ---------------------------------------------------------------------------
-// Media library signatures and URLs
+// Media library
 // ---------------------------------------------------------------------------
-
-function mediaSignature(id: string): string {
-  return createHmac("sha256", `${env.secretMasterKey}:social-media`).update(`social-media:${id}`).digest("base64url").slice(0, 22);
-}
-
-function safeMediaName(filename: string, fallbackExt: string): string {
-  const base = filename.split(/[\\/]/).pop() ?? "";
-  const cleaned = base.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^_+/, "").slice(0, 60);
-  if (/\.[a-z0-9]{2,5}$/i.test(cleaned)) return cleaned;
-  return `${cleaned || "media"}.${fallbackExt}`;
-}
-
-function mediaUrlFor(id: string, filename: string): string {
-  const sig = mediaSignature(id);
-  return `${env.publicUrl.replace(/\/$/, "")}/social-media/${id}/${sig}/${encodeURIComponent(filename)}`;
-}
-
-function validSignature(provided: string, id: string): boolean {
-  const expected = mediaSignature(id);
-  const a = Buffer.from(String(provided ?? ""));
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
 
 async function socialMediaRows(db: PrismaClient, workspaceId: string) {
   const rows = await db.conceptAsset.findMany({
-    where: { workspaceId, kind: "social" },
+    where: { workspaceId, kind: { in: ["social", "generated"] } },
     orderBy: { createdAt: "desc" },
     take: 60,
     select: { id: true, kind: true, filename: true, mimeType: true, sizeBytes: true, width: true, height: true, validationJson: true, createdAt: true },
@@ -621,7 +599,7 @@ export function socialStudioRoutes(app: FastifyInstance, db: PrismaClient): void
     const workspaceId = workspaceOf(req, body) || workspaceOf(req);
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
     const id = String((req.params as { id?: string }).id ?? "");
-    const row = await db.conceptAsset.findFirst({ where: { id, workspaceId, kind: "social" }, select: { id: true } });
+    const row = await db.conceptAsset.findFirst({ where: { id, workspaceId, kind: { in: ["social", "generated"] } }, select: { id: true } });
     if (!row) return reply.status(404).send({ error: "media_not_found" });
     await db.conceptAsset.delete({ where: { id: row.id } });
     return reply.send({ ok: true });
@@ -631,9 +609,9 @@ export function socialStudioRoutes(app: FastifyInstance, db: PrismaClient): void
   app.get("/social-media/:id/:sig/:name", async (req, reply) => {
     const id = String((req.params as { id?: string }).id ?? "");
     const sig = String((req.params as { sig?: string }).sig ?? "");
-    if (!id || !validSignature(sig, id)) return reply.status(404).type("text/plain").send("Not found");
+    if (!id || !validMediaSignature(sig, id)) return reply.status(404).type("text/plain").send("Not found");
     const row = await db.conceptAsset.findFirst({
-      where: { id, kind: "social" },
+      where: { id },
       select: { data: true, mimeType: true, sizeBytes: true, filename: true },
     }).catch(() => null);
     if (!row) return reply.status(404).type("text/plain").send("Not found");
