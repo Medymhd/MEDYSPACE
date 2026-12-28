@@ -150,7 +150,7 @@ export function authRoutes(app: FastifyInstance, db: PrismaClient): void {
       create: { email, passwordHash, displayName: body.displayName ?? null },
     });
 
-    const workspaceId = await ensureWorkspace(db, user.id, "MEDYSPACE Desk");
+    const workspaceId = await ensureWorkspace(db, user.id, "MEDYSPACE");
 
     await writeAudit(db, {
       workspaceId,

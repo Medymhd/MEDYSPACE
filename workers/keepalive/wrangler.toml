@@ -1,6 +1,0 @@
-name = "medyspace-api-keepalive"
-main = "index.js"
-compatibility_date = "2026-12-09"
-
-[triggers]
-crons = ["*/5 * * * *", "*/15 5-19 * * *", "23 */6 * * *"]

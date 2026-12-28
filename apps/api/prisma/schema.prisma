@@ -1,4 +1,5 @@
-// MEDYSPACE platform schema — mirrors MEDYSPACE ARCHITECTURE.md §4.
+// MEDYSPACE platform schema (Velari + Interview Intelligence + Work/Research).
+// The separate MEDYSPACE Desk product owns its own database schema in the MEDYSPACE-DESK repo.
 // UUID PKs, UTC timestamps, tenant (workspace_id) scoping on owned records.
 
 generator client {
@@ -390,619 +391,64 @@ model AnswerCacheEntry {
 // itself — drafts move to a channel adapter only when a human approves them
 // and the channel is actually connected.
 
-model DeskLead {
-  id          String   @id @default(uuid())
-  workspaceId String   @map("workspace_id")
-  business    String
-  category    String?
-  area        String?
-  source      String?
-  stage       String   @default("New") // New | Contacted | Replied | Call booked | Won | Lost | Not now
-  contactName String?  @map("contact_name")
-  email       String?
-  phone       String?
-  website     String?
-  notes       String?
-  ownerAgent  String?  @map("owner_agent") // reach | follow-up | reception | supervisor
-  optOut      Boolean  @default(false) @map("opt_out")
-  // Demoted clients are removed from target outreach: no automatic drafts,
-  // follow-ups or replies until a human restores target status.
-  demoted     Boolean  @default(false)
-  // Outbound email health from Resend delivery webhooks: bounced | complained.
-  // Both stop further email drafts; complaint also sets optOut.
-  emailStatus String?  @map("email_status")
-  // Autopilot pause flag: set when a reply needs human judgment (legal,
-  // negotiation, angry, AI question, closing) or cleared by a human.
-  escalated        Boolean @default(false)
-  escalationReason String? @map("escalation_reason")
-  // Agent working state. score is 0-100 fit + readiness; qualification holds
-  // structured answers (need, timeline, budgetBand, decisionMaker, ...).
-  score             Int       @default(0)
-  qualificationJson Json      @default("{}") @map("qualification_json")
-  nextActionAt      DateTime? @map("next_action_at") @db.Timestamptz
-  lastContactAt     DateTime? @map("last_contact_at") @db.Timestamptz
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
-  threads  DeskThread[]
-  drafts   DeskDraft[]
 
-  @@index([workspaceId, stage])
-  @@index([workspaceId, createdAt])
-  @@index([workspaceId, nextActionAt])
-  @@map("desk_leads")
-}
 
-model DeskThread {
-  id             String   @id @default(uuid())
-  workspaceId    String   @map("workspace_id")
-  leadId         String?  @map("lead_id")
-  channel        String // email | whatsapp | linkedin | instagram | phone
-  subject        String?
-  status         String   @default("open") // open | needs_reply | replied | closed
-  lastActivityAt DateTime @default(now()) @map("last_activity_at") @db.Timestamptz
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
-
-  lead     DeskLead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
-  messages DeskMessage[]
-
-  @@index([workspaceId, lastActivityAt])
-  @@index([leadId])
-  @@map("desk_threads")
-}
-
-model DeskMessage {
-  id                String   @id @default(uuid())
-  threadId          String   @map("thread_id")
-  direction         String // inbound | outbound | note
-  channel           String
-  body              String
-  agentId           String?  @map("agent_id")
-  providerMessageId String?  @unique @map("provider_message_id") // Resend inbound email id (dedupe)
-  // Automated inbound mail (auto-ack, out-of-office, bounce, bulk) is stored
-  // for transparency but never counts as a human reply.
-  isAutomated       Boolean  @default(false) @map("is_automated")
-  automationKind    String?  @map("automation_kind")
-  automationReason  String?  @map("automation_reason")
-  sentAt            DateTime @default(now()) @map("sent_at") @db.Timestamptz
-
-  thread DeskThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
-
-  @@index([threadId, sentAt])
-  @@map("desk_messages")
-}
-
-model DeskDraft {
-  id          String   @id @default(uuid())
-  workspaceId String   @map("workspace_id")
-  leadId      String?  @map("lead_id")
-  threadId    String?  @map("thread_id")
-  channel     String
-  subject     String?
-  body        String
-  agentId           String?   @map("agent_id") // authoring role: reach | follow-up | reception
-  kind              String    @default("new") // new | follow_up | reply
-  status            String    @default("pending") // pending | approved | sent | rejected
-  providerMessageId String?   @map("provider_message_id") // Resend email id from send
-  deliveryStatus    String?   @map("delivery_status") // sent | delivered | delayed | bounced | complained | failed | suppressed
-  // True only when the workspace autopilot policy sent this draft without a
-  // manual approval click. Used for daily caps and the audit trail.
-  autoSent          Boolean   @default(false) @map("auto_sent")
-  reviewedBy        String?   @map("reviewed_by")
-  reviewedAt        DateTime? @map("reviewed_at") @db.Timestamptz
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
-
-  lead DeskLead? @relation(fields: [leadId], references: [id], onDelete: SetNull)
-
-  @@index([workspaceId, status])
-  @@index([workspaceId, createdAt])
-  @@index([providerMessageId])
-  @@map("desk_drafts")
-}
 
 /// Closing workflow: scope confirmation, quote/contract documents, client portal
 /// token for secure asset uploads and e-signature, plus payment instructions.
-model DeskClosing {
-  id                  String    @id @default(uuid())
-  workspaceId         String    @map("workspace_id")
-  leadId              String    @map("lead_id")
-  status              String    @default("collecting_assets") // collecting_assets | scope_confirmed | quote_ready | quote_sent | contract_ready | contract_sent | signed | won | lost
-  packageKey          String    @default("starter") @map("package_key")
-  carePlan            String    @default("essential") @map("care_plan")
-  fee                 Int?
-  timelineWeeks       String?   @map("timeline_weeks")
-  projectName         String?   @map("project_name")
-  notes               String?
-  scopeJson           Json      @default("{}") @map("scope_json")
-  quoteNumber         String    @map("quote_number")
-  agreementNumber     String    @map("agreement_number")
-  quoteHtml           String    @default("") @map("quote_html")
-  contractHtml        String    @default("") @map("contract_html")
-  portalTokenHash     String?   @map("portal_token_hash")
-  portalTokenIssuedAt DateTime? @map("portal_token_issued_at") @db.Timestamptz
-  portalTokenExpiresAt DateTime? @map("portal_token_expires_at") @db.Timestamptz
-  scopeConfirmedAt    DateTime? @map("scope_confirmed_at") @db.Timestamptz
-  quoteSentAt         DateTime? @map("quote_sent_at") @db.Timestamptz
-  contractSentAt      DateTime? @map("contract_sent_at") @db.Timestamptz
-  assetsRequestedAt   DateTime? @map("assets_requested_at") @db.Timestamptz
-  signedAt            DateTime? @map("signed_at") @db.Timestamptz
-  signedByName        String?   @map("signed_by_name")
-  signedByEmail       String?   @map("signed_by_email")
-  signatureJson       Json      @default("{}") @map("signature_json")
-  depositPct          Int       @default(50) @map("deposit_pct")
-  paymentInstructions String?   @map("payment_instructions")
-  paymentLink         String?   @map("payment_link")
-  auditJson           Json      @default("[]") @map("audit_json")
-  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
-  @@unique([workspaceId, leadId])
-  @@index([workspaceId, status])
-  @@index([portalTokenHash])
-  @@map("desk_closings")
-}
-
-model DeskCampaign {
-  id          String   @id @default(uuid())
-  workspaceId String   @map("workspace_id")
-  name        String
-  channel     String   @default("email")
-  status      String   @default("draft") // draft | running | paused | done
-  filtersJson Json     @default("{}") @map("filters_json")
-  sequenceJson Json    @default("[]") @map("sequence_json")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@index([workspaceId, status])
-  @@map("desk_campaigns")
-}
 
 /// Social publishing. One account per platform per workspace, one post that
 /// can target several platforms. Publishing is always explicit: draft ->
 /// pending_approval -> approved/scheduled -> published, with per-platform
 /// results kept so a partial failure is visible instead of silent.
-model SocialAccount {
-  id          String    @id @default(uuid())
-  workspaceId String    @map("workspace_id")
-  platform    String // instagram | facebook | threads
-  handle      String?
-  externalId  String?   @map("external_id")
-  accessToken String?   @map("access_token") // sealed by secretBox
-  tokenExpiry DateTime? @map("token_expiry") @db.Timestamptz
-  status      String    @default("disconnected") // disconnected | connected | expired
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
-  @@unique([workspaceId, platform, handle])
-  @@index([workspaceId])
-  @@map("social_accounts")
-}
-
-model SocialPost {
-  id          String    @id @default(uuid())
-  workspaceId String    @map("workspace_id")
-  body        String
-  mediaUrl    String?   @map("media_url")
-  platforms   String[]  @default([])
-  status      String    @default("draft") // draft | pending_approval | approved | scheduled | published | failed
-  scheduledAt DateTime? @map("scheduled_at") @db.Timestamptz
-  publishedAt DateTime? @map("published_at") @db.Timestamptz
-  results     Json      @default("{}")
-  createdBy   String?   @map("created_by")
-  approvedBy  String?   @map("approved_by")
-  approvedAt  DateTime? @map("approved_at") @db.Timestamptz
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@index([workspaceId, status])
-  @@index([status, scheduledAt])
-  @@map("social_posts")
-}
 
 /// Company memory. Facts the agents are allowed to state, in their own words:
 /// services, proof, pricing rules, voice rules. The seed rows are truthful by
 /// construction and the unique key makes seeding idempotent.
-model WorkspaceFact {
-  id          String   @id @default(uuid())
-  workspaceId String   @map("workspace_id")
-  kind        String // fact | proof | rule | voice
-  title       String
-  body        String
-  source      String?
-  active      Boolean  @default(true)
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@unique([workspaceId, kind, title])
-  @@index([workspaceId, kind])
-  @@map("workspace_facts")
-}
 
 /// Daily notes, the short log a heartbeat agent writes and the next plan reads.
-model WorkspaceNote {
-  id          String   @id @default(uuid())
-  workspaceId String   @map("workspace_id")
-  day         DateTime @db.Date
-  body        String
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
-
-  @@unique([workspaceId, day])
-  @@map("workspace_notes")
-}
 
 /// Recon Cards imported from the passive recon worker. One row per card per
 /// workspace, with the score components lifted out for fast sorting and the
 /// full evidence-bearing card kept in cardJson for grounded outreach.
-model ReconCard {
-  id            String    @id @default(uuid())
-  workspaceId   String    @map("workspace_id")
-  cardId        String    @map("card_id")
-  name          String
-  categoryGroup String?   @map("category_group")
-  area          String?
-  status        String    @default("screened")
-  summary       String?
-  offer         String?
-  channel       String?
-  presence      Int       @default(0)
-  reach         Int       @default(0)
-  gap           Int       @default(0)
-  fit           Int       @default(0)
-  value         Int       @default(0)
-  priority       Int       @default(0)
-  opportunity    Int       @default(0)
-  accountFit     Int       @default(0) @map("account_fit")
-  accountTier    String?   @map("account_tier")
-  contactQuality Int       @default(0) @map("contact_quality")
-  contactLabel   String?   @map("contact_label")
-  confidence     Int       @default(0)
-  cardJson      Json      @map("card_json")
-  observedAt    DateTime? @map("observed_at") @db.Timestamptz
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@unique([workspaceId, cardId])
-  @@index([workspaceId, priority])
-  @@index([workspaceId, opportunity])
-  @@index([workspaceId, fit])
-  @@index([workspaceId, accountFit])
-  @@index([workspaceId, accountTier])
-  @@index([workspaceId, contactQuality])
-  @@index([workspaceId, categoryGroup])
-  @@index([workspaceId, updatedAt])
-  @@map("recon_cards")
-}
 
 /// Per-workspace business profile. This is the source of truth for every
 /// outbound message, offer, signature and score weight — never hard-coded in
 /// the platform prompts.
-model WorkspaceProfile {
-  workspaceId String   @id @map("workspace_id")
-  companyName String   @map("company_name")
-  website     String?
-  description String?
-  profileJson Json     @default("{}") @map("profile_json")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@map("workspace_profiles")
-}
 
 /// A workspace's go-to-market playbook: segments, discovery sources, screening
 /// probes, findings→offer mapping, qualification fields and scoring weights.
-model WorkspacePlaybook {
-  id          String   @id @default(uuid())
-  workspaceId String   @map("workspace_id")
-  name        String
-  template    String?
-  description String?
-  active      Boolean  @default(false)
-  configJson  Json     @default("{}") @map("config_json")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@unique([workspaceId, name])
-  @@index([workspaceId, active])
-  @@map("workspace_playbooks")
-}
 
 /// Workspace-wide email suppression from Resend bounces/complaints/failures.
 /// Bad addresses never get another automatic or manual draft.
-model EmailSuppression {
-  id                String   @id @default(uuid())
-  workspaceId       String   @map("workspace_id")
-  email             String
-  reason            String
-  providerMessageId String?  @map("provider_message_id")
-  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@unique([workspaceId, email])
-  @@index([workspaceId])
-  @@map("email_suppressions")
-}
 
 /// Workspace-scoped autopilot policy for Desk outreach and replies.
 /// Nothing auto-sends while mode is "manual" (the default). In "canary" only
 /// the small canary caps auto-send; in "autopilot" the daily caps apply.
-model DeskAutopilotPolicy {
-  id                   String   @id @default(uuid())
-  workspaceId          String   @unique @map("workspace_id")
-  mode                 String   @default("manual") // manual | canary | autopilot
-  dailyOutreachCap     Int      @default(10) @map("daily_outreach_cap")
-  dailyFollowupCap     Int      @default(5) @map("daily_followup_cap")
-  dailyReplyCap        Int      @default(20) @map("daily_reply_cap")
-  canaryOutreachCap    Int      @default(3) @map("canary_outreach_cap")
-  canaryFollowupCap    Int      @default(2) @map("canary_followup_cap")
-  canaryReplyCap       Int      @default(5) @map("canary_reply_cap")
-  minOpportunity       Int      @default(85) @map("min_opportunity")
-  minConfidence        Int      @default(50) @map("min_confidence")
-  minContactQuality    Int      @default(55) @map("min_contact_quality")
-  allowedTiers         String[] @default(["core", "high_ticket_local"]) @map("allowed_tiers")
-  allowedCountries     String[] @default(["KE"]) @map("allowed_countries")
-  autoFollowUps        Boolean  @default(true) @map("auto_follow_ups")
-  quietStartHour       Int      @default(21) @map("quiet_start_hour")
-  quietEndHour         Int      @default(7) @map("quiet_end_hour")
-  timezoneOffsetMinutes Int     @default(180) @map("timezone_offset_minutes")
-  weekdaysOnly         Boolean  @default(false) @map("weekdays_only")
-  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@map("desk_autopilot_policies")
-}
 
 /// Concept Studio model scoreboard. Scores are workspace-scoped and measured
 /// per task class; routing picks the highest UI/UX score above reliability and
 /// accessibility minimums from available providers.
-model ConceptModelScore {
-  id                   String   @id @default(uuid())
-  workspaceId          String   @map("workspace_id")
-  task                 String
-  provider             String
-  model                String
-  uiUxScore            Int      @default(0) @map("ui_ux_score")
-  reliabilityScore     Int      @default(0) @map("reliability_score")
-  accessibilityScore   Int      @default(0) @map("accessibility_score")
-  performanceScore     Int      @default(0) @map("performance_score")
-  responsivenessScore  Int      @default(0) @map("responsiveness_score")
-  costPerConcept       Float?   @map("cost_per_concept")
-  latencyMs            Int?     @map("latency_ms")
-  sampleCount          Int      @default(0) @map("sample_count")
-  evaluatorVersion     String?  @map("evaluator_version")
-  notes                String?
-  active               Boolean  @default(true)
-  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@unique([workspaceId, task, provider, model])
-  @@index([workspaceId, task, uiUxScore])
-  @@map("concept_model_scores")
-}
 
 /// Automated AI provider discovery registry (global ecosystem catalogue).
-model AiProvider {
-  id                  String    @id @default(uuid())
-  key                 String    @unique
-  name                String
-  category            String    @default("candidate") // aggregator | native | candidate
-  baseUrl             String?   @map("base_url")
-  docsUrl             String?   @map("docs_url")
-  discoveryMethod     String    @default("openai_models") @map("discovery_method")
-  requiresApiKey      Boolean   @default(true) @map("requires_api_key")
-  configured          Boolean   @default(false)
-  status              String    @default("candidate") // ready | needs_credentials | degraded | error | candidate
-  freeAccessSummary   String?   @map("free_access_summary")
-  lastDiscoveredAt    DateTime? @map("last_discovered_at") @db.Timestamptz
-  lastHealthAt        DateTime? @map("last_health_at") @db.Timestamptz
-  lastError           String?   @map("last_error")
-  metadataJson        Json      @default("{}") @map("metadata_json")
-  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@map("ai_providers")
-}
 
 /// Provider-specific model endpoint (same underlying model can exist at many providers).
-model AiModelEndpoint {
-  id               String    @id @default(uuid())
-  providerKey      String    @map("provider_key")
-  modelId          String    @map("model_id")
-  canonicalId      String    @map("canonical_id")
-  name             String
-  family           String?
-  openWeight       Boolean?  @map("open_weight")
-  contextWindow    Int?      @map("context_window")
-  maxOutputTokens  Int?      @map("max_output_tokens")
-  inputModalities  String[]  @default([]) @map("input_modalities")
-  outputModalities String[]  @default([]) @map("output_modalities")
-  capabilities     String[]  @default([])
-  pricingJson      Json      @default("{}") @map("pricing_json")
-  freeAccessType   String    @default("unknown") @map("free_access_type") // permanent_free_quota | limited_free_tier | trial_credits | paid_only | self_hosted | unknown
-  parametersTotal  Float?    @map("parameters_total")
-  parametersActive Float?    @map("parameters_active")
-  architecture     String?
-  license          String?
-  weightSourceUrl  String?   @map("weight_source_url")
-  weightSpecJson   Json      @default("{}") @map("weight_spec_json")
-  rateLimitsJson   Json      @default("{}") @map("rate_limits_json")
-  status           String    @default("unverified") // available | unavailable | unverified
-  verificationJson Json      @default("{}") @map("verification_json")
-  active           Boolean   @default(true)
-  lastSeenAt       DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz
-  lastVerifiedAt   DateTime? @map("last_verified_at") @db.Timestamptz
-  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
-  @@unique([providerKey, modelId])
-  @@index([canonicalId])
-  @@index([freeAccessType])
-  @@index([status])
-  @@map("ai_model_endpoints")
-}
-
-model AiProviderHealthCheck {
-  id          String   @id @default(uuid())
-  providerKey String   @map("provider_key")
-  status      String
-  latencyMs   Int?     @map("latency_ms")
-  httpStatus  Int?     @map("http_status")
-  modelCount  Int      @default(0) @map("model_count")
-  error       String?
-  checkedAt   DateTime @default(now()) @map("checked_at") @db.Timestamptz
-  detailsJson Json     @default("{}") @map("details_json")
-
-  @@index([providerKey, checkedAt])
-  @@map("ai_provider_health_checks")
-}
 
 /// One benchmark execution/result for a provider endpoint and task suite.
-model ModelBenchmarkRun {
-  id               String    @id @default(uuid())
-  workspaceId      String    @map("workspace_id")
-  task             String
-  providerKey      String    @map("provider_key")
-  modelId          String    @map("model_id")
-  suiteVersion     String    @default("medyspace-ui-v1") @map("suite_version")
-  status           String    @default("completed")
-  scoresJson       Json      @default("{}") @map("scores_json")
-  overallScore     Float?    @map("overall_score")
-  latencyMs        Int?      @map("latency_ms")
-  criticalFailure  Boolean   @default(false) @map("critical_failure")
-  error            String?
-  metadataJson     Json      @default("{}") @map("metadata_json")
-  startedAt        DateTime  @default(now()) @map("started_at") @db.Timestamptz
-  completedAt      DateTime? @map("completed_at") @db.Timestamptz
-
-  @@index([workspaceId, task, providerKey, modelId])
-  @@map("model_benchmark_runs")
-}
 
 /// Category-specific ranking with confidence bounds and eligibility gates.
-model ModelRanking {
-  id              String   @id @default(uuid())
-  workspaceId     String   @map("workspace_id")
-  task            String
-  providerKey     String   @map("provider_key")
-  modelId         String   @map("model_id")
-  rank            Int
-  overallScore    Float    @map("overall_score")
-  confidenceLow   Float    @map("confidence_low")
-  confidenceHigh  Float    @map("confidence_high")
-  provisional     Boolean  @default(true)
-  eligible        Boolean  @default(true)
-  sampleCount     Int      @default(0) @map("sample_count")
-  failures        Int      @default(0)
-  explanationJson Json     @default("{}") @map("explanation_json")
-  computedAt      DateTime @default(now()) @map("computed_at") @db.Timestamptz
-
-  @@unique([workspaceId, task, providerKey, modelId])
-  @@index([workspaceId, task, rank])
-  @@map("model_rankings")
-}
 
 /// Client-supplied visual assets for concept previews (validated + optimised).
-model ConceptAsset {
-  id             String   @id @default(uuid())
-  workspaceId    String   @map("workspace_id")
-  leadId         String?  @map("lead_id")
-  projectId      String?  @map("project_id")
-  kind           String   @default("photo") // logo | photo | brand
-  filename       String
-  mimeType       String   @default("image/webp") @map("mime_type")
-  sizeBytes      Int      @map("size_bytes")
-  width          Int?
-  height         Int?
-  data           Bytes
-  validationJson Json     @default("{}") @map("validation_json")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
-
-  @@index([workspaceId, leadId])
-  @@index([workspaceId, createdAt])
-  @@map("concept_assets")
-}
 
 /// A project-memory concept for a lead/client. Stores the storyboard, art
 /// direction, model routing, similarity/differentiation notes, QA and the
 /// generated preview HTML. Concepts never auto-send; owner approval is stored
 /// separately from sharing.
-model ConceptProject {
-  id                String    @id @default(uuid())
-  workspaceId       String    @map("workspace_id")
-  leadId            String?   @map("lead_id")
-  business          String
-  category          String?
-  city              String?
-  title             String
-  artDirection      String    @map("art_direction")
-  signatureMoment   String    @map("signature_moment")
-  tier              String    @default("signature")
-  status            String    @default("draft") // draft | approved | rejected
-  shareStatus       String    @default("not_shared") @map("share_status") // not_shared | approved_to_share | rejected
-  briefJson         Json      @default("{}") @map("brief_json")
-  storyboardJson    Json      @default("{}") @map("storyboard_json")
-  tokensJson        Json      @default("{}") @map("tokens_json")
-  copyJson          Json      @default("{}") @map("copy_json")
-  modelRoutingJson  Json      @default("{}") @map("model_routing_json")
-  memoryJson        Json      @default("{}") @map("memory_json")
-  similarityJson    Json      @default("{}") @map("similarity_json")
-  qaJson            Json      @default("{}") @map("qa_json")
-  feedbackJson      Json      @default("{}") @map("feedback_json")
-  previewHtml       String    @default("") @map("preview_html")
-  shareTokenHash    String?   @map("share_token_hash")
-  shareTokenIssuedAt DateTime? @map("share_token_issued_at") @db.Timestamptz
-  shareTokenExpiresAt DateTime? @map("share_token_expires_at") @db.Timestamptz
-  approvedAt        DateTime? @map("approved_at") @db.Timestamptz
-  approvedBy        String?   @map("approved_by")
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@index([workspaceId, createdAt])
-  @@index([workspaceId, leadId])
-  @@index([workspaceId, category])
-  @@index([shareTokenHash])
-  @@map("concept_projects")
-}
 
 /// Immutable snapshot of a concept project before a revision/restore.
-model ConceptRevision {
-  id               String   @id @default(uuid())
-  workspaceId      String   @map("workspace_id")
-  projectId        String   @map("project_id")
-  version          Int
-  title            String
-  artDirection     String   @map("art_direction")
-  signatureMoment  String   @map("signature_moment")
-  tier             String   @default("signature")
-  storyboardJson   Json     @default("{}") @map("storyboard_json")
-  tokensJson       Json     @default("{}") @map("tokens_json")
-  copyJson         Json     @default("{}") @map("copy_json")
-  modelRoutingJson Json     @default("{}") @map("model_routing_json")
-  memoryJson       Json     @default("{}") @map("memory_json")
-  similarityJson   Json     @default("{}") @map("similarity_json")
-  qaJson           Json     @default("{}") @map("qa_json")
-  feedbackJson     Json     @default("{}") @map("feedback_json")
-  previewHtml      String   @default("") @map("preview_html")
-  instruction      String?
-  reason           String?
-  createdBy        String?  @map("created_by")
-  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz
-
-  @@unique([projectId, version])
-  @@index([workspaceId, projectId])
-  @@map("concept_revisions")
-}
 
 /// Progress of the daily screening queue shown in the Desk.
-model ReconQueueState {
-  workspaceId    String    @id @map("workspace_id")
-  inventoryTotal Int       @default(0) @map("inventory_total")
-  processed      Int       @default(0)
-  remaining      Int       @default(0)
-  lastBatchSize  Int       @default(0) @map("last_batch_size")
-  lastRunAt      DateTime? @map("last_run_at") @db.Timestamptz
-  lastError      String?   @map("last_error")
-  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz
-
-  @@map("recon_queue_state")
-}

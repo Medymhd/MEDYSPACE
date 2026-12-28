@@ -15,17 +15,7 @@ import { browserRoutes } from "./routes/browser.js";
 import { sttRelayRoutes } from "./routes/sttRelay.js";
 import { visionRoutes } from "./routes/vision.js";
 import { recallRoutes } from "./routes/recall.js";
-import { socialRoutes } from "./routes/social.js";
-import { memoryRoutes } from "./routes/memory.js";
-import { telegramRoutes } from "./routes/telegram.js";
-import { emailEventsRoutes } from "./routes/emailEvents.js";
-import { agentRoutes } from "./routes/agents.js";import { profileRoutes } from "./routes/profile.js";
-import { reconRoutes } from "./routes/recon.js";
-import { workspaceProfileRoutes } from "./routes/workspaceProfile.js";
-import { documentRoutes } from "./routes/documents.js";
-import { conceptRoutes } from "./routes/concepts.js";
-import { modelIntelligenceRoutes } from "./routes/modelIntelligence.js";
-import { closingRoutes } from "./routes/closing.js";
+import { profileRoutes } from "./routes/profile.js";
 import { contextRoutes } from "./routes/contexts.js";
 import { startModelProbeScheduler } from "./ai/modelProbeScheduler.js";
 import { registerRealtime, bootWarmStt } from "./realtime/ws.js";
@@ -126,27 +116,15 @@ async function buildApp() {
   registerAuth(app);
   registerWorkspaceGuard(app, prisma);
 
-  socialRoutes(app, prisma);
-  memoryRoutes(app, prisma);
-  telegramRoutes(app, prisma);
-  emailEventsRoutes(app, prisma);
-  agentRoutes(app, prisma);
-  reconRoutes(app, prisma);
-  workspaceProfileRoutes(app, prisma);
-  documentRoutes(app, prisma);
-  conceptRoutes(app, prisma);
-  modelIntelligenceRoutes(app, prisma);
-  closingRoutes(app, prisma);
-
   workspaceRoutes(app, prisma);
   providerRoutes(app, prisma);
   sessionRoutes(app, prisma);
   browserRoutes(app, prisma);
   sttRelayRoutes(app);
-visionRoutes(app, prisma);
-recallRoutes(app, prisma);
-profileRoutes(app, prisma);
-contextRoutes(app, prisma);
+  visionRoutes(app, prisma);
+  recallRoutes(app, prisma);
+  profileRoutes(app, prisma);
+  contextRoutes(app, prisma);
 
   // Vertical registry — dynamic, no hard-coded ids. Adding a new vertical alongside the 2-3 built only requires a new `verticals/<id>` package.
   const verticals = await discoverVerticals();

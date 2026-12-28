@@ -28,7 +28,7 @@ export const env = {
   /** Dev-only email bootstrap. Must stay off in production. */
   devAuth: process.env.DEV_AUTH === "true",
   /** Comma-separated browser origins allowed to call the API. */
-  corsOrigins: (process.env.CORS_ORIGINS ?? "http://localhost:3020,http://localhost:5174,https://medyspace.co.ke,https://www.medyspace.co.ke,https://desk.medyspace.co.ke")
+  corsOrigins: (process.env.CORS_ORIGINS ?? "http://localhost:3020,http://localhost:5173,https://medyspace.co.ke,https://www.medyspace.co.ke")
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean),
@@ -39,7 +39,7 @@ export const env = {
     .filter(Boolean),
   /** One-time secret required by POST /v1/auth/bootstrap. */
   bootstrapToken: process.env.BOOTSTRAP_TOKEN ?? "",
-  /** Resend key. When absent, the Desk reports email as not connected. */
+  /** Resend key for optional platform email delivery. */
   resendApiKey: process.env.RESEND_API_KEY ?? "",
   emailFrom: process.env.EMAIL_FROM ?? "MEDYSPACE <hello@medyspace.co.ke>",
   emailReplyTo: process.env.EMAIL_REPLY_TO ?? "medyspaces@gmail.com",
