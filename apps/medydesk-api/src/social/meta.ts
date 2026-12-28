@@ -1,10 +1,14 @@
 /**
- * Meta publishing connectors.
+ * Meta publishing connectors (Facebook Pages, Instagram Business, Threads)
+ * plus TikTok dispatch.
  *
  * Instagram and Threads publish in two steps: create a container, then publish
- * it. Facebook posts directly to the Page feed. Tokens are passed as bearer
- * headers, never in the URL, so they cannot leak through request logs.
+ * it. Facebook posts directly to the Page feed (or uploads a photo/video).
+ * Tokens are passed as bearer headers or form fields, never in the URL, so
+ * they cannot leak through request logs.
  */
+import { publishTikTok } from "./tiktok.js";
+
 const GRAPH = "https://graph.facebook.com/v21.0";
 const THREADS = "https://graph.threads.net/v1.0";
 
@@ -17,6 +21,13 @@ export interface SocialTarget {
 export interface SocialPostInput {
   body: string;
   mediaUrl?: string | null;
+}
+
+export function isVideoMediaUrl(mediaUrl?: string | null): boolean {
+  const value = String(mediaUrl ?? "").toLowerCase();
+  if (!value) return false;
+  if (/(?:[?&#]kind=video\b)|(?:\.(?:mp4|mov|m4v|webm)(?:[?#]|$))/.test(value)) return true;
+  return false;
 }
 
 async function call(url: string, token: string, payload: Record<string, string>): Promise<Record<string, unknown>> {
@@ -37,9 +48,12 @@ async function call(url: string, token: string, payload: Record<string, string>)
 }
 
 async function publishInstagram(target: SocialTarget, post: SocialPostInput): Promise<string> {
-  if (!post.mediaUrl) throw new Error("instagram_requires_image");
+  if (!post.mediaUrl) throw new Error("instagram_requires_media");
+  const video = isVideoMediaUrl(post.mediaUrl);
   const container = await call(`${GRAPH}/${target.externalId}/media`, target.accessToken, {
-    image_url: post.mediaUrl,
+    ...(video
+      ? { media_type: "REELS", video_url: post.mediaUrl }
+      : { image_url: post.mediaUrl }),
     caption: post.body,
   });
   const creationId = String(container.id ?? "");
@@ -52,6 +66,13 @@ async function publishInstagram(target: SocialTarget, post: SocialPostInput): Pr
 
 async function publishFacebook(target: SocialTarget, post: SocialPostInput): Promise<string> {
   if (post.mediaUrl) {
+    if (isVideoMediaUrl(post.mediaUrl)) {
+      const video = await call(`${GRAPH}/${target.externalId}/videos`, target.accessToken, {
+        file_url: post.mediaUrl,
+        description: post.body,
+      });
+      return String(video.id ?? "");
+    }
     const photo = await call(`${GRAPH}/${target.externalId}/photos`, target.accessToken, {
       url: post.mediaUrl,
       caption: post.body,
@@ -65,10 +86,11 @@ async function publishFacebook(target: SocialTarget, post: SocialPostInput): Pro
 }
 
 async function publishThreads(target: SocialTarget, post: SocialPostInput): Promise<string> {
+  const video = Boolean(post.mediaUrl) && isVideoMediaUrl(post.mediaUrl);
   const container = await call(`${THREADS}/${target.externalId}/threads`, target.accessToken, {
-    media_type: post.mediaUrl ? "IMAGE" : "TEXT",
+    media_type: video ? "VIDEO" : post.mediaUrl ? "IMAGE" : "TEXT",
     text: post.body,
-    ...(post.mediaUrl ? { image_url: post.mediaUrl } : {}),
+    ...(video ? { video_url: String(post.mediaUrl) } : post.mediaUrl ? { image_url: post.mediaUrl } : {}),
   });
   const creationId = String(container.id ?? "");
   if (!creationId) throw new Error("threads_container_failed");
@@ -87,6 +109,8 @@ export async function publishTo(
       return { id: await publishFacebook(target, post) };
     case "threads":
       return { id: await publishThreads(target, post) };
+    case "tiktok":
+      return { id: await publishTikTok(target, post) };
     default:
       throw new Error("unsupported_platform");
   }

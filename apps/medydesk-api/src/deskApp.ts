@@ -23,6 +23,9 @@ import { deskAnalyticsRoutes } from "./desk/analytics.js";
 import { channelRoutes } from "./routes/channels.js";
 import { qualityRoutes } from "./routes/quality.js";
 import { discoveryRoutes } from "./routes/discovery.js";
+import { socialStudioRoutes } from "./routes/socialStudio.js";
+import { localRoutes } from "./routes/local.js";
+import { crmRoutes } from "./routes/crm.js";
 import { resendSender } from "./integrations/resend.js";
 import { logger } from "@app/observability";
 
@@ -149,6 +152,9 @@ export async function buildDeskApp() {
   modelIntelligenceRoutes(app, prisma);
   closingRoutes(app, prisma);
   socialRoutes(app, prisma);
+  socialStudioRoutes(app, prisma);
+  localRoutes(app, prisma);
+  crmRoutes(app, prisma);
   const email = env.resendApiKey
     ? resendSender(env.resendApiKey, env.emailFrom, env.emailReplyTo)
     : undefined;
