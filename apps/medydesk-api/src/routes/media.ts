@@ -44,6 +44,7 @@ import {
   type ArrivalProject,
 } from "../media/arrival.js";
 import { arrivalPageHeaders, buildArrivalPageHtml, type ArrivalMediaInfo } from "../media/arrivalPage.js";
+import { attributionFromRequest, recordGrowthEvent } from "../growth/events.js";
 import { assertRole } from "./workspaces.js";
 
 type MediaAssetView = {
@@ -885,6 +886,21 @@ export function mediaRoutes(app: FastifyInstance, db: PrismaClient): void {
     const token = String((req.params as { token?: string }).token ?? "");
     const found = await findArrivalByToken(db, token).catch(() => null);
     if (!found) return reply.status(404).type("text/plain").send("This arrival page is not available.");
+    const viewAttribution = attributionFromRequest({
+      body: (req.query ?? {}) as Record<string, unknown>,
+      referrer: typeof req.headers.referer === "string" ? req.headers.referer : null,
+      path: `/visit/${token}`,
+      fallbackSource: "arrival_page",
+    });
+    await recordGrowthEvent(db, found.workspaceId, {
+      type: "arrival_view",
+      source: viewAttribution.source,
+      medium: viewAttribution.medium,
+      campaign: viewAttribution.campaign,
+      content: viewAttribution.content,
+      path: `/visit/${token}`,
+      metadata: { arrivalId: found.arrival.id, referrer: viewAttribution.referrer },
+    }).catch(() => null);
     const ids = [
       found.arrival.entranceAssetId,
       found.arrival.logoAssetId,

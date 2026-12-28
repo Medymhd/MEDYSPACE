@@ -6,6 +6,7 @@ import { secretBox } from "../secrets.js";
 import { publishTo } from "../social/meta.js";
 import { draftSocialPost } from "../social/draft.js";
 import { loadProfile } from "../agents/profile.js";
+import { recordGrowthEvent } from "../growth/events.js";
 
 const PLATFORMS = new Set(["instagram", "facebook", "threads", "tiktok"]);
 const EDITABLE = new Set(["draft", "pending_approval", "scheduled", "failed"]);
@@ -86,7 +87,7 @@ async function publishPost(db: PrismaClient, post: Record<string, any>): Promise
   }
 
   const anyOk = Object.values(results).some((entry) => entry.ok);
-  return db.socialPost.update({
+  const updated = await db.socialPost.update({
     where: { id: post.id },
     data: {
       results,
@@ -94,6 +95,17 @@ async function publishPost(db: PrismaClient, post: Record<string, any>): Promise
       ...(anyOk ? { publishedAt: new Date() } : {}),
     },
   });
+  if (anyOk && post.workspaceId) {
+    const succeeded = Object.entries(results).filter(([, value]) => value.ok).map(([platform]) => platform);
+    void recordGrowthEvent(db, String(post.workspaceId), {
+      type: "post_published",
+      source: succeeded.join(",") || "social",
+      medium: "social",
+      path: "/social",
+      metadata: { postId: post.id, platforms: succeeded },
+    });
+  }
+  return updated;
 }
 
 export function socialRoutes(app: FastifyInstance, db: PrismaClient): void {

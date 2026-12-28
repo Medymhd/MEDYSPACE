@@ -85,3 +85,8 @@ services:
         value: https://desk.medyspace.co.ke/
       - key: META_WEBHOOK_VERIFY_TOKEN
         sync: false
+      # Optional Google OAuth app for Google Business Profile + Search Console visibility.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false

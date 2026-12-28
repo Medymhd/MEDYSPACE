@@ -36,33 +36,69 @@ export async function loadWorkspacePolicy(db: PrismaClient, workspaceId: string)
   return asJsonObject(workspace?.policyJson);
 }
 
-export async function savePolicySection(
+// Serialize policy JSON read-modify-write operations per workspace within the
+// API process so concurrent events, notifications and feature state never
+// clobber each other's sections.
+const policyQueues = new Map<string, Promise<unknown>>();
+
+function enqueuePolicy<T>(workspaceId: string, task: () => Promise<T>): Promise<T> {
+  const previous = policyQueues.get(workspaceId) ?? Promise.resolve();
+  const run = previous.then(task, task);
+  const tail = run.catch(() => null);
+  policyQueues.set(workspaceId, tail);
+  void tail.finally(() => {
+    if (policyQueues.get(workspaceId) === tail) policyQueues.delete(workspaceId);
+  });
+  return run;
+}
+
+export function savePolicySection(
   db: PrismaClient,
   workspaceId: string,
   key: string,
   value: unknown,
 ): Promise<Json> {
-  const workspace = await db.workspace.findUnique({ where: { id: workspaceId }, select: { policyJson: true } });
-  if (!workspace) throw new Error("workspace_not_found");
-  const policy = asJsonObject(workspace.policyJson);
-  const next = { ...policy, [key]: value };
-  await db.workspace.update({ where: { id: workspaceId }, data: { policyJson: next as never } });
-  return next;
+  return enqueuePolicy(workspaceId, async () => {
+    const workspace = await db.workspace.findUnique({ where: { id: workspaceId }, select: { policyJson: true } });
+    if (!workspace) throw new Error("workspace_not_found");
+    const policy = asJsonObject(workspace.policyJson);
+    const next = { ...policy, [key]: value };
+    await db.workspace.update({ where: { id: workspaceId }, data: { policyJson: next as never } });
+    return next;
+  });
 }
 
-export async function updatePolicySection<T>(
+export function updatePolicySection<T>(
   db: PrismaClient,
   workspaceId: string,
   key: string,
   updater: (current: unknown) => T | Promise<T>,
 ): Promise<T> {
-  const workspace = await db.workspace.findUnique({ where: { id: workspaceId }, select: { policyJson: true } });
-  if (!workspace) throw new Error("workspace_not_found");
-  const policy = asJsonObject(workspace.policyJson);
-  const value = await updater(policy[key]);
-  const next = { ...policy, [key]: value };
-  await db.workspace.update({ where: { id: workspaceId }, data: { policyJson: next as never } });
-  return value;
+  return enqueuePolicy(workspaceId, async () => {
+    const workspace = await db.workspace.findUnique({ where: { id: workspaceId }, select: { policyJson: true } });
+    if (!workspace) throw new Error("workspace_not_found");
+    const policy = asJsonObject(workspace.policyJson);
+    const value = await updater(policy[key]);
+    const next = { ...policy, [key]: value };
+    await db.workspace.update({ where: { id: workspaceId }, data: { policyJson: next as never } });
+    return value;
+  });
+}
+
+/** Queued multi-section/whole-policy mutation; returns the updater's result. */
+export function updateWorkspacePolicy<T>(
+  db: PrismaClient,
+  workspaceId: string,
+  updater: (policy: Json) => { policy: Json; result: T } | Promise<{ policy: Json; result: T }>,
+): Promise<T> {
+  return enqueuePolicy(workspaceId, async () => {
+    const workspace = await db.workspace.findUnique({ where: { id: workspaceId }, select: { policyJson: true } });
+    if (!workspace) throw new Error("workspace_not_found");
+    const policy = asJsonObject(workspace.policyJson);
+    const { policy: next, result } = await updater(policy);
+    await db.workspace.update({ where: { id: workspaceId }, data: { policyJson: next as never } });
+    return result;
+  });
 }
 
 export interface WorkspaceNotification {

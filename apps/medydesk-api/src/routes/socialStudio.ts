@@ -69,6 +69,7 @@ import {
 } from "../workspaceState.js";
 import { normaliseLocalConfig, defaultLocalConfig } from "../local/booking.js";
 import { mediaUrlFor, safeMediaName, validMediaSignature } from "../media/urls.js";
+import { recordGrowthEvent } from "../growth/events.js";
 
 const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
 
@@ -363,6 +364,14 @@ async function appendInboxItem(
       title: `New ${item.kind} on ${item.platform}`,
       detail: `${item.fromName}: ${item.text.slice(0, 140)}`,
       href: "social",
+    });
+    void recordGrowthEvent(db, workspaceId, {
+      type: "social_message",
+      source: item.platform,
+      medium: "social",
+      path: "/social",
+      leadId: item.leadId ?? null,
+      metadata: { inboxId: item.id, kind: item.kind, fromName: item.fromName },
     });
   }
   return { added };
@@ -846,6 +855,13 @@ export function socialStudioRoutes(app: FastifyInstance, db: PrismaClient): void
     await withSocialState(db, workspaceId, (social) => {
       social.inbox = [item, ...social.inbox].slice(0, 200);
     });
+    void recordGrowthEvent(db, workspaceId, {
+      type: "social_message",
+      source: item.platform,
+      medium: "social",
+      path: "/social",
+      metadata: { inboxId: item.id, kind: item.kind, fromName: item.fromName },
+    });
     return reply.status(201).send({ item });
   });
 
@@ -973,6 +989,13 @@ export function socialStudioRoutes(app: FastifyInstance, db: PrismaClient): void
     };
     await withSocialState(db, workspaceId, (social) => {
       social.reviews = [review, ...social.reviews].slice(0, 200);
+    });
+    void recordGrowthEvent(db, workspaceId, {
+      type: "review_received",
+      source: review.platform,
+      medium: "review",
+      path: "/social",
+      metadata: { reviewId: review.id, rating: review.rating, author: review.author },
     });
     return reply.status(201).send({ review });
   });

@@ -79,6 +79,10 @@ export const env = {
   metaWebhookVerifyToken: process.env.META_WEBHOOK_VERIFY_TOKEN ?? "",
   /** Optional shared secret for TikTok webhook ingestion. */
   tiktokWebhookSecret: process.env.TIKTOK_WEBHOOK_SECRET ?? "",
+  /** Optional Google OAuth app for Business Profile + Search Console visibility. */
+  googleClientId: process.env.GOOGLE_CLIENT_ID ?? "",
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+  googleRedirectUri: process.env.GOOGLE_REDIRECT_URI ?? "",
 } as const;
 
 if (env.nodeEnv === "production") {

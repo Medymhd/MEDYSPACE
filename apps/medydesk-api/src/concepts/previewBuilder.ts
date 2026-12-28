@@ -585,6 +585,31 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
     ? `<span class="brand-mark brand-mark--asset"><img src="${esc(logoAsset.dataUrl)}" alt="${esc(business)} logo"></span>`
     : `<span class="brand-mark">${esc(business.slice(0, 1).toUpperCase())}</span>`;
   const formEndpoint = String(input.formEndpoint ?? "").trim();
+  const schemaType = (() => {
+    const category = String(input.category ?? "").toLowerCase();
+    if (/(dental|dentist|orthodont)/.test(category)) return "Dentist";
+    if (/(salon|hair|barber|beauty|braid|nail)/.test(category)) return "HairSalon";
+    if (/(spa|massage|wellness)/.test(category)) return "DaySpa";
+    if (/(laundromat|laundry|dry clean)/.test(category)) return "DryCleaningOrLaundry";
+    if (/(restaurant|cafe|coffee|bistro|food|bakery)/.test(category)) return "Restaurant";
+    if (/(real estate|property|realtor)/.test(category)) return "RealEstateAgent";
+    if (/(auto|garage|car wash|mechanic)/.test(category)) return "AutoRepair";
+    if (/(gym|fitness|yoga|pilates)/.test(category)) return "ExerciseGym";
+    if (/(shop|store|retail|boutique)/.test(category)) return "Store";
+    if (/(law|account|consult|agency|professional|finance)/.test(category)) return "ProfessionalService";
+    return "LocalBusiness";
+  })();
+  const jsonLd: Record<string, unknown> = {
+    "@context": "https://schema.org",
+    "@type": schemaType,
+    name: business,
+    description: (description || copy.subheadline).slice(0, 300),
+    ...(input.city ? { address: { "@type": "PostalAddress", addressLocality: String(input.city) } } : {}),
+    ...(input.phone ? { telephone: String(input.phone) } : {}),
+    ...(input.email ? { email: String(input.email) } : {}),
+    ...(input.website && /^https?:\/\//i.test(String(input.website)) ? { url: String(input.website) } : {}),
+  };
+  const jsonLdScript = JSON.stringify(jsonLd).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
   const sectionOrder = [
     "quick",
     ...(highlights.length && !useCinematicHero ? ["highlights"] : []),
@@ -839,9 +864,11 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
+<meta name="robots" content="${formEndpoint ? "index,follow" : "noindex,nofollow"}">
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
 <meta name="theme-color" content="${esc(d.palette.bg)}">
+<script type="application/ld+json">${jsonLdScript}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?${esc(d.fonts.google)}&display=swap" rel="stylesheet">
@@ -1463,10 +1490,19 @@ ${mainSections}
         return;
       }
       if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Sending...'; }
+      const pageParams = new URLSearchParams(window.location.search);
       fetch(formEndpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name, contact, service, message: note, _hp: honeypot }),
+        body: JSON.stringify({
+          name, contact, service, message: note, _hp: honeypot,
+          source: pageParams.get('utm_source') || pageParams.get('source') || '',
+          utm_source: pageParams.get('utm_source') || '',
+          utm_medium: pageParams.get('utm_medium') || '',
+          utm_campaign: pageParams.get('utm_campaign') || '',
+          utm_content: pageParams.get('utm_content') || '',
+          referrer: document.referrer || '',
+        }),
       })
         .then((res) => res.json().then((json) => ({ ok: res.ok, json })))
         .then(({ ok, json }) => {
@@ -1556,6 +1592,7 @@ export function inspectConceptPreview(
   const has = (re: RegExp) => re.test(html);
   add("viewport", "Responsive viewport", has(/<meta name="viewport" content="width=device-width, initial-scale=1"/), "Mobile viewport meta present.");
   add("title_desc", "Title and description", has(/<title>[^<]{8,}<\/title>/) && has(/<meta name="description" content="[^"]{20,}"/), "Title and meta description generated.");
+  add("structured_data", "LocalBusiness structured data", has(/application\/ld\+json/) && has(/"@type":"(?:LocalBusiness|HairSalon|DaySpa|Dentist|Restaurant|Store|AutoRepair|RealEstateAgent|ProfessionalService|ExerciseGym|DryCleaningOrLaundry)"/), "Schema.org LocalBusiness JSON-LD generated from grounded business facts (no invented ratings).");
   add("semantic", "Semantic structure", has(/<main\b/) && has(/<h1\b/) && has(/<section\b/) && has(/<footer\b/), "Header/main/section/footer and single H1 present.");
   add("a11y", "Accessibility basics", has(/class="skip-link"/) && has(/:focus-visible/) && has(/prefers-reduced-motion:reduce/), "Skip link, focus styles and reduced-motion rules included.");
   add("theme_switch", "Light/dark theme toggle", has(/class="theme-toggle"/) && has(/html\[data-theme="dark"\]/) && has(/localStorage\.getItem\('medyspace-concept-theme'\)/), "Both light and dark palettes ship with a persistent client switcher.");
