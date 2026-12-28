@@ -17,6 +17,13 @@ test("standalone MedyDesk API mounts Desk routes and guards them", async () => {
       "/v1/desk/campaigns?workspaceId=ws_test",
       "/v1/social/posts?workspaceId=ws_test",
       "/v1/concepts/models?workspaceId=ws_test",
+      "/v1/concepts/projects/proj_test/chat?workspaceId=ws_test",
+      "/v1/desk/analytics?workspaceId=ws_test",
+      "/v1/agents/evals?workspaceId=ws_test",
+      "/v1/agents/leads/lead_test/dossier?workspaceId=ws_test",
+      "/v1/memory/search?workspaceId=ws_test&q=test",
+      "/v1/recon/discovery/queue?workspaceId=ws_test",
+      "/v1/workspaces/ws_test/sending",
       "/v1/closing/lead_test?workspaceId=ws_test",
     ]) {
       const res = await app.inject({ method: "GET", url });

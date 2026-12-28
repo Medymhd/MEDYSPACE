@@ -24,18 +24,24 @@ function score(overrides: Partial<ConceptModelScoreRow>): ConceptModelScoreRow {
   };
 }
 
-test("concept studio ships three art directions, three signature moments and category fit", () => {
-  assert.equal(DIRECTION_KEYS.length, 3);
-  assert.equal(MOMENT_KEYS.length, 3);
+test("concept studio ships five art directions, five signature moments and category fit", () => {
+  assert.equal(DIRECTION_KEYS.length, 5);
+  assert.equal(MOMENT_KEYS.length, 5);
   assert.ok(ART_DIRECTIONS.monochrome_precision);
   assert.ok(ART_DIRECTIONS.editorial_luxury);
   assert.ok(ART_DIRECTIONS.bold_pioneer);
+  assert.ok(ART_DIRECTIONS.cinematic_noir);
+  assert.ok(ART_DIRECTIONS.organic_modern);
   assert.ok(SIGNATURE_MOMENTS.spatial_orbit);
   assert.ok(SIGNATURE_MOMENTS.editorial_collage);
+  assert.ok(SIGNATURE_MOMENTS.cinematic_reveal);
+  assert.ok(SIGNATURE_MOMENTS.bento_stage);
   assert.equal(directionForCategory("dental"), "monochrome_precision");
   assert.equal(directionForCategory("interior design"), "editorial_luxury");
   assert.equal(directionForCategory("school"), "bold_pioneer");
-  assert.ok(SECTION_LIBRARY.length >= 30, "section library should offer 30+ composable sections/variants");
+  assert.equal(directionForCategory("automotive"), "cinematic_noir");
+  assert.equal(directionForCategory("restaurant"), "organic_modern");
+  assert.ok(SECTION_LIBRARY.length >= 35, "section library should offer 35+ composable sections/variants");
 });
 
 test("generative art, video assets, flagship ambient sound and section composition are wired", () => {
@@ -237,4 +243,92 @@ test("concept copy validation rejects invented claims/prices and builder escapes
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   const qa = inspectConceptPreview(html, safeCopy, "kinetic_type");
   assert.equal(qa.passed, true, JSON.stringify(qa.checks.filter((c) => !c.passed)));
+});
+
+
+test("cinematic noir defaults dark with engineered light toggle, highlights band and enquiry builder", () => {
+  const copy = buildFallbackCopy({ business: "Otodrive Autogas", category: "automotive", city: "Nairobi" });
+  const html = buildConceptPreviewHtml({
+    business: "Otodrive Autogas",
+    category: "automotive",
+    city: "Nairobi",
+    email: "hello@otodrive.co.ke",
+    phone: "+254704644909",
+    direction: ART_DIRECTIONS.cinematic_noir!,
+    momentKey: "cinematic_reveal",
+    copy,
+    tier: "flagship",
+    highlights: ["40%+ | Fuel saving versus petrol", "KEBS | Licensed conversion centre"],
+    defaultTheme: "dark",
+  });
+  assert.match(html, /<html lang="en" data-theme="dark">/);
+  assert.match(html, /html\[data-theme="dark"\]/);
+  assert.match(html, /class="theme-toggle"/);
+  assert.match(html, /hero-cinema/);
+  assert.match(html, /letterbox/);
+  assert.match(html, /hero-scrim/);
+  assert.match(html, /cinema-proof/);
+  assert.match(html, /40%\+/);
+  assert.match(html, /id="enquiry-form"/);
+  assert.match(html, /enquiry-mail/);
+  assert.match(html, /wa\.me/);
+  assert.match(html, /scroll-progress/);
+  assert.match(html, /:root\{/);
+  const qa = inspectConceptPreview(html, copy, "cinematic_reveal", { tier: "flagship" });
+  assert.equal(qa.passed, true, JSON.stringify(qa.checks.filter((c) => !c.passed)));
+  assert.ok(qa.checks.some((c) => c.id === "cinematic_hero" && c.passed));
+  assert.ok(qa.checks.some((c) => c.id === "enquiry_builder" && c.passed));
+});
+
+test("bento stage and organic direction build a tactile product-led preview", () => {
+  const copy = buildFallbackCopy({ business: "Tidy Touch", category: "wellness", city: "Nairobi" });
+  const pixel = "data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vuUAAA=";
+  const html = buildConceptPreviewHtml({
+    business: "Tidy Touch",
+    category: "wellness",
+    city: "Nairobi",
+    email: "hello@tidytouch.co.ke",
+    direction: ART_DIRECTIONS.organic_modern!,
+    momentKey: "bento_stage",
+    copy,
+    assets: [{ id: "a1", kind: "photo", filename: "team.jpg", dataUrl: pixel, role: "hero", description: "The Tidy Touch team preparing a calm studio" }],
+  });
+  assert.match(html, /direction-organic_modern/);
+  assert.match(html, /moment-bento_stage/);
+  assert.match(html, /bento-stage/);
+  assert.match(html, /bento-grid/);
+  assert.match(html, /The Tidy Touch team preparing a calm studio/);
+  assert.match(html, /data-theme="paper"/);
+  const qa = inspectConceptPreview(html, copy, "bento_stage", { assetCount: 1 });
+  assert.equal(qa.passed, true, JSON.stringify(qa.checks.filter((c) => !c.passed)));
+  assert.ok(qa.checks.some((c) => c.id === "bento_stage" && c.passed));
+});
+
+test("copy prompts include brief details, assets, conversation and quality benchmarks", () => {
+  const prompts = buildConceptCopyPrompts({
+    business: "Tidy Touch",
+    category: "wellness",
+    city: "Nairobi",
+    summary: "Calm cleaning for studios",
+    findings: [],
+    evidence: [],
+    tone: [],
+    bannedClaims: [],
+    directionLabel: "Organic Modern",
+    directionMood: "warm",
+    briefNotes: "Emphasise gentle products and same-week booking",
+    mood: "calm and premium",
+    audience: ["wellness studios"],
+    services: ["Deep studio clean"],
+    tags: ["wellness", "calm"],
+    highlights: ["500+ | studios cared for"],
+    assets: [{ kind: "photo", filename: "studio.jpg", description: "Sunlit yoga studio after cleaning", role: "hero" }],
+    conversationContext: [{ role: "user", content: "Make it warmer" }, { role: "assistant", content: "Updated the direction." }],
+  });
+  assert.match(prompts.system, /MEDYSPACE/);
+  assert.match(prompts.system, /OTODRIVE/);
+  assert.match(prompts.user, /Emphasise gentle products/);
+  assert.match(prompts.user, /Sunlit yoga studio after cleaning/);
+  assert.match(prompts.user, /Make it warmer/);
+  assert.match(prompts.user, /500\+ \| studios cared for/);
 });

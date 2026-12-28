@@ -35,6 +35,30 @@ export interface ConversationHistoryMessage {
   automated: boolean;
 }
 
+export interface StageHistoryEntry {
+  from: string;
+  to: string;
+  at: string;
+}
+
+/** Append a stage transition into the lead's qualification JSON (no schema change). */
+export function appendStageHistory(
+  qualificationJson: unknown,
+  from: string | null | undefined,
+  to: string | null | undefined,
+  at: Date = new Date(),
+): Record<string, unknown> {
+  const base = typeof qualificationJson === "object" && qualificationJson !== null && !Array.isArray(qualificationJson)
+    ? (qualificationJson as Record<string, unknown>)
+    : {};
+  const previousFrom = String(from ?? "").trim();
+  const nextTo = String(to ?? "").trim();
+  if (!nextTo || previousFrom === nextTo) return base;
+  const existing = Array.isArray(base.stageHistory) ? base.stageHistory : [];
+  const next = [...existing, { from: previousFrom || "Unknown", to: nextTo, at: at.toISOString() }].slice(-40);
+  return { ...base, stageHistory: next };
+}
+
 export interface DueFollowUp {
   step: 0 | 1 | 2;
   day: (typeof FOLLOWUP_DELAY_DAYS)[number];

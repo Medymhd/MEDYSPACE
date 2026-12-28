@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { toJson } from "../db.js";
 import { writeAudit } from "../audit.js";
-import { checkDomainHealth, loadSendingIdentity, saveSendingIdentity } from "../agents/sendingIdentity.js";
+import { checkDomainHealth, loadSendingConfig, mailboxStatuses, saveSendingConfig, warmupCap } from "../agents/sendingIdentity.js";
 
 export function workspaceRoutes(app: FastifyInstance, db: PrismaClient): void {
   app.get("/v1/workspaces", async (req) => {
@@ -43,9 +43,17 @@ export function workspaceRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!(await assertMembership(db, req.user!.userId, id))) {
       return reply.status(403).send({ error: "not a member of this workspace" });
     }
-    const identity = await loadSendingIdentity(db, id);
-    const health = await checkDomainHealth(identity.sendingDomain);
-    return reply.send({ identity, health });
+    const config = await loadSendingConfig(db, id);
+    const health = await checkDomainHealth(config.identity.sendingDomain);
+    const now = new Date();
+    return reply.send({
+      identity: config.identity,
+      health,
+      mailboxes: mailboxStatuses(config, now),
+      warmup: config.warmup,
+      warmupCap: warmupCap(config.warmup, now),
+      usage: config.usage,
+    });
   });
 
   app.patch("/v1/workspaces/:id/sending", async (req, reply) => {
@@ -56,8 +64,9 @@ export function workspaceRoutes(app: FastifyInstance, db: PrismaClient): void {
     }
     const patch = (req.body ?? {}) as Record<string, unknown>;
     try {
-      const identity = await saveSendingIdentity(db, id, patch);
-      const health = await checkDomainHealth(identity.sendingDomain);
+      const config = await saveSendingConfig(db, id, patch);
+      const health = await checkDomainHealth(config.identity.sendingDomain);
+      const now = new Date();
       await writeAudit(db, {
         workspaceId: id,
         actorType: "user",
@@ -65,9 +74,21 @@ export function workspaceRoutes(app: FastifyInstance, db: PrismaClient): void {
         eventType: "workspace.sending_updated",
         resourceType: "workspace",
         resourceId: id,
-        metadataJson: { sendingDomain: identity.sendingDomain, fromEmail: identity.fromEmail },
+        metadataJson: {
+          sendingDomain: config.identity.sendingDomain,
+          fromEmail: config.identity.fromEmail,
+          mailboxes: config.mailboxes.length,
+          warmupEnabled: config.warmup.enabled,
+        },
       });
-      return reply.send({ identity, health });
+      return reply.send({
+        identity: config.identity,
+        health,
+        mailboxes: mailboxStatuses(config, now),
+        warmup: config.warmup,
+        warmupCap: warmupCap(config.warmup, now),
+        usage: config.usage,
+      });
     } catch (error) {
       if (String((error as Error)?.message ?? "").includes("workspace_not_found")) {
         return reply.status(404).send({ error: "workspace not found" });

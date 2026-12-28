@@ -996,6 +996,8 @@ export interface ConceptDirectionOption {
   mood: string;
   bestFor: string[];
   palette: Record<string, string>;
+  darkPalette?: Record<string, string>;
+  defaultTheme?: "paper" | "dark";
 }
 
 export interface ConceptProject {
@@ -1014,6 +1016,8 @@ export interface ConceptProject {
   shareStatus: string;
   approvedAt?: string | null;
   approvedBy?: string | null;
+  briefJson?: Record<string, unknown>;
+  tokensJson?: Record<string, unknown>;
   modelRoutingJson?: Record<string, unknown>;
   memoryJson?: Record<string, unknown>;
   similarityJson?: Record<string, unknown>;
@@ -1049,11 +1053,21 @@ export interface ConceptSignatureMomentOption {
   mood: string;
 }
 
+export interface ConceptQualityBenchmark {
+  key: string;
+  label: string;
+  url: string;
+  lessons: string[];
+}
+
 export interface ConceptSystemInfo {
   directions: ConceptDirectionOption[];
   moments: ConceptSignatureMomentOption[];
   sections: Array<{ key: string; label: string; purpose: string }>;
   tasks: string[];
+  qualityBenchmarks?: ConceptQualityBenchmark[];
+  revisionChat?: { suggestions: string[]; supports: string[] };
+  assetRoles?: string[];
 }
 
 export async function getConceptModels(): Promise<ConceptModelsInfo | null> {
@@ -1086,12 +1100,20 @@ export async function listConceptProjects(): Promise<ConceptProject[] | null> {
 
 export async function generateConceptProject(input: {
   leadId?: string | null;
+  cardId?: string | null;
   business?: string;
   category?: string | null;
   city?: string | null;
   email?: string | null;
   phone?: string | null;
   website?: string | null;
+  summary?: string;
+  description?: string;
+  notes?: string;
+  mood?: string | null;
+  highlights?: string[];
+  defaultTheme?: "paper" | "dark" | null;
+  assetIds?: string[];
   tier?: "signature" | "flagship";
   artDirection?: string | null;
   signatureMoment?: string | null;
@@ -1150,7 +1172,53 @@ export async function listConceptRevisions(projectId: string): Promise<ConceptRe
   return data?.revisions ?? null;
 }
 
-export async function reviseConceptProject(projectId: string, input: { instruction: string; artDirection?: string; signatureMoment?: string; tier?: "signature" | "flagship" }): Promise<{ project?: ConceptProject; revision?: ConceptRevision; note?: string; copyGenerationStatus?: string; error?: string }> {
+export interface ConceptConversationMessage {
+  role: "user" | "assistant";
+  content: string;
+  at: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface ConceptChatResult {
+  project?: ConceptProject;
+  revision?: ConceptRevision;
+  reply?: string;
+  conversation?: ConceptConversationMessage[];
+  suggestions?: string[];
+  copyGenerationStatus?: string;
+  hints?: { applied?: string[]; artDirection?: string; signatureMoment?: string; tier?: string };
+  note?: string;
+  error?: string;
+  detail?: string;
+}
+
+export async function chatWithConceptProject(
+  projectId: string,
+  input: { message: string; artDirection?: string; signatureMoment?: string; tier?: "signature" | "flagship"; defaultTheme?: "paper" | "dark"; assetIds?: string[] },
+): Promise<ConceptChatResult> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), ...input }),
+    });
+    const data = (await res.json().catch(() => null)) as ConceptChatResult | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}`, detail: data?.detail };
+    return data ?? { error: "revision_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export function conceptExportUrl(projectId: string, format: "zip" | "html" = "zip"): string | null {
+  if (!API_URL) return null;
+  const token = getToken();
+  if (!token) return null;
+  return `${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/export?workspaceId=${encodeURIComponent(ws())}&token=${encodeURIComponent(token)}&format=${format}`;
+}
+
+export async function reviseConceptProject(projectId: string, input: { instruction: string; artDirection?: string; signatureMoment?: string; tier?: "signature" | "flagship"; defaultTheme?: "paper" | "dark" }): Promise<{ project?: ConceptProject; revision?: ConceptRevision; note?: string; copyGenerationStatus?: string; reply?: string; conversation?: ConceptConversationMessage[]; error?: string; detail?: string }> {
   if (!API_URL) return { error: "api_not_configured" };
   try {
     const res = await fetch(`${API_URL}/v1/concepts/projects/${encodeURIComponent(projectId)}/revise`, {
@@ -1215,7 +1283,7 @@ export interface ConceptAsset {
   sizeBytes: number;
   width?: number | null;
   height?: number | null;
-  validationJson?: { warnings?: string[] } | null;
+  validationJson?: { warnings?: string[]; description?: string; caption?: string; role?: string } | null;
   createdAt?: string;
 }
 
@@ -1225,7 +1293,16 @@ export async function listConceptAssets(leadId?: string | null): Promise<Concept
   return data?.assets ?? null;
 }
 
-export async function uploadConceptAsset(input: { leadId?: string | null; kind: string; filename: string; base64: string }): Promise<{ asset?: ConceptAsset; error?: string; detail?: string }> {
+export async function uploadConceptAsset(input: {
+  leadId?: string | null;
+  projectId?: string | null;
+  kind: string;
+  filename: string;
+  base64: string;
+  description?: string;
+  caption?: string;
+  role?: string;
+}): Promise<{ asset?: ConceptAsset; error?: string; detail?: string }> {
   if (!API_URL) return { error: "api_not_configured" };
   try {
     const res = await fetch(`${API_URL}/v1/concepts/assets`, {
@@ -1236,6 +1313,22 @@ export async function uploadConceptAsset(input: { leadId?: string | null; kind: 
     const data = (await res.json().catch(() => null)) as { asset?: ConceptAsset; error?: string; detail?: string; hint?: string } | null;
     if (!res.ok) return { error: data?.error ?? `http_${res.status}`, detail: data?.detail ?? data?.hint };
     return data ?? { error: "upload_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function updateConceptAsset(id: string, patch: { description?: string; caption?: string; role?: string }): Promise<{ asset?: ConceptAsset; error?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/concepts/assets/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), ...patch }),
+    });
+    const data = (await res.json().catch(() => null)) as { asset?: ConceptAsset; error?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}` };
+    return data ?? { error: "asset_update_failed" };
   } catch {
     return { error: "network_error" };
   }
@@ -1683,11 +1776,39 @@ export interface DomainHealthInfo {
   checkedAt: string;
 }
 
-export async function getSendingIdentity(): Promise<{ identity: SendingIdentityInfo; health: DomainHealthInfo } | null> {
+export interface SendingMailboxInfo {
+  id: string;
+  name: string;
+  fromEmail: string;
+  replyTo: string;
+  dailyCap: number;
+  active: boolean;
+  todayUsed?: number;
+  todayCap?: number;
+}
+
+export interface SendingWarmupInfo {
+  enabled: boolean;
+  startDate: string;
+  initialDailyCap: number;
+  incrementPerDay: number;
+  maxDailyCap: number;
+}
+
+export interface SendingResponse {
+  identity: SendingIdentityInfo;
+  health: DomainHealthInfo;
+  mailboxes?: SendingMailboxInfo[];
+  warmup?: SendingWarmupInfo;
+  warmupCap?: number;
+  usage?: { date: string; counts: Record<string, number> };
+}
+
+export async function getSendingIdentity(): Promise<SendingResponse | null> {
   return request(`/v1/workspaces/${encodeURIComponent(ws())}/sending`);
 }
 
-export async function saveSendingIdentity(patch: Partial<SendingIdentityInfo>): Promise<{ identity: SendingIdentityInfo; health: DomainHealthInfo } | null> {
+export async function saveSendingIdentity(patch: Partial<SendingIdentityInfo> & { mailboxes?: Partial<SendingMailboxInfo>[]; warmup?: Partial<SendingWarmupInfo> }): Promise<SendingResponse | null> {
   return request(`/v1/workspaces/${encodeURIComponent(ws())}/sending`, {
     method: "PATCH",
     body: JSON.stringify(patch),
@@ -1696,9 +1817,12 @@ export async function saveSendingIdentity(patch: Partial<SendingIdentityInfo>): 
 
 export interface DeskAnalytics {
   leads: { total: number; byStage: Record<string, number>; contacted: number; replied: number; meetings: number; won: number; bounced: number; optOut: number; demoted: number };
-  drafts: { total: number; pending: number; approved: number; sent: number; rejected: number; autoSent: number; delivered: number; bounced: number; delayed: number; failed: number; byKind: { new: number; follow_up: number; reply: number } };
+  drafts: { total: number; pending: number; approved: number; sent: number; rejected: number; autoSent: number; delivered: number; bounced: number; delayed: number; failed: number; byKind: { new: number; follow_up: number; reply: number }; byChannel?: Record<string, number> };
   inbox: { threads: number; needsReply: number };
   rates: { deliveryRatePct: number; bounceRatePct: number; replyRatePct: number; positiveReplyRatePct: number; meetingRatePct: number; approvalRatePct: number };
+  conversion?: { contactToReplyPct: number; replyToMeetingPct: number; meetingToWonPct: number; replyToWonPct: number };
+  replyIntents?: { total: number; positive: number; question: number; commit: number; later: number; not_interested: number; opt_out: number; escalate: number; neutral: number };
+  velocity?: { medianHoursToFirstReply: number | null; medianDaysToMeeting: number | null; medianDaysToWon: number | null };
   deliverability: { status: "not_started" | "healthy" | "watch" | "critical"; label: string; recommendation: string };
   daily: Array<{ date: string; sent: number; delivered: number; bounced: number }>;
   generatedAt: string;
@@ -1707,4 +1831,273 @@ export interface DeskAnalytics {
 export async function getDeskAnalytics(): Promise<DeskAnalytics | null> {
   const data = await request<{ analytics: DeskAnalytics }>(`/v1/desk/analytics?workspaceId=${encodeURIComponent(ws())}`);
   return data?.analytics ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Onboarding live prospect preview
+// ---------------------------------------------------------------------------
+
+export interface OnboardingProspectPreview {
+  name: string;
+  categoryGroup?: string | null;
+  area?: string | null;
+  summary?: string | null;
+  offer?: string | null;
+  opportunity: number;
+  accountFit: number;
+  contactQuality: number;
+  why: string;
+}
+
+export async function previewOnboardingProspects(
+  analysis: unknown,
+  limit = 3,
+): Promise<{ available: boolean; items: OnboardingProspectPreview[]; inventorySize?: number; note?: string; reason?: string }> {
+  if (!API_URL) return { available: false, items: [], reason: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/onboarding/preview-prospects`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ analysis, limit }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      preview?: { available?: boolean; items?: OnboardingProspectPreview[]; inventorySize?: number; note?: string; reason?: string };
+    };
+    if (!res.ok || !data.preview) return { available: false, items: [], reason: "preview_failed" };
+    return {
+      available: data.preview.available !== false,
+      items: Array.isArray(data.preview.items) ? data.preview.items : [],
+      ...(data.preview.inventorySize != null ? { inventorySize: data.preview.inventorySize } : {}),
+      ...(data.preview.note ? { note: data.preview.note } : {}),
+      ...(data.preview.reason ? { reason: data.preview.reason } : {}),
+    };
+  } catch {
+    return { available: false, items: [], reason: "network_error" };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Research dossier, relationship memory, critic QA, evals, memory search
+// ---------------------------------------------------------------------------
+
+export interface DossierCitation {
+  id: string;
+  kind: string;
+  label: string;
+  url?: string | null;
+  claim: string;
+  observedAt?: string | null;
+}
+
+export interface DossierFinding {
+  code: string;
+  title: string;
+  severity: string;
+  plainImpact: string;
+  sourceUrl?: string | null;
+  citationId?: string | null;
+}
+
+export interface RelationshipTimelineEvent {
+  at: string;
+  kind: string;
+  channel?: string;
+  summary: string;
+}
+
+export interface RelationshipMemoryInfo {
+  leadId: string;
+  business: string;
+  stage: string;
+  known: Record<string, string>;
+  timeline: RelationshipTimelineEvent[];
+  counts: { outbound: number; inbound: number; notes: number; sentDrafts: number; openDrafts: number };
+  lastIntent: { intent: string; reason: string | null; at: string | null } | null;
+  openQuestions: string[];
+  nextAction: string;
+  summary: string;
+}
+
+export interface LeadDossierInfo {
+  leadId: string;
+  business: string;
+  generatedAt: string;
+  summary: string;
+  identity: Record<string, unknown>;
+  verifiedFindings: DossierFinding[];
+  evidence: Array<{ claim: string; citationId?: string | null; sourceUrl?: string | null; observedAt?: string | null }>;
+  contactRoutes: Array<{ kind: string; value: string; quality: string; observed?: boolean }>;
+  buyingSignals: string[];
+  knownFacts: Array<{ key: string; value: string }>;
+  gaps: string[];
+  citations: DossierCitation[];
+  relationship: RelationshipMemoryInfo;
+}
+
+export async function getLeadDossier(leadId: string): Promise<{ dossier?: LeadDossierInfo; memory?: RelationshipMemoryInfo } | null> {
+  return request(`/v1/agents/leads/${encodeURIComponent(leadId)}/dossier?workspaceId=${encodeURIComponent(ws())}`);
+}
+
+export async function getLeadMemory(leadId: string): Promise<RelationshipMemoryInfo | null> {
+  const data = await request<{ memory: RelationshipMemoryInfo }>(`/v1/agents/leads/${encodeURIComponent(leadId)}/memory?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.memory ?? null;
+}
+
+export interface CriticReview {
+  ok: boolean;
+  score: number;
+  issues: Array<{ code: string; severity: "block" | "warn" | "info"; message: string }>;
+  checks: Array<{ id: string; label: string; passed: boolean; detail: string }>;
+  summary: string;
+  wordCount: number;
+  channel: string;
+}
+
+export async function reviewDraftWithCritic(draftId: string): Promise<CriticReview | null> {
+  const data = await request<{ review: CriticReview }>(`/v1/agents/drafts/${encodeURIComponent(draftId)}/review?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.review ?? null;
+}
+
+export interface EvalSummaryInfo {
+  total: number;
+  passed: number;
+  failed: number;
+  passRate: number;
+  generatedAt: string;
+  cases: Array<{ id: string; name: string; passed: boolean; detail: string }>;
+}
+
+export async function runQualityEvals(): Promise<EvalSummaryInfo | null> {
+  const data = await request<{ evals: EvalSummaryInfo }>(`/v1/agents/evals?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.evals ?? null;
+}
+
+export interface MemorySearchResult {
+  id: string;
+  kind: string;
+  title: string;
+  text: string;
+  source?: string | null;
+  updatedAt?: string | null;
+  score: number;
+  semanticScore: number;
+  lexicalScore: number;
+  matchedTerms: string[];
+}
+
+export async function searchMemory(query: string, limit = 8): Promise<{ results: MemorySearchResult[]; indexed?: Record<string, number>; note?: string } | null> {
+  return request(`/v1/memory/search?workspaceId=${encodeURIComponent(ws())}&q=${encodeURIComponent(query)}&limit=${limit}`);
+}
+
+// ---------------------------------------------------------------------------
+// Multi-channel manual assist
+// ---------------------------------------------------------------------------
+
+export interface ChannelDraftResult {
+  draft?: Draft;
+  channel?: string;
+  actionUrl?: string | null;
+  review?: CriticReview;
+  updatedExisting?: boolean;
+  error?: string;
+  hint?: string;
+}
+
+export async function draftLeadChannel(leadId: string, channel: "whatsapp" | "linkedin"): Promise<ChannelDraftResult> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/agents/leads/${encodeURIComponent(leadId)}/channel-draft`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), channel }),
+    });
+    const data = (await res.json().catch(() => null)) as ChannelDraftResult | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}`, hint: data?.hint, review: data?.review };
+    return data ?? { error: "draft_failed" };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+export async function markDraftSent(draftId: string): Promise<{ ok?: boolean; draft?: Draft; error?: string; hint?: string }> {
+  if (!API_URL) return { error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/desk/drafts/${encodeURIComponent(draftId)}/mark-sent`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws() }),
+    });
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; draft?: Draft; error?: string; hint?: string } | null;
+    if (!res.ok) return { error: data?.error ?? `http_${res.status}`, hint: data?.hint };
+    return data ?? { ok: true };
+  } catch {
+    return { error: "network_error" };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Hosted discovery queue
+// ---------------------------------------------------------------------------
+
+export interface DiscoveryJobInfo {
+  id: string;
+  category: string;
+  area: string;
+  limit: number;
+  status: "queued" | "running" | "done" | "failed";
+  attempts: number;
+  createdAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  found?: number;
+  imported?: number;
+  screened?: number;
+  error?: string | null;
+  providers?: Array<{ provider: string; label?: string; ok: boolean; candidates: number; durationMs?: number; error?: string }>;
+}
+
+export interface DiscoveryQueueInfo {
+  workspaceId: string;
+  counts: { queued: number; running: number; done: number; failed: number };
+  jobs: DiscoveryJobInfo[];
+  providers: Array<{ id: string; label: string; configured: boolean }>;
+  categories: Array<{ key: string; label: string; group: string }>;
+  areas: string[];
+  note?: string;
+}
+
+export async function getDiscoveryQueue(): Promise<DiscoveryQueueInfo | null> {
+  const data = await request<{ queue: DiscoveryQueueInfo }>(`/v1/recon/discovery/queue?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.queue ?? null;
+}
+
+export async function enqueueDiscovery(input: { jobs: Array<{ category: string; area: string; limit?: number }> }): Promise<{ ok: boolean; queued?: DiscoveryJobInfo[]; skipped?: Array<{ reason: string; category?: string; area?: string }>; queue?: DiscoveryQueueInfo; error?: string; hint?: string }> {
+  if (!API_URL) return { ok: false, error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/recon/discovery/queue`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+      body: JSON.stringify({ workspaceId: ws(), jobs: input.jobs }),
+    });
+    const data = (await res.json().catch(() => null)) as { queued?: DiscoveryJobInfo[]; skipped?: Array<{ reason: string; category?: string; area?: string }>; queue?: DiscoveryQueueInfo; error?: string; hint?: string } | null;
+    if (!res.ok) return { ok: false, error: data?.error ?? `http_${res.status}`, skipped: data?.skipped, queue: data?.queue };
+    return { ok: true, queued: data?.queued ?? [], skipped: data?.skipped, ...(data?.queue ? { queue: data.queue } : {}) };
+  } catch {
+    return { ok: false, error: "network_error" };
+  }
+}
+
+export async function cancelDiscoveryJob(id: string): Promise<{ ok: boolean; queue?: DiscoveryQueueInfo; error?: string }> {
+  if (!API_URL) return { ok: false, error: "api_not_configured" };
+  try {
+    const res = await fetch(`${API_URL}/v1/recon/discovery/queue/${encodeURIComponent(id)}?workspaceId=${encodeURIComponent(ws())}`, {
+      method: "DELETE",
+      headers: getToken() ? { authorization: `Bearer ${getToken()}` } : {},
+    });
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; queue?: DiscoveryQueueInfo; error?: string } | null;
+    if (!res.ok) return { ok: false, error: data?.error ?? `http_${res.status}` };
+    return { ok: Boolean(data?.ok), ...(data?.queue ? { queue: data.queue } : {}) };
+  } catch {
+    return { ok: false, error: "network_error" };
+  }
 }

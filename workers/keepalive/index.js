@@ -34,6 +34,16 @@ export default {
             headers: { "x-cron-key": env.CRON_SECRET, "content-type": "application/json" },
             body: "{}",
           });
+          // Hosted discovery queue: one job every two hours on the :30 tick
+          // (DB is already awake for the agent run, so this adds no extra wake).
+          const scheduled = new Date(Number(event.scheduledTime) || Date.now());
+          if (scheduled.getUTCMinutes() === 30 && scheduled.getUTCHours() % 2 === 0) {
+            await ping("/v1/recon/discovery/tick", {
+              method: "POST",
+              headers: { "x-cron-key": env.CRON_SECRET, "content-type": "application/json" },
+              body: "{}",
+            });
+          }
         }
 
         // Every 6 hours: automated Model Intelligence provider discovery + rankings refresh.

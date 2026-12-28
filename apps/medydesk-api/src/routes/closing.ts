@@ -21,6 +21,8 @@ import { env } from "../env.js";
 import { resendSender, type EmailSender } from "../integrations/resend.js";
 import { prepareUploadImage } from "@app/ai-runtime";
 import { loadProfile } from "../agents/profile.js";
+import { appendStageHistory } from "../agents/lifecycle.js";
+import { appendComplianceFooter, buildFromHeader, recordSendingUse, selectSendingSender } from "../agents/sendingIdentity.js";
 import { renderContractHtml, renderQuotationHtml } from "./documents.js";
 import { isVideoUpload, prepareUploadVideo } from "../concepts/videoAssets.js";
 
@@ -379,8 +381,18 @@ async function sendClosingEmail(opts: {
   }
   const portalUrl = `${portalBaseUrl()}/${encodeURIComponent(portalToken)}`;
   const { subject, text } = composeEmail(kind, lead, closing, portalUrl, portalToken);
-  const sent = await sender.send({ to: str(lead.email, 320), subject, text });
   const now = new Date();
+  const selected = await selectSendingSender(db, workspaceId, now);
+  if (selected.capped) throw Object.assign(new Error("mailbox_daily_cap"), { statusCode: 409 });
+  const identity = selected.identity;
+  const sent = await sender.send({
+    to: str(lead.email, 320),
+    subject,
+    text: appendComplianceFooter(text, identity),
+    from: buildFromHeader(identity),
+    replyTo: identity.replyTo,
+  });
+  await recordSendingUse(db, workspaceId, identity.fromEmail, now);
   const leadId = String(lead.id);
   let thread = await db.deskThread.findFirst({ where: { workspaceId, leadId, channel: "email" }, orderBy: { lastActivityAt: "desc" } });
   if (!thread) thread = await db.deskThread.create({ data: { workspaceId, leadId, channel: "email", subject, status: "open" } });
@@ -623,7 +635,17 @@ export function closingRoutes(app: FastifyInstance, db: PrismaClient): void {
       select: closingSelect(),
     });
     if (status === "won" || status === "lost") {
-      await db.deskLead.update({ where: { id: leadId }, data: { stage: status === "won" ? "Won" : "Lost" } }).catch(() => null);
+      const leadRow = await db.deskLead.findFirst({ where: { id: leadId } }).catch(() => null);
+      const nextStage = status === "won" ? "Won" : "Lost";
+      await db.deskLead.update({
+        where: { id: leadId },
+        data: {
+          stage: nextStage,
+          ...(leadRow && leadRow.stage !== nextStage
+            ? { qualificationJson: appendStageHistory(leadRow.qualificationJson, leadRow.stage, nextStage) as never }
+            : {}),
+        },
+      }).catch(() => null);
       // Close the outcome loop: tag the latest concept for this lead with the result.
       const latestConcept = await db.conceptProject.findFirst({ where: { workspaceId, leadId }, orderBy: { createdAt: "desc" }, select: { id: true, feedbackJson: true } }).catch(() => null);
       if (latestConcept) {

@@ -18,6 +18,7 @@ import {
 } from "../agents/autopilot.js";
 import { resendSender } from "../integrations/resend.js";
 import {
+  appendStageHistory,
   dueFollowUpStep,
   loadConversationHistory,
   loadConversationState,
@@ -629,10 +630,11 @@ export function agentRoutes(app: FastifyInstance, db: PrismaClient): void {
     const score = scoreLead(merged);
     const missing = missingFields({ qualificationJson: next });
     const stage = score >= 60 && missing.length === 0 ? "Call booked" : missing.length < (missingFields(lead).length) ? "Replied" : lead.stage;
+    const qualification = appendStageHistory(next, String(lead.stage ?? ""), String(stage ?? ""));
 
     const updated = await db.deskLead.update({
       where: { id },
-      data: { qualificationJson: next as never, score, stage },
+      data: { qualificationJson: qualification as never, score, stage },
     });
 
     let draft = null;
