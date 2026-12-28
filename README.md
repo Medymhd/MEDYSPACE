@@ -6,8 +6,6 @@ Brand is configured in one place: `packages/brand/src/index.ts`. Change the valu
 
 ## Architecture
 
-> **MEDYSPACE Desk** — the Growth OS for local businesses (PWA, API and its own PostgreSQL database) — is a separate product in its own repository: **[Medymhd/MEDYSPACE-DESK](https://github.com/Medymhd/MEDYSPACE-DESK)**. This repository is **VELARI** (Interview Intelligence + Work/Research verticals) and owns no Desk code, Desk routes or Desk database tables.
-
 - `apps/desktop` - Tauri 2 + React shell: native dual-channel audio (CPAL mic + WASAPI dual-endpoint loopback), stealth layer, capture-excluded overlay, cropper, browser-capture companion
 - `apps/web` — companion admin console + Studio authoring (same API)
 - `apps/api` — Fastify + Prisma (Postgres + pgvector), WebSocket realtime (per-channel STT, single-flight coaching), STT relay, vision/OCR route, vector recall, session prep materials
