@@ -1,5 +1,4 @@
 // VELARI platform schema (Interview Intelligence + Work/Research).
-// The separate MEDYSPACE Desk product owns its own database schema in the MEDYSPACE-DESK repo.
 // UUID PKs, UTC timestamps, tenant (workspace_id) scoping on owned records.
 
 generator client {
