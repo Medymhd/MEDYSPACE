@@ -381,6 +381,156 @@ html[data-theme="dark"] .page-header .kicker {
   text-align: left;
 }
 
+/* Today command centre */
+.today-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.9fr);
+  gap: 14px;
+}
+
+.today-actions-card,
+.today-health-card {
+  gap: 10px;
+}
+
+.today-action {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.today-action:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.today-action.is-due {
+  border-color: rgba(var(--accent-rgb), 0.32);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+
+.today-action-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--hover);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.today-action.is-due .today-action-count {
+  background: var(--accent);
+  color: #fff;
+}
+
+.today-action-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.today-action-copy b {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.today-progress {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--hover);
+  overflow: hidden;
+}
+
+.today-progress i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #1f4fd8, #6c9bff);
+}
+
+@media (max-width: 900px) {
+  .today-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Connection outage screen — never confuse a live workspace with preview data */
+.outage-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 28px 18px;
+  background:
+    radial-gradient(700px 320px at 50% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%),
+    var(--bg);
+  color: var(--text);
+}
+
+.outage-card {
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 30px;
+  border-radius: 24px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+.outage-card img {
+  border-radius: 12px;
+}
+
+.outage-card h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(28px, 4vw, 36px);
+  font-weight: 500;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+}
+
+.outage-card p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.outage-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--hover);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted-strong);
+}
+
+.outage-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
 /* iOS standalone (viewport-fit=cover) safe areas */
 .content-inner {
   padding-top: calc(26px + env(safe-area-inset-top, 0px));

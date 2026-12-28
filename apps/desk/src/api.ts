@@ -101,6 +101,34 @@ export function clearSession(): void {
   }
 }
 
+export interface ApiReadiness {
+  ok: boolean;
+  status: number | string;
+  database?: string;
+  error?: string;
+}
+
+/** Probe the API + database readiness route without mutating anything. */
+export async function checkApiReady(): Promise<ApiReadiness> {
+  if (!API_URL) return { ok: false, status: "not_configured", error: "API URL is not configured for this build." };
+  try {
+    const res = await fetch(`${API_URL}/v1/health/ready`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(12000),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; database?: string; error?: string };
+    if (res.ok && data.ok !== false) return { ok: true, status: res.status, database: data.database ?? "ok" };
+    return {
+      ok: false,
+      status: res.status,
+      database: data.database ?? (res.status === 503 ? "unreachable" : "unknown"),
+      error: data.error ?? (res.status === 503 ? "database_unreachable" : "api_unavailable"),
+    };
+  } catch {
+    return { ok: false, status: 0, error: "network_error" };
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T | null> {
   if (!API_URL) return null;
   const token = getToken();
@@ -114,9 +142,24 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T | nul
       },
     });
     if (!res.ok) {
+      let errorMessage = "";
+      try {
+        const body = (await res.clone().json()) as { error?: string; message?: string };
+        errorMessage = body.error ?? body.message ?? "";
+      } catch {
+        /* non-json error */
+      }
       if (res.status === 401 && token) {
         try {
           window.dispatchEvent(new Event("desk:unauthorized"));
+        } catch {
+          /* non-browser */
+        }
+      } else if (res.status >= 500 && /can't reach database|database server|prisma/i.test(errorMessage)) {
+        try {
+          window.dispatchEvent(new CustomEvent("desk:api-error", {
+            detail: { status: res.status, error: errorMessage.slice(0, 300) },
+          }));
         } catch {
           /* non-browser */
         }

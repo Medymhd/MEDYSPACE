@@ -78,8 +78,38 @@ export async function buildDeskApp() {
     void reply.status(status).send({ error: message });
   });
 
+  async function databaseReady(timeoutMs = 2500): Promise<{ ok: boolean; error?: string }> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        prisma.$queryRaw`SELECT 1`,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("database_timeout")), timeoutMs);
+        }),
+      ]);
+      return { ok: true };
+    } catch (error) {
+      const message = String((error as Error)?.message ?? error);
+      const errorCode = /can't reach database|database server|timeout|timed out|econnrefused|enotfound/i.test(message)
+        ? "database_unreachable"
+        : "database_error";
+      log.error("readiness check failed", { error: errorCode, message: message.slice(0, 300) });
+      return { ok: false, error: errorCode };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   app.get("/health", async () => ({ ok: true, service: "desk-api", version: "0.1.0" }));
   app.get("/v1/health", async () => ({ ok: true, service: "desk-api" }));
+
+  const readinessHandler = async (_req: unknown, reply: { status: (code: number) => { send: (body: unknown) => unknown }; send: (body: unknown) => unknown }) => {
+    const db = await databaseReady();
+    if (db.ok) return reply.send({ ok: true, service: "desk-api", database: "ok" });
+    return reply.status(503).send({ ok: false, service: "desk-api", database: "unreachable", error: db.error ?? "database_unreachable" });
+  };
+  app.get("/health/ready", readinessHandler);
+  app.get("/v1/health/ready", readinessHandler);
 
   // Wrap each route in its workspace context so BYOK keys resolve at call time.
   app.addHook("onRoute", (routeOptions) => {
