@@ -19,6 +19,7 @@ import { onboardingRoutes } from "./routes/onboarding.js";
 import { providerConnectionRoutes } from "./routes/providerConnections.js";
 import { workspaceContext } from "./ai/workspaceContext.js";
 import { deskLeadRoutes } from "./desk/leadRoutes.js";
+import { deskAnalyticsRoutes } from "./desk/analytics.js";
 import { resendSender } from "./integrations/resend.js";
 import { logger } from "@app/observability";
 
@@ -149,6 +150,7 @@ export async function buildDeskApp() {
     ? resendSender(env.resendApiKey, env.emailFrom, env.emailReplyTo)
     : undefined;
   deskLeadRoutes(app, prisma, email);
+  deskAnalyticsRoutes(app, prisma);
   workspaceRoutes(app, prisma);
 
   app.addHook("onResponse", async (req, reply) => {

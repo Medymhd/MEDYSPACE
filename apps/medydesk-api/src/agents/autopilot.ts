@@ -20,6 +20,7 @@ import { draftFollowUp, draftOutreach, type OutreachFact, type OutreachFinding, 
 import { classifyReply, draftConversationReply, type ConversationReplyInput } from "./conversation.js";
 import { isEmailSuppressed } from "./suppression.js";
 import { emailVerificationInputForLead, screenOutreachEmail, verifyOutreachEmail } from "./emailVerification.js";
+import { appendComplianceFooter, buildFromHeader, loadSendingIdentity } from "./sendingIdentity.js";
 
 const log = logger({ svc: "desk-autopilot" });
 
@@ -475,10 +476,13 @@ async function deliverDraft(
 ): Promise<{ ok: true; providerId: string } | { ok: false; error: string }> {
   let providerId = "";
   try {
+    const identity = await loadSendingIdentity(db, workspaceId);
     const sent = await sender.send({
       to: String(lead.email ?? ""),
       subject: draft.subject ?? "",
-      text: draft.body,
+      text: appendComplianceFooter(draft.body, identity),
+      from: buildFromHeader(identity),
+      replyTo: identity.replyTo,
     });
     providerId = sent.id;
   } catch (error) {
@@ -543,9 +547,29 @@ async function deliverDraft(
   return { ok: true, providerId };
 }
 
+export interface BounceGuardResult {
+  paused: boolean;
+  sent: number;
+  bounced: number;
+  ratePct: number;
+}
+
+export function bounceGuardTriggered(
+  drafts: Array<{ status?: string | null; deliveryStatus?: string | null }>,
+  opts: { minSample?: number; thresholdPct?: number } = {},
+): BounceGuardResult {
+  const minSample = Math.max(1, Math.floor(opts.minSample ?? 20));
+  const thresholdPct = Number.isFinite(Number(opts.thresholdPct)) ? Number(opts.thresholdPct) : 5;
+  const sent = drafts.filter((d) => String(d.status ?? "") === "sent");
+  const bounced = sent.filter((d) => ["bounced", "complained", "failed", "suppressed"].includes(String(d.deliveryStatus ?? "").toLowerCase()));
+  const ratePct = sent.length ? Math.round((bounced.length / sent.length) * 1000) / 10 : 0;
+  return { paused: sent.length >= minSample && ratePct >= thresholdPct, sent: sent.length, bounced: bounced.length, ratePct };
+}
+
 export interface AutopilotStats {
   mode: string;
   windowOpen: boolean;
+  bouncePaused: boolean;
   promoted: number;
   sentNew: number;
   sentReplies: number;
@@ -563,10 +587,11 @@ export interface AutopilotStats {
   pendingForHuman: number;
 }
 
-function emptyStats(mode: string, windowOpen: boolean): AutopilotStats {
+function emptyStats(mode: string, windowOpen: boolean, bouncePaused = false): AutopilotStats {
   return {
     mode,
     windowOpen,
+    bouncePaused,
     promoted: 0,
     sentNew: 0,
     sentReplies: 0,
@@ -801,6 +826,7 @@ export function autopilotSummary(stats: AutopilotStats): string {
   ];
   if (stats.promoted) parts.push(`${stats.promoted} qualified candidate${stats.promoted === 1 ? "" : "s"} promoted from screening.`);
   if (!stats.windowOpen) parts.push("Outside the sending window, so nothing was sent this run.");
+  if (stats.bouncePaused) parts.push("Automatic outreach paused: recent bounce rate is 5% or higher over at least 20 sends. Replies still send; clean the list before resuming.");
   if (stats.escalated) parts.push(`${stats.escalated} lead(s) escalated for human review.`);
   if (stats.optedOut) parts.push(`${stats.optedOut} opt-out request(s) honoured.`);
   if (stats.notInterested) parts.push(`${stats.notInterested} not-interested lead(s) closed.`);
@@ -840,6 +866,20 @@ export async function runAutopilot(
     return { stats, summary: "Email sender is not configured; nothing was sent by autopilot.", policy };
   }
 
+  const bounceGuard = bounceGuardTriggered(
+    await db.deskDraft.findMany({
+      where: {
+        workspaceId,
+        status: "sent",
+        kind: { in: ["new", "follow_up"] },
+        reviewedAt: { gte: new Date(now.getTime() - 30 * 86_400_000) },
+      },
+      select: { deliveryStatus: true },
+    }).then((rows) => rows.map((row) => ({ status: "sent", deliveryStatus: row.deliveryStatus }))),
+    { minSample: 20, thresholdPct: 5 },
+  );
+  stats.bouncePaused = bounceGuard.paused;
+
   const caps = activeCaps(policy);
   const day = policyDayBounds(policy, now);
   const sentToday = await db.deskDraft.findMany({
@@ -871,8 +911,9 @@ export async function runAutopilot(
     orderBy: { reviewedAt: "desc" },
     select: { reviewedAt: true },
   });
-  const outreachSpacingOpen = !lastAutoOutreach?.reviewedAt
-    || now.getTime() - new Date(lastAutoOutreach.reviewedAt).getTime() >= spacingMinutes * 60_000;
+  const outreachSpacingOpen = (!lastAutoOutreach?.reviewedAt
+    || now.getTime() - new Date(lastAutoOutreach.reviewedAt).getTime() >= spacingMinutes * 60_000)
+    && !bounceGuard.paused;
   const MAX_OUTREACH_PER_RUN = 1;
   const MAX_REPLIES_PER_RUN = 5;
   let outreachSentThisRun = 0;

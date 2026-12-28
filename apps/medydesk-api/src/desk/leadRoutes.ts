@@ -12,6 +12,8 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import type { EmailSender } from "../integrations/resend.js";
 import { emailVerificationInputForLead, verifyOutreachEmail } from "../agents/emailVerification.js";
+import { appendComplianceFooter, buildFromHeader, defaultSendingIdentity, loadSendingIdentity } from "../agents/sendingIdentity.js";
+import { currentWorkspaceContext } from "../ai/workspaceContext.js";
 import { deskAgents } from "./agents.js";
 
 type Json = Record<string, unknown>;
@@ -648,10 +650,14 @@ function registerLeadRoutes(register: RouteRegistrar, services: LeadServices) {
         }
 
         try {
+          const contextDb = currentWorkspaceContext()?.db;
+          const identity = contextDb ? await loadSendingIdentity(contextDb, workspaceId) : defaultSendingIdentity();
           const sent = await services.email.send({
             to: String(lead.email),
             subject: typeof draft.subject === "string" ? draft.subject : "",
-            text: String(draft.body ?? ""),
+            text: appendComplianceFooter(String(draft.body ?? ""), identity),
+            from: buildFromHeader(identity),
+            replyTo: identity.replyTo,
           });
           const now = new Date();
           // Keep the conversation whole: reuse the thread, or create one for a
