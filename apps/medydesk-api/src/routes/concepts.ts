@@ -404,10 +404,10 @@ async function reviseProjectInternal(
   const priorConversation = readConversation(prevFeedback, 10).map((message) => ({ role: message.role, content: message.content }));
   const selectedAssetIds = (params.assetIds ?? []).map((value) => str(value, 80)).filter(Boolean).slice(0, 12);
   let assetRows = selectedAssetIds.length
-    ? await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
-    : await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, projectId: id }, orderBy: { createdAt: "asc" }, take: 12 });
+    ? await db.conceptAsset.findMany({ where: { workspaceId, kind: { in: ["logo", "photo", "brand", "video", "generated"] }, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
+    : await db.conceptAsset.findMany({ where: { workspaceId, kind: { in: ["logo", "photo", "brand", "video", "generated"] }, projectId: id }, orderBy: { createdAt: "asc" }, take: 12 });
   if (!assetRows.length && project.leadId) {
-    assetRows = await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, leadId: String(project.leadId) }, orderBy: { createdAt: "asc" }, take: 12 });
+    assetRows = await db.conceptAsset.findMany({ where: { workspaceId, kind: { in: ["logo", "photo", "brand", "video", "generated"] }, leadId: String(project.leadId) }, orderBy: { createdAt: "asc" }, take: 12 });
   }
   const assetRank = (asset: (typeof assetRows)[number]) => {
     const meta = assetMeta(asset as unknown as Record<string, unknown>);
@@ -655,7 +655,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     const leadId = str(q.leadId, 80) || null;
     const projectId = str(q.projectId, 80) || null;
     const rows = await db.conceptAsset.findMany({
-      where: { workspaceId, kind: { not: "social" }, ...(leadId ? { leadId } : {}), ...(projectId ? { projectId } : {}) },
+      where: { workspaceId, kind: { in: ["logo", "photo", "brand", "video", "generated"] }, ...(leadId ? { leadId } : {}), ...(projectId ? { projectId } : {}) },
       orderBy: { createdAt: "desc" },
       take: 80,
       select: { id: true, leadId: true, projectId: true, kind: true, filename: true, mimeType: true, sizeBytes: true, width: true, height: true, validationJson: true, createdAt: true },
@@ -897,9 +897,9 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     const requestedDefaultTheme = str(body.defaultTheme ?? body.themeDefault, 10).toLowerCase();
     const selectedAssetIds = asArray(body.assetIds).map((v) => str(v, 80)).filter(Boolean).slice(0, 12);
     const assetRows = selectedAssetIds.length
-      ? await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
+      ? await db.conceptAsset.findMany({ where: { workspaceId, kind: { in: ["logo", "photo", "brand", "video", "generated"] }, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
       : leadId
-        ? await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, leadId }, orderBy: { createdAt: "asc" }, take: 12 })
+        ? await db.conceptAsset.findMany({ where: { workspaceId, kind: { in: ["logo", "photo", "brand", "video", "generated"] }, leadId }, orderBy: { createdAt: "asc" }, take: 12 })
         : [];
     const assetMetaOf = (asset: (typeof assetRows)[number]) => {
       const validation = asRecord(asset.validationJson);

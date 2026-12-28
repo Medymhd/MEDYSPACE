@@ -61,7 +61,47 @@ export async function prepareUploadImage(base64: string, opts: { maxLongEdge?: n
   };
 }
 
-/** FNV-1a 32-bit dedup hash — mirrors reference `ImageHashService.ts`. */
+export interface OfferCardRenderInput {
+  backgroundBase64: string;
+  width: number;
+  height: number;
+  overlaySvg: string;
+  logoBase64?: string | null;
+}
+
+/**
+ * Compose a social offer card: cover-cropped background photo, SVG overlay
+ * (gradient scrim, headline, badge, CTA) and optional logo. Deterministic and
+ * free - no external image service required.
+ */
+export async function renderOfferCard(
+  input: OfferCardRenderInput,
+): Promise<{ base64: string; bytes: number; width: number; height: number }> {
+  const background = await sharp(Buffer.from(input.backgroundBase64, "base64"))
+    .rotate()
+    .resize(input.width, input.height, { fit: "cover", position: "attention" })
+    .modulate({ brightness: 0.95, saturation: 1.04 })
+    .toBuffer();
+  const composites: Array<{ input: Buffer; top?: number; left?: number }> = [{ input: Buffer.from(input.overlaySvg, "utf8"), top: 0, left: 0 }];
+  if (input.logoBase64) {
+    const maxW = Math.max(90, Math.min(200, Math.round(input.width * 0.17)));
+    const maxH = Math.max(54, Math.min(110, Math.round(input.height * 0.11)));
+    const logo = await sharp(Buffer.from(input.logoBase64, "base64"))
+      .rotate()
+      .resize({ width: maxW, height: maxH, fit: "inside", withoutEnlargement: true })
+      .png()
+      .toBuffer();
+    composites.push({ input: logo, top: Math.round(input.height * 0.055), left: Math.round(input.width * 0.055) });
+  }
+  const out = await sharp(background)
+    .composite(composites)
+    .webp({ quality: 84, effort: 4 })
+    .toBuffer();
+  const meta = await sharp(out).metadata();
+  return { base64: out.toString("base64"), bytes: out.length, width: meta.width ?? input.width, height: meta.height ?? input.height };
+}
+
+/** FNV-1a 32-bit dedup hash - mirrors reference `ImageHashService.ts`. */
 export function imageHash(base64: string): string {
   let h = 2166136261;
   for (let i = 0; i < Math.min(base64.length, 4096); i++) {

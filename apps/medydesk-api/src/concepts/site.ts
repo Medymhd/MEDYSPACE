@@ -91,7 +91,7 @@ export async function loadPreviewAssets(db: PrismaClient, workspaceId: string, p
   const rows = await db.conceptAsset.findMany({
     where: {
       workspaceId,
-      kind: { not: "social" },
+      kind: { in: ["logo", "photo", "brand", "video", "generated"] },
       OR: [{ projectId }, ...(leadId ? [{ leadId }] : [])],
     },
     orderBy: { createdAt: "asc" },

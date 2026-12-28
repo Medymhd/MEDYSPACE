@@ -22,6 +22,12 @@
       "url": "/studio"
     },
     {
+      "name": "Media Studio",
+      "short_name": "Media",
+      "description": "Product shots, video, offer cards and arrival pages",
+      "url": "/media"
+    },
+    {
       "name": "Social Studio",
       "short_name": "Social",
       "description": "Plan, approve, connect accounts and reply",
