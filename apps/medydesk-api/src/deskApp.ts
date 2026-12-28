@@ -20,6 +20,9 @@ import { providerConnectionRoutes } from "./routes/providerConnections.js";
 import { workspaceContext } from "./ai/workspaceContext.js";
 import { deskLeadRoutes } from "./desk/leadRoutes.js";
 import { deskAnalyticsRoutes } from "./desk/analytics.js";
+import { channelRoutes } from "./routes/channels.js";
+import { qualityRoutes } from "./routes/quality.js";
+import { discoveryRoutes } from "./routes/discovery.js";
 import { resendSender } from "./integrations/resend.js";
 import { logger } from "@app/observability";
 
@@ -151,6 +154,9 @@ export async function buildDeskApp() {
     : undefined;
   deskLeadRoutes(app, prisma, email);
   deskAnalyticsRoutes(app, prisma);
+  channelRoutes(app, prisma);
+  qualityRoutes(app, prisma);
+  discoveryRoutes(app, prisma);
   workspaceRoutes(app, prisma);
 
   app.addHook("onResponse", async (req, reply) => {

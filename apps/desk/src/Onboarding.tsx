@@ -2,10 +2,12 @@ import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } fr
 import { APP_NAME } from "brand";
 import {
   analyzeOnboarding,
+  previewOnboardingProspects,
   signIn,
   signUp,
   type OnboardingAnalysis,
   type OnboardingEmail,
+  type OnboardingProspectPreview,
 } from "./api";
 
 type Theme = "light" | "dark";
@@ -132,6 +134,8 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
   const [analysis, setAnalysis] = useState<OnboardingAnalysis | null>(null);
   const [emailIndex, setEmailIndex] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [prospectPreview, setProspectPreview] = useState<{ items: OnboardingProspectPreview[]; inventorySize?: number; note?: string } | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
 
   const [signupBusiness, setSignupBusiness] = useState("");
   const [signupName, setSignupName] = useState("");
@@ -226,6 +230,14 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
     }
     setAnalysis(result.analysis);
     setEmailIndex(0);
+    setProspectPreview(null);
+    setPreviewBusy(true);
+    void previewOnboardingProspects(result.analysis, 3).then((preview) => {
+      setPreviewBusy(false);
+      if (preview.available && preview.items.length) {
+        setProspectPreview({ items: preview.items, ...(preview.inventorySize != null ? { inventorySize: preview.inventorySize } : {}), ...(preview.note ? { note: preview.note } : {}) });
+      }
+    });
     setSignupBusiness(result.analysis.profile.companyName && result.analysis.profile.companyName !== "Your business" ? result.analysis.profile.companyName : "");
     setMode("result");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -602,6 +614,34 @@ export default function Onboarding({ theme, initialMode = "start", onToggleTheme
                   )}
                 </div>
               </section>
+
+              {(previewBusy || (prospectPreview && prospectPreview.items.length > 0)) && (
+                <section className="ob-card">
+                  <div className="ob-card-head">
+                    <span className="ob-eyebrow">Live prospect preview</span>
+                    <span className="small muted">{previewBusy ? "Matching screened listings…" : `${prospectPreview?.inventorySize ?? ""} public listings screened`}</span>
+                  </div>
+                  <h2 className="ob-card-title">A first look at who we would approach for you.</h2>
+                  {previewBusy && <p className="ob-copy ob-copy--small">Ranking public business listings against your profile…</p>}
+                  {!previewBusy && prospectPreview && (
+                    <>
+                      <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
+                        {prospectPreview.items.map((item) => (
+                          <div key={`${item.name}-${item.area ?? ""}`} style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start", padding: "12px 14px", borderRadius: 12, border: "1px solid rgba(127,127,127,0.2)" }}>
+                            <div style={{ minWidth: 0 }}>
+                              <b style={{ display: "block" }}>{item.name}</b>
+                              <span className="small muted">{[item.categoryGroup, item.area].filter(Boolean).join(" · ") || "Public listing"}</span>
+                              <div className="small muted" style={{ marginTop: 3 }}>{item.why}</div>
+                            </div>
+                            <span className="ob-chip ob-chip--tiny" title="Public-proxy opportunity score">{item.opportunity}/100</span>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="ob-email-why">Anonymised public listings matched to your profile. Create the workspace to unlock contact routes, full screening and drafts.</p>
+                    </>
+                  )}
+                </section>
+              )}
 
               <section className="ob-card">
                 <span className="ob-eyebrow">Your ideal clients</span>

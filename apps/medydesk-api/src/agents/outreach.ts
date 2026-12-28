@@ -298,6 +298,9 @@ export function plainObservation(claim: string, business: string): string {
   if (/no html <title>|no page title|page title/.test(c)) {
     return `Your website doesn't clearly tell people what you offer when it appears in search results.`;
   }
+  if (/no meta description|missing meta description|thin search snippet/.test(c)) {
+    return `Your website doesn't clearly tell people what you offer when it appears in search results.`;
+  }
   if (/no h1|h1 heading/.test(c)) {
     return `The top of your homepage doesn't immediately show visitors what you do, so some may leave before reading on.`;
   }
@@ -685,6 +688,53 @@ export async function draftFollowUp(input: FollowUpInput): Promise<OutreachDraft
   } catch (error) {
     return fallback(String((error as Error)?.message ?? error).slice(0, 120));
   }
+}
+
+/**
+ * Compact deterministic copy for manual-assist channels (WhatsApp, LinkedIn).
+ * Same truth rules as email: grounded, one observation, one ask, opt-out,
+ * no invented prices or claims. Nothing here sends; the owner copies/opens the
+ * channel and marks the draft sent after sending it themselves.
+ */
+export function channelMessageTemplate(
+  input: OutreachInput,
+  channel: string,
+  opts: { followUp?: boolean } = {},
+): { subject: string; body: string } {
+  const technical = (input.persona?.type ?? "non_technical") === "technical";
+  const observation = fallbackObservation(input, technical);
+  const service = pickServiceLine(input, technical);
+  const signature = signatureLines(companyOf(input)).slice(0, 2);
+  const name = input.business.trim() || "your business";
+  const subject = (opts.followUp ? followUpSubject(input) : subjectFor(input, technical)).slice(0, 140);
+  const opening = observation || `${name} came up while I was looking at businesses${input.area ? ` in ${input.area}` : ""}.`;
+  const lines = opts.followUp
+    ? [
+        `Hi ${greetingName(input)},`,
+        "",
+        `Just following up on my earlier note about ${name}.`,
+        "",
+        `${service} Would it be useful if I sent a short outline of what I would change first?`,
+        "",
+        "If this isn't relevant, reply \"no\" and I won't follow up.",
+        "",
+        ...signature,
+      ]
+    : [
+        `Hi ${greetingName(input)},`,
+        "",
+        opening,
+        "",
+        `${service} Would it be useful if I sent a short outline of what I would change first?`,
+        "",
+        "If this isn't relevant, reply \"no\" and I won't follow up.",
+        "",
+        ...signature,
+      ];
+  const text = String(channel ?? "").toLowerCase() === "linkedin"
+    ? lines.filter((line, index, arr) => !(line === "" && arr[index - 1] === "")).join("\n").slice(0, 1600)
+    : lines.join("\n").slice(0, 1200);
+  return { subject, body: withOptOutFooter(text) };
 }
 
 export async function reviseOutreach(input: RevisionInput): Promise<RevisionResult> {

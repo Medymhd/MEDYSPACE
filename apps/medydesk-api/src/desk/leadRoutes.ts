@@ -12,7 +12,9 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import type { EmailSender } from "../integrations/resend.js";
 import { emailVerificationInputForLead, verifyOutreachEmail } from "../agents/emailVerification.js";
-import { appendComplianceFooter, buildFromHeader, defaultSendingIdentity, loadSendingIdentity } from "../agents/sendingIdentity.js";
+import { appendComplianceFooter, buildFromHeader, recordSendingUse, selectSendingSender } from "../agents/sendingIdentity.js";
+import { isManualChannel } from "../agents/channels.js";
+import { appendStageHistory } from "../agents/lifecycle.js";
 import { currentWorkspaceContext } from "../ai/workspaceContext.js";
 import { deskAgents } from "./agents.js";
 
@@ -335,6 +337,9 @@ function registerLeadRoutes(register: RouteRegistrar, services: LeadServices) {
       for (const key of ["business", "category", "area", "source", "stage", "contactName", "email", "phone", "website", "notes"] as const) {
         if (key in body) data[key] = optional(body[key]);
       }
+      if (typeof data.stage === "string" && data.stage && data.stage !== String(lead.stage ?? "")) {
+        data.qualificationJson = appendStageHistory(lead.qualificationJson, lead.stage == null ? null : String(lead.stage), data.stage);
+      }
       if ("optOut" in body) data.optOut = body.optOut === true;
       if ("demoted" in body) data.demoted = body.demoted === true;
       if ("escalated" in body) {
@@ -651,7 +656,18 @@ function registerLeadRoutes(register: RouteRegistrar, services: LeadServices) {
 
         try {
           const contextDb = currentWorkspaceContext()?.db;
-          const identity = contextDb ? await loadSendingIdentity(contextDb, workspaceId) : defaultSendingIdentity();
+          const now = new Date();
+          const selected = contextDb ? await selectSendingSender(contextDb, workspaceId, now) : null;
+          if (selected?.capped) {
+            return reply.status(409).send({
+              error: "mailbox_daily_cap",
+              hint: "Every configured sender mailbox has reached its daily limit. Raise a mailbox cap, add another mailbox or try again tomorrow.",
+            });
+          }
+          const identity = selected?.identity;
+          if (!identity) {
+            return reply.status(503).send({ error: "sending_identity_unavailable" });
+          }
           const sent = await services.email.send({
             to: String(lead.email),
             subject: typeof draft.subject === "string" ? draft.subject : "",
@@ -659,7 +675,7 @@ function registerLeadRoutes(register: RouteRegistrar, services: LeadServices) {
             from: buildFromHeader(identity),
             replyTo: identity.replyTo,
           });
-          const now = new Date();
+          if (contextDb) await recordSendingUse(contextDb, workspaceId, identity.fromEmail, now);
           // Keep the conversation whole: reuse the thread, or create one for a
           // first-touch email so the sent message is visible in the Inbox.
           let thread = draft.threadId
@@ -717,10 +733,16 @@ function registerLeadRoutes(register: RouteRegistrar, services: LeadServices) {
             });
           }
           if (lead) {
-            const stage = ["New", ""].includes(String(lead.stage ?? "")) ? "Contacted" : lead.stage;
+            const stage = ["New", ""].includes(String(lead.stage ?? "")) ? "Contacted" : String(lead.stage ?? "");
             await db.deskLead.update({
               where: { id: lead.id },
-              data: { stage, lastContactAt: now, escalated: false, escalationReason: null },
+              data: {
+                stage,
+                lastContactAt: now,
+                escalated: false,
+                escalationReason: null,
+                ...(stage !== String(lead.stage ?? "") ? { qualificationJson: appendStageHistory(lead.qualificationJson, String(lead.stage ?? ""), stage, now) } : {}),
+              },
             });
             // Sending closes any other queued email draft for the same lead.
             await rejectOpenEmailDrafts(db, workspaceId, lead.id, draft.id);
@@ -736,6 +758,14 @@ function registerLeadRoutes(register: RouteRegistrar, services: LeadServices) {
         }
       }
 
+      if (isManualChannel(channel)) {
+        return reply.status(409).send({
+          error: "manual_send_only",
+          channel,
+          hint: `${channel} is manual-assist: open the channel from Approvals, send the message yourself, then press Mark sent.`,
+        });
+      }
+
       if (!connectedChannels(req).has(channel)) {
         return reply.status(409).send({
           error: "channel_not_connected",
@@ -746,6 +776,114 @@ function registerLeadRoutes(register: RouteRegistrar, services: LeadServices) {
 
       // The remaining channel adapters are not wired yet.
       return reply.status(501).send({ error: "adapter_not_implemented", channel });
+    });
+
+    /**
+     * Manual-assist channels (WhatsApp, LinkedIn, phone, Instagram): the owner
+     * sends the drafted message in the real app, then marks it sent here so the
+     * conversation log, lead stage and analytics stay truthful. Email can never
+     * use this route because email has a real provider delivery trail.
+     */
+    register.post("/drafts/:id/mark-sent", async (req, reply) => {
+      if (!db) return noDb(reply);
+      const body = bodyOf(req);
+      const workspaceId = workspaceIdOf(req, body);
+      if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+      const id = paramsOf(req).id ?? "";
+      const draft = await db.deskDraft.findFirst({ where: { id, workspaceId } });
+      if (!draft) return reply.status(404).send({ error: "draft not found" });
+      if (draft.status === "sent") return reply.status(409).send({ error: "already_sent" });
+      if (draft.status === "rejected") return reply.status(409).send({ error: "draft_rejected" });
+      const channel = str(draft.channel).toLowerCase() || "email";
+      if (channel === "email") {
+        return reply.status(400).send({
+          error: "email_uses_send",
+          hint: "Email sends go through the email provider so delivery and bounces are tracked. Use Send now instead.",
+        });
+      }
+      if (!CHANNELS.has(channel)) return reply.status(400).send({ error: "invalid_channel" });
+
+      const lead = draft.leadId
+        ? await db.deskLead.findFirst({ where: { id: String(draft.leadId), workspaceId } })
+        : null;
+      if (lead?.optOut === true) return reply.status(409).send({ error: "lead_opted_out" });
+      if (channel === "whatsapp" && lead && !str(lead.phone)) {
+        return reply.status(409).send({ error: "missing_recipient", hint: "This lead has no phone / WhatsApp number on file." });
+      }
+
+      const now = new Date();
+      const reviewedBy = str(body.reviewedBy) || "manual";
+      let thread: DbRow | null = draft.threadId
+        ? await db.deskThread.findFirst({ where: { id: String(draft.threadId), workspaceId } })
+        : null;
+      if (!thread && lead) {
+        thread = await db.deskThread.findFirst({
+          where: { workspaceId, leadId: String(lead.id), channel },
+          orderBy: { lastActivityAt: "desc" },
+        });
+      }
+      if (!thread) {
+        thread = await db.deskThread.create({
+          data: {
+            workspaceId,
+            leadId: lead ? String(lead.id) : null,
+            channel,
+            subject: draft.subject ?? null,
+            status: "open",
+            lastActivityAt: now,
+          },
+        });
+      }
+      const updated = await db.deskDraft.update({
+        where: { id: String(draft.id) },
+        data: {
+          status: "sent",
+          reviewedAt: now,
+          reviewedBy,
+          threadId: String(thread.id),
+          deliveryStatus: null,
+        },
+      });
+      await db.deskMessage.create({
+        data: {
+          threadId: String(thread.id),
+          direction: "outbound",
+          channel,
+          body: String(draft.body ?? ""),
+          agentId: draft.agentId ?? "desk",
+          sentAt: now,
+        },
+      });
+      await db.deskThread.update({
+        where: { id: String(thread.id) },
+        data: {
+          lastActivityAt: now,
+          status: thread.status === "needs_reply" ? "replied" : "open",
+          ...(thread.subject ? {} : { subject: draft.subject ?? null }),
+        },
+      });
+      if (lead) {
+        const stage = ["New", ""].includes(String(lead.stage ?? "")) ? "Contacted" : String(lead.stage ?? "");
+        await db.deskLead.update({
+          where: { id: String(lead.id) },
+          data: {
+            stage,
+            lastContactAt: now,
+            ...(stage !== String(lead.stage ?? "") ? { qualificationJson: appendStageHistory(lead.qualificationJson, String(lead.stage ?? ""), stage, now) } : {}),
+          },
+        });
+        await db.deskDraft.updateMany({
+          where: {
+            workspaceId,
+            leadId: String(lead.id),
+            channel,
+            status: { in: ["pending", "approved"] },
+            id: { not: String(draft.id) },
+          },
+          data: { status: "rejected" },
+        });
+      }
+      reply.send({ ok: true, manual: true, channel, draft: serialize(updated), threadId: String(thread.id) });
     });
 
     // ── campaigns ─────────────────────────────────────────────────────────

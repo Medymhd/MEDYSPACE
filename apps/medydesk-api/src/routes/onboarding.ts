@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { analyzeBusiness, inferBusinessNameFromUrl } from "../onboarding/analyze.js";
-import { seedStarterProspects } from "../onboarding/starterProspects.js";
+import { rankStarterCards, seedStarterProspects } from "../onboarding/starterProspects.js";
 
 type Json = Record<string, unknown>;
 
@@ -94,6 +94,94 @@ export function onboardingRoutes(app: FastifyInstance, db: PrismaClient): void {
         });
       }
       return reply.status(500).send({ error: "analysis_failed", hint: "Something went wrong while reading your business. Please try again." });
+    }
+  });
+
+  /**
+   * Public, read-only live prospect preview for onboarding. Ranks the shared
+   * screened inventory against the analysed business profile and returns a
+   * small anonymised shortlist (no contact routes) so the user can see the
+   * quality of matches before creating a workspace. Never copies cards.
+   */
+  app.post("/v1/onboarding/preview-prospects", async (req, reply) => {
+    const key = `onboarding-preview:${req.ip ?? "unknown"}`;
+    if (rateLimited(key, 20)) return reply.status(429).send({ error: "too_many_requests", hint: "Please wait a few minutes and try again." });
+    const body = bodyOf(req);
+    const limitRaw = Number(body.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(5, Math.floor(limitRaw)) : 3;
+    const textParts: string[] = [];
+    const collect = (value: unknown, depth = 0) => {
+      if (depth > 4 || value == null) return;
+      if (typeof value === "string") {
+        if (value.trim()) textParts.push(value.trim().slice(0, 1200));
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) collect(item, depth + 1);
+        return;
+      }
+      if (typeof value === "object") {
+        for (const item of Object.values(value as Record<string, unknown>)) collect(item, depth + 1);
+      }
+    };
+    for (const field of ["analysis", "profile", "icp", "text", "description"]) collect(body[field]);
+    const workspaceText = textParts.join(" ").slice(0, 12_000).toLowerCase();
+    if (!workspaceText) {
+      return reply.status(400).send({ error: "analysis_required", hint: "Analyse the business first so we can match its ideal clients." });
+    }
+    try {
+      const pool = await db.reconCard.findMany({
+        where: { status: { in: ["screened", "imported"] } },
+        orderBy: [{ opportunity: "desc" }, { priority: "desc" }],
+        take: 1200,
+        select: {
+          cardId: true,
+          name: true,
+          categoryGroup: true,
+          area: true,
+          summary: true,
+          offer: true,
+          priority: true,
+          opportunity: true,
+          accountFit: true,
+          value: true,
+          contactQuality: true,
+        },
+      });
+      if (!pool.length) {
+        return reply.send({ preview: { available: true, items: [], inventorySize: 0, note: "The shared public prospect inventory is still being screened." } });
+      }
+      const ranked = rankStarterCards(pool, workspaceText, limit);
+      const items = ranked.map((card) => {
+        const category = String(card.categoryGroup ?? "").toLowerCase();
+        const area = String(card.area ?? "").toLowerCase();
+        const reasons: string[] = [];
+        if (category && workspaceText.includes(category)) reasons.push("matches your target category");
+        if (area && workspaceText.includes(area)) reasons.push("in your target area");
+        if (Number(card.opportunity ?? 0) >= 85) reasons.push("high public-proxy opportunity");
+        if (!reasons.length) reasons.push("screened public business listing");
+        return {
+          name: card.name,
+          categoryGroup: card.categoryGroup ?? null,
+          area: card.area ?? null,
+          summary: card.summary ? String(card.summary).slice(0, 180) : null,
+          offer: card.offer ?? null,
+          opportunity: Number(card.opportunity ?? 0),
+          accountFit: Number(card.accountFit ?? 0),
+          contactQuality: Number(card.contactQuality ?? 0),
+          why: reasons.join(" · "),
+        };
+      });
+      return reply.send({
+        preview: {
+          available: true,
+          items,
+          inventorySize: pool.length,
+          note: "Anonymised public listing preview. Create a workspace to unlock contact routes, full screening and drafts.",
+        },
+      });
+    } catch {
+      return reply.send({ preview: { available: false, items: [], reason: "database_unavailable", note: "Prospect preview will be ready when the workspace database is available." } });
     }
   });
 

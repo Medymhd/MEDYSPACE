@@ -37,6 +37,9 @@ export interface PreviewAsset {
   filename?: string | null;
   width?: number | null;
   height?: number | null;
+  description?: string | null;
+  caption?: string | null;
+  role?: string | null;
 }
 
 export interface PreviewInput {
@@ -52,6 +55,11 @@ export interface PreviewInput {
   conceptLabel?: string;
   tier?: "signature" | "flagship";
   assets?: PreviewAsset[];
+  /** Owner-supplied factual proof points, e.g. "40%+ | Fuel saving versus petrol". */
+  highlights?: Array<string | { value?: string; label?: string }> | null;
+  mood?: string | null;
+  /** Starting theme; the client can always toggle between light and dark. */
+  defaultTheme?: "paper" | "dark" | null;
 }
 
 export interface QaResult {
@@ -70,9 +78,51 @@ function isVideoAsset(asset: PreviewAsset): boolean {
 }
 
 function assetAlt(asset: PreviewAsset, business: string): string {
+  const described = String(asset.description ?? "").trim();
+  const caption = String(asset.caption ?? "").trim();
+  if (described) return isVideoAsset(asset) ? `${business} video — ${described.slice(0, 100)}` : `${described.slice(0, 100)} — ${business}`;
+  if (caption) return isVideoAsset(asset) ? `${business} video — ${caption.slice(0, 100)}` : `${caption.slice(0, 100)} — ${business}`;
   const raw = String(asset.filename ?? "").replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ").trim();
   if (isVideoAsset(asset)) return raw ? `${business} video — ${raw.slice(0, 80)}` : `${business} video`;
   return raw ? `${asset.kind === "logo" ? `${business} logo` : `${business} — ${raw.slice(0, 80)}`}` : `${business} visual`;
+}
+
+function assetCaption(asset: PreviewAsset): string {
+  return String(asset.caption ?? asset.description ?? "").trim().slice(0, 120);
+}
+
+export interface PreviewHighlight {
+  value: string;
+  label: string;
+}
+
+export function parsePreviewHighlights(raw: PreviewInput["highlights"]): PreviewHighlight[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PreviewHighlight[] = [];
+  for (const item of raw.slice(0, 6)) {
+    let value = "";
+    let label = "";
+    if (typeof item === "string") {
+      const text = item.replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      const split = text.split(/\s*[|:]\s*/);
+      if (split.length >= 2) {
+        value = split[0]!.trim();
+        label = split.slice(1).join(" · ").trim();
+      } else {
+        value = text.slice(0, 40);
+        label = text;
+      }
+    } else if (typeof item === "object" && item !== null) {
+      value = String(item.value ?? "").replace(/\s+/g, " ").trim();
+      label = String(item.label ?? "").replace(/\s+/g, " ").trim();
+    }
+    if (!value && !label) continue;
+    if (!value) value = label.split(/\s+/).slice(0, 2).join(" ");
+    if (!label) label = value;
+    out.push({ value: value.slice(0, 48), label: label.slice(0, 120) });
+  }
+  return out;
 }
 
 /** Deterministic layered generative SVG artwork seeded from the business + direction. */
@@ -121,6 +171,13 @@ function esc(value: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function jsString(value: unknown): string {
+  return JSON.stringify(value ?? "")
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 function safeUrl(raw: unknown, fallback = "#contact"): string {
@@ -402,6 +459,88 @@ function collageMarkup(copy: ConceptCopy): string {
       </div>`;
 }
 
+function bentoStageMarkup(
+  copy: ConceptCopy,
+  business: string,
+  category: string | null | undefined,
+  assets: PreviewAsset[],
+  highlights: PreviewHighlight[],
+): string {
+  const firstService = copy.services[0] ?? { title: "What we do", body: copy.subheadline };
+  const secondService = copy.services[1] ?? { title: "How we help", body: copy.servicesIntro };
+  const photo = assets.find((asset) => !isVideoAsset(asset));
+  const video = assets.find(isVideoAsset);
+  const visual = video
+    ? `<video src="${esc(video.dataUrl)}" muted loop playsinline preload="metadata" aria-label="${esc(assetAlt(video, business))}"></video>`
+    : photo
+      ? `<img src="${esc(photo.dataUrl)}" alt="${esc(assetAlt(photo, business))}" loading="lazy" decoding="async">`
+      : `<div class="bento-art">${generativeHeroArt({ seed: `${business}|${category ?? ""}|bento`, direction: "cinematic_noir", momentKey: "bento_stage", category })}</div>`;
+  const proof = highlights.slice(0, 2);
+  return `
+      <div class="bento-stage" data-tilt="true">
+        <div class="bento-grid">
+          <article class="bento-card bento-card--hero">
+            <div class="bento-card-top"><span class="mono">${esc(copy.eyebrow)}</span><span class="bento-dot" aria-hidden="true"></span></div>
+            <strong>${esc(copy.headline)}<em>${esc(copy.headlineAccent)}</em></strong>
+            <div class="bento-bars" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="bento-meta"><span>${esc(business)}</span><span>${esc(themeIcon(category) ? "Live concept" : "Concept")}</span></div>
+            <span class="bento-icon" aria-hidden="true">${themeIcon(category)}</span>
+          </article>
+          <article class="bento-card bento-card--media">${visual}<span class="bento-caption mono">${esc(business)} · visual story</span></article>
+          <article class="bento-card bento-card--service">
+            <span class="mono">01 / ${esc(firstService.title)}</span>
+            <p>${esc(firstService.body)}</p>
+          </article>
+          <article class="bento-card bento-card--service">
+            <span class="mono">02 / ${esc(secondService.title)}</span>
+            <p>${esc(secondService.body)}</p>
+          </article>
+          <article class="bento-card bento-card--proof">
+            ${proof.length
+              ? proof.map((item) => `<div><strong>${esc(item.value)}</strong><span>${esc(item.label)}</span></div>`).join("")
+              : `<div><strong>${esc(copy.services.length)}</strong><span>ways we can help</span></div><div><strong>${esc(copy.approach.length)}</strong><span>clear next steps</span></div>`}
+          </article>
+        </div>
+      </div>`;
+}
+
+function enquiriesMarkup(input: {
+  business: string;
+  email: string;
+  phone: string;
+  services: Array<{ title: string }>;
+  primaryCta: string;
+}): string {
+  if (!input.email && !input.phone) return "";
+  const options = input.services.slice(0, 4).map((service) => `<option value="${esc(service.title)}">${esc(service.title)}</option>`).join("");
+  return `
+  <section class="section section-rule enquiry-section" id="enquiry" aria-labelledby="enquiry-title">
+    <div class="wrap enquiry-layout">
+      <div class="reveal">
+        <div class="kicker-row"><span class="mono index">§</span><span class="mono">Start a conversation</span></div>
+        <h2 id="enquiry-title">Tell us what you have in mind.</h2>
+        <p class="statement-body">Choose what you are interested in and add a short note. This preview prepares the message in your own email app or WhatsApp - nothing is sent from this page.</p>
+        <div class="contact-links">
+          ${input.email ? `<a href="mailto:${esc(input.email)}">${esc(input.email)}</a>` : ""}
+          ${input.phone ? `<a href="tel:${esc(input.phone.replace(/[^\d+]/g, ""))}">${esc(input.phone)}</a>` : ""}
+        </div>
+      </div>
+      <form class="enquiry-form reveal" id="enquiry-form" novalidate>
+        <label class="enquiry-field"><span>Your name</span><input name="name" autocomplete="name" placeholder="Your name"></label>
+        <label class="enquiry-field"><span>Email or phone</span><input name="contact" autocomplete="email" placeholder="How should they reply?"></label>
+        <label class="enquiry-field"><span>I am interested in</span><select name="service">${options}</select></label>
+        <label class="enquiry-field enquiry-field--wide"><span>Short note</span><textarea name="message" rows="3" placeholder="A sentence or two about what you need."></textarea></label>
+        <div class="enquiry-actions enquiry-field--wide">
+          <button class="btn btn-primary" type="submit">${esc(input.primaryCta)}</button>
+          <a class="btn btn-ghost" id="enquiry-mail" href="${input.email ? `mailto:${esc(input.email)}` : "#contact"}">Open email app</a>
+          ${input.phone ? `<a class="btn btn-ghost" id="enquiry-wa" href="https://wa.me/${esc(input.phone.replace(/[^\d]/g, ""))}" target="_blank" rel="noreferrer">Send on WhatsApp</a>` : ""}
+        </div>
+        <span class="enquiry-hint enquiry-field--wide">Your mail app or WhatsApp opens with the message filled in; you stay in control of sending.</span>
+      </form>
+    </div>
+  </section>`;
+}
+
 export function buildConceptPreviewHtml(input: PreviewInput): string {
   const d = input.direction;
   const copy = input.copy;
@@ -410,38 +549,58 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
   const description = copy.subheadline.slice(0, 160);
   const momentKey = SIGNATURE_MOMENTS[input.momentKey] ? input.momentKey : "spatial_orbit";
   const tier = input.tier === "flagship" ? "flagship" : "signature";
+  const defaultTheme = input.defaultTheme === "dark" ? "dark" : input.defaultTheme === "paper" ? "paper" : d.defaultTheme === "dark" ? "dark" : "paper";
+  const highlights = parsePreviewHighlights(input.highlights);
+  const useCinematicHero = momentKey === "cinematic_reveal";
   const safeAssets = (Array.isArray(input.assets) ? input.assets : []).filter(validAsset).slice(0, 8);
   const theme = themeDetails(input.category);
   const videoAssets = safeAssets.filter(isVideoAsset).slice(0, 2);
   const imageAssets = safeAssets.filter((a) => !isVideoAsset(a));
   const logoAsset = imageAssets.find((a) => a.kind === "logo") || imageAssets.find((a) => a.kind === "brand");
-  const photoAssets = imageAssets.filter((a) => a !== logoAsset && a.kind !== "logo").slice(0, 6);
+  const photoCandidates = imageAssets.filter((a) => a !== logoAsset && a.kind !== "logo").slice(0, 6);
+  const heroRolePhoto = photoCandidates.find((a) => String(a.role ?? "").toLowerCase() === "hero");
+  const photoAssets = heroRolePhoto ? [heroRolePhoto, ...photoCandidates.filter((a) => a !== heroRolePhoto)] : photoCandidates;
+  const heroRoleVideo = videoAssets.find((a) => String(a.role ?? "").toLowerCase() === "hero");
+  const videoPool = heroRoleVideo ? [heroRoleVideo, ...videoAssets.filter((a) => a !== heroRoleVideo)] : videoAssets;
   const genArt = generativeHeroArt({ seed: `${business}|${input.category ?? ""}|${d.key}`, direction: d.key, momentKey, category: input.category });
-  const momentMarkup = momentKey === "kinetic_type" ? kineticMarkup(copy) : momentKey === "editorial_collage" ? collageMarkup(copy) : orbitMarkup();
+  const momentMarkup = momentKey === "kinetic_type"
+    ? kineticMarkup(copy)
+    : momentKey === "editorial_collage"
+      ? collageMarkup(copy)
+      : momentKey === "bento_stage"
+        ? bentoStageMarkup(copy, business, input.category, [...photoAssets.slice(0, 1), ...videoPool.slice(0, 1)], highlights)
+        : orbitMarkup();
   const heroPhoto = photoAssets[0]
-    ? `<figure class="hero-photo"><img src="${esc(photoAssets[0]!.dataUrl)}" alt="${esc(assetAlt(photoAssets[0]!, business))}" decoding="async"></figure>`
-    : videoAssets[0]
-      ? `<figure class="hero-photo hero-video"><video src="${esc(videoAssets[0].dataUrl)}" muted loop playsinline controls preload="metadata" aria-label="${esc(assetAlt(videoAssets[0], business))}"></video></figure>`
+    ? `<figure class="hero-photo"><img src="${esc(photoAssets[0]!.dataUrl)}" alt="${esc(assetAlt(photoAssets[0]!, business))}" decoding="async">${assetCaption(photoAssets[0]!) ? `<figcaption>${esc(assetCaption(photoAssets[0]!))}</figcaption>` : ""}</figure>`
+    : videoPool[0]
+      ? `<figure class="hero-photo hero-video"><video src="${esc(videoPool[0].dataUrl)}" muted loop playsinline controls preload="metadata" aria-label="${esc(assetAlt(videoPool[0], business))}"></video></figure>`
       : "";
   const brandMark = logoAsset
     ? `<span class="brand-mark brand-mark--asset"><img src="${esc(logoAsset.dataUrl)}" alt="${esc(business)} logo"></span>`
     : `<span class="brand-mark">${esc(business.slice(0, 1).toUpperCase())}</span>`;
   const sectionOrder = [
     "quick",
+    ...(highlights.length && !useCinematicHero ? ["highlights"] : []),
     "facts",
-    ...(d.key === "editorial_luxury"
+    ...(d.key === "editorial_luxury" || d.key === "organic_modern"
       ? ["story", "gallery", "services", "experience", "approach", "faq", "editorial"]
       : d.key === "bold_pioneer"
         ? ["services", "story", "approach", "experience", "faq", "gallery", "editorial"]
-        : ["story", "experience", "services", "approach", "gallery", "faq", "editorial"]),
+        : d.key === "cinematic_noir"
+          ? ["story", "services", "experience", "gallery", "approach", "faq", "editorial"]
+          : ["story", "experience", "services", "approach", "gallery", "faq", "editorial"]),
+    ...((input.email && String(input.email).trim()) || (input.phone && String(input.phone).trim()) ? ["enquiry"] : []),
     "closing",
   ];
   const secNo = (key: string) => String(Math.max(1, sectionOrder.indexOf(key) + 1)).padStart(2, "0");
   const galleryPhotos = photoAssets.slice(0, 5);
   const themePanels = theme.panels.slice(0, Math.min(3, Math.max(1, 3 - Math.min(3, galleryPhotos.length + videoAssets.length))));
-  const galleryPhotoMarkup = galleryPhotos.map((asset, i) => `<figure class="gallery-item gallery-item--${i} reveal" style="--delay:${i * 60}ms"><img src="${esc(asset.dataUrl)}" alt="${esc(assetAlt(asset, business))}" loading="lazy" decoding="async"></figure>`).join("");
+  const galleryPhotoMarkup = galleryPhotos.map((asset, i) => {
+    const caption = assetCaption(asset);
+    return `<figure class="gallery-item gallery-item--${i} reveal" style="--delay:${i * 60}ms"><img src="${esc(asset.dataUrl)}" alt="${esc(assetAlt(asset, business))}" loading="lazy" decoding="async">${caption ? `<figcaption>${esc(caption)}</figcaption>` : ""}</figure>`;
+  }).join("");
   const galleryThemeMarkup = themePanels.map((panel, i) => `<figure class="gallery-item gallery-item--theme gallery-item--theme-${i} reveal" style="--delay:${(galleryPhotos.length + i) * 70}ms">${panel.svg}<figcaption><b>${esc(panel.title)}</b><span>${esc(panel.caption)}</span></figcaption></figure>`).join("");
-  const galleryVideoMarkup = videoAssets.map((asset, i) => `<figure class="gallery-item gallery-item--video reveal" style="--delay:${i * 70}ms"><video src="${esc(asset.dataUrl)}" controls muted loop playsinline preload="metadata" aria-label="${esc(assetAlt(asset, business))}"></video></figure>`).join("");
+  const galleryVideoMarkup = videoPool.slice(useCinematicHero ? 0 : 0, 2).map((asset, i) => `<figure class="gallery-item gallery-item--video reveal" style="--delay:${i * 70}ms"><video src="${esc(asset.dataUrl)}" controls muted loop playsinline preload="metadata" aria-label="${esc(assetAlt(asset, business))}"></video>${assetCaption(asset) ? `<figcaption>${esc(assetCaption(asset))}</figcaption>` : ""}</figure>`).join("");
   const galleryMarkup = `
   <section class="section section-rule" id="gallery" aria-labelledby="gallery-title">
     <div class="wrap">
@@ -530,9 +689,21 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
   const factsMarkup = factBits.length >= 2
     ? `<section class="facts-strip" aria-label="Business facts"><div class="wrap facts-row">${factBits.join("")}</div></section>`
     : "";
+  const highlightsMarkup = highlights.length
+    ? `<section class="highlights-band" id="highlights" aria-label="Highlights"><div class="wrap highlights-grid">${highlights.map((item, i) => `<div class="highlight-item reveal" style="--delay:${i * 60}ms"><b>${esc(item.value)}</b><span>${esc(item.label)}</span></div>`).join("")}</div></section>`
+    : "";
+  const enquiryMarkup = enquiriesMarkup({
+    business,
+    email,
+    phone,
+    services: copy.services,
+    primaryCta: copy.primaryCta,
+  });
   const sectionHtml: Record<string, string> = {
     quick: quickActionsMarkup,
+    highlights: highlightsMarkup,
     facts: factsMarkup,
+    enquiry: enquiryMarkup,
     story: `
   <section class="section section-rule" id="story" aria-labelledby="story-title">
     <div class="wrap split">
@@ -602,9 +773,59 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
   </section>`,
   };
   const mainSections = sectionOrder.map((key) => sectionHtml[key] ?? "").filter(Boolean).join("\n");
+  const cinemaKeywords = [copy.eyebrow, ...copy.services.map((service) => service.title)].filter(Boolean).slice(0, 4);
+  const cinemaHeroMarkup = `
+  <section class="hero hero-cinema" aria-labelledby="hero-title">
+    <div class="hero-media" aria-hidden="true">
+      ${genArt}
+      ${videoPool[0]
+        ? `<video src="${esc(videoPool[0].dataUrl)}" muted loop playsinline autoplay preload="metadata" aria-label="${esc(assetAlt(videoPool[0], business))}"></video>`
+        : photoAssets[0]
+          ? `<img src="${esc(photoAssets[0]!.dataUrl)}" alt="${esc(assetAlt(photoAssets[0]!, business))}" decoding="async">`
+          : ""}
+    </div>
+    <div class="hero-scrim" aria-hidden="true"></div>
+    <span class="letterbox letterbox--top" aria-hidden="true"></span>
+    <span class="letterbox letterbox--bottom" aria-hidden="true"></span>
+    <div class="wrap hero-cinema-inner">
+      <span class="mono eyebrow"><span class="category-icon" aria-hidden="true">${themeIcon(input.category)}</span>${esc(copy.eyebrow)}</span>
+      <h1 id="hero-title">${esc(copy.headline)} <span class="accent">${esc(copy.headlineAccent)}</span></h1>
+      <p class="hero-sub">${esc(copy.subheadline)}</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">→</span></a>
+        <a class="btn btn-ghost" href="#services">${esc(copy.secondaryCta)}</a>
+      </div>
+      <div class="hero-meta">${metaBits.map((b) => `<span>${esc(b)}</span>`).join("")}</div>
+      ${highlights.length ? `<div class="cinema-proof">${highlights.slice(0, 4).map((item) => `<div><b>${esc(item.value)}</b><span>${esc(item.label)}</span></div>`).join("")}</div>` : ""}
+      <div class="cinema-keywords mono" aria-hidden="true">${cinemaKeywords.map((word, index) => `<span${index === 0 ? ' class="is-active"' : ""}>${esc(word)}</span>${index < cinemaKeywords.length - 1 ? '<i>/</i>' : ""}`).join("")}</div>
+      <a class="scroll-cue mono" href="#story"><span>Scroll to explore</span><i aria-hidden="true"></i></a>
+    </div>
+  </section>`;
+  const standardHeroMarkup = `
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <span class="mono eyebrow"><span class="category-icon" aria-hidden="true">${themeIcon(input.category)}</span>${esc(copy.eyebrow)}</span>
+        <h1 id="hero-title">${esc(copy.headline)} <span class="accent">${esc(copy.headlineAccent)}</span></h1>
+        <p class="hero-sub">${esc(copy.subheadline)}</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">→</span></a>
+          <a class="btn btn-ghost" href="#services">${esc(copy.secondaryCta)}</a>
+        </div>
+        <div class="hero-meta">${metaBits.map((b) => `<span>${b}</span>`).join("")}</div>
+        ${highlights.length && useCinematicHero ? "" : ""}
+      </div>
+      <div class="hero-visual${heroPhoto && momentKey !== "bento_stage" ? " has-photo" : ""}" aria-label="Signature visual">
+        ${genArt}
+        ${momentKey === "bento_stage" ? "" : heroPhoto}
+        ${momentMarkup}
+      </div>
+    </div>
+  </section>`;
+  const heroMarkup = useCinematicHero ? cinemaHeroMarkup : standardHeroMarkup;
 
   const html = `<!doctype html>
-<html lang="en" data-theme="paper">
+<html lang="en" data-theme="${defaultTheme}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -896,9 +1117,115 @@ h1 .accent{display:block;color:var(--accent);font-style:italic;font-weight:500}
   .tier-flagship .cursor-glow{display:none}
   .tier-flagship .hero-visual{transform:none!important}
 }
+
+/* Concept Studio v2: cinema, bento, highlights, enquiry, dual themes */
+.scroll-progress{position:fixed;top:0;left:0;height:2px;width:100%;transform-origin:0 50%;transform:scaleX(var(--scroll,0));background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 40%,#ff7a3d));z-index:80;pointer-events:none}
+.highlights-band{border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--surface) 68%,transparent)}
+.highlights-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1px;padding:0}
+.highlight-item{padding:26px 22px;border-left:1px solid var(--line);display:grid;gap:4px}
+.highlight-item:first-child{border-left:0}
+.highlight-item b{font-family:var(--display);font-size:clamp(1.7rem,3.2vw,2.8rem);line-height:1;letter-spacing:-.04em;font-weight:600;color:var(--ink)}
+.highlight-item span{font-size:.8rem;color:var(--muted);line-height:1.45}
+.hero-cinema{min-height:100svh;padding:0;align-items:flex-end;display:flex;overflow:hidden;background:#05070a;color:#f4f6f8}
+.hero-cinema::before{display:none}
+.hero-media{position:absolute;inset:0;z-index:0;overflow:hidden}
+.hero-media img,.hero-media video{width:100%;height:100%;object-fit:cover;display:block;transform:scale(1.02);animation:cinemaZoom 22s cubic-bezier(.22,1,.36,1) infinite alternate}
+.hero-media .gen-art{inset:-4%;opacity:.85}
+.hero-scrim{position:absolute;inset:0;z-index:1;background:linear-gradient(90deg,rgba(4,7,12,.92) 0%,rgba(4,7,12,.72) 42%,rgba(4,7,12,.28) 78%,rgba(4,7,12,.5) 100%),linear-gradient(0deg,rgba(4,7,12,.9) 0%,transparent 42%,rgba(4,7,12,.55) 100%)}
+.letterbox{position:absolute;left:0;right:0;height:clamp(16px,3.2vh,34px);background:#04070c;z-index:3;pointer-events:none}
+.letterbox--top{top:0}.letterbox--bottom{bottom:0}
+.hero-cinema-inner{position:relative;z-index:4;padding:clamp(110px,14vh,170px) 0 clamp(64px,9vh,110px);display:flex;flex-direction:column;align-items:flex-start;max-width:1240px}
+.hero-cinema .eyebrow{color:#dfe7f5;margin-bottom:22px}
+.hero-cinema .eyebrow::before{background:#ff7a3d}
+.hero-cinema h1{font-size:clamp(3.2rem,9vw,8.8rem);line-height:.9;letter-spacing:-.06em;max-width:12ch;margin-bottom:24px;color:#fff;text-shadow:0 20px 60px rgba(0,0,0,.35)}
+.hero-cinema h1 .accent{display:block;color:transparent;background:linear-gradient(92deg,#8db7ff,#ff9a62 75%);-webkit-background-clip:text;background-clip:text;font-style:italic;font-weight:500}
+.hero-cinema .hero-sub{color:#d6deeb;font-size:clamp(1.02rem,1.5vw,1.28rem);max-width:40rem;margin-bottom:30px}
+.hero-cinema .btn-primary{background:#fff;color:#07111c;box-shadow:0 24px 60px -22px rgba(255,255,255,.35)}
+.hero-cinema .btn-ghost{border-color:rgba(255,255,255,.35);color:#fff;background:rgba(255,255,255,.06);backdrop-filter:blur(10px)}
+.hero-cinema .hero-meta{color:#c3cede}
+.hero-cinema .hero-meta span::before{background:#ff9a62}
+.cinema-proof{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 22px}
+.cinema-proof div{display:flex;align-items:baseline;gap:10px;padding:10px 14px;border:1px solid rgba(255,255,255,.2);border-radius:999px;background:rgba(255,255,255,.08);backdrop-filter:blur(14px)}
+.cinema-proof b{font-family:var(--display);font-size:1rem;color:#fff}
+.cinema-proof span{font-size:.76rem;color:#cbd6e6}
+.cinema-keywords{display:flex;flex-wrap:wrap;align-items:center;gap:10px;color:rgba(255,255,255,.62);margin-bottom:26px}
+.cinema-keywords span{border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:7px 11px;color:#fff}
+.cinema-keywords i{font-style:normal;color:#ff9a62}
+.cinema-keywords span.is-active{border-color:#ff9a62;background:rgba(255,154,98,.16)}
+.scroll-cue{display:inline-flex;align-items:center;gap:12px;color:rgba(255,255,255,.7)}
+.scroll-cue i{display:inline-block;width:1px;height:34px;background:linear-gradient(180deg,#ff9a62,transparent);animation:scrollPulse 2.2s ease-in-out infinite}
+@keyframes cinemaZoom{from{transform:scale(1.02)}to{transform:scale(1.1)}}
+@keyframes scrollPulse{0%,100%{opacity:.4;transform:scaleY(.8)}50%{opacity:1;transform:scaleY(1)}}
+.bento-stage{width:100%;position:relative;z-index:2;transform-style:preserve-3d}
+.bento-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.bento-card{position:relative;border:1px solid var(--line);border-radius:var(--card-radius);background:color-mix(in srgb,var(--surface) 86%,transparent);backdrop-filter:blur(18px);padding:18px;overflow:hidden;box-shadow:0 30px 80px -48px rgba(0,0,0,.55)}
+.bento-card--hero{grid-column:span 2;min-height:210px;display:flex;flex-direction:column;justify-content:space-between;gap:12px;background:linear-gradient(145deg,color-mix(in srgb,var(--surface) 92%,transparent),color-mix(in srgb,var(--accent) 12%,var(--surface)))}
+.bento-card--hero strong{font-family:var(--display);font-size:clamp(1.5rem,2.5vw,2.3rem);line-height:1;letter-spacing:-.04em;font-weight:600;max-width:14ch;position:relative;z-index:2}
+.bento-card--hero strong em{display:block;color:var(--accent);font-style:italic;font-weight:500}
+.bento-card-top,.bento-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;position:relative;z-index:2;color:var(--muted)}
+.bento-dot{width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 5px var(--glow)}
+.bento-bars{display:flex;align-items:flex-end;gap:5px;height:36px;position:relative;z-index:2}
+.bento-bars i{display:block;width:10px;border-radius:4px 4px 2px 2px;background:color-mix(in srgb,var(--accent) 65%,var(--ink));opacity:.75}
+.bento-bars i:nth-child(1){height:38%}.bento-bars i:nth-child(2){height:72%}.bento-bars i:nth-child(3){height:100%}
+.bento-icon{position:absolute;right:16px;top:44px;width:92px;height:92px;opacity:.16;color:var(--accent)}
+.bento-card--media{margin:0;aspect-ratio:1/1;padding:0;background:#0b0f14}
+.bento-card--media img,.bento-card--media video{width:100%;height:100%;object-fit:cover;display:block}
+.bento-card--media .bento-art{position:absolute;inset:0}
+.bento-caption{position:absolute;left:10px;bottom:10px;padding:5px 8px;border-radius:999px;background:rgba(4,7,12,.62);color:#fff;backdrop-filter:blur(8px)}
+.bento-card--service{display:grid;gap:6px;align-content:start}
+.bento-card--service p{margin:0;color:var(--muted);font-size:.9rem;line-height:1.55}
+.bento-card--proof{grid-column:span 2;display:flex;gap:22px;flex-wrap:wrap;align-items:center;background:var(--ink);color:var(--bg)}
+.bento-card--proof div{display:grid;gap:2px}
+.bento-card--proof strong{font-family:var(--display);font-size:clamp(1.4rem,2vw,2rem);line-height:1}
+.bento-card--proof span{font-size:.72rem;opacity:.72}
+.gallery-item{position:relative}
+.gallery-item figcaption{position:absolute;left:12px;right:12px;bottom:12px;padding:9px 11px;border-radius:12px;background:rgba(4,7,12,.62);color:#fff;font-size:.74rem;line-height:1.4;backdrop-filter:blur(10px);opacity:0;transform:translateY(6px);transition:opacity .4s var(--ease),transform .4s var(--ease)}
+.gallery-item:hover figcaption,.gallery-item:focus-within figcaption{opacity:1;transform:none}
+.hero-photo figcaption{position:absolute;left:10px;bottom:10px;padding:6px 9px;border-radius:999px;background:rgba(4,7,12,.62);color:#fff;font-size:.68rem;backdrop-filter:blur(8px)}
+.enquiry-section .enquiry-layout{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:clamp(28px,5vw,72px);align-items:start}
+.enquiry-section h2{font-family:var(--display);font-size:clamp(2.1rem,4.4vw,4.2rem);line-height:.98;letter-spacing:-.05em;margin:0 0 18px;font-weight:500}
+.enquiry-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:22px;border:1px solid var(--line);border-radius:var(--card-radius);background:var(--surface);box-shadow:0 30px 80px -56px rgba(0,0,0,.5)}
+.enquiry-field{display:grid;gap:5px;font-size:.76rem;color:var(--muted)}
+.enquiry-field--wide{grid-column:1/-1}
+.enquiry-field input,.enquiry-field select,.enquiry-field textarea{width:100%;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);padding:11px 12px;font:inherit;font-size:.88rem}
+.enquiry-field textarea{resize:vertical;min-height:84px}
+.enquiry-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.enquiry-hint{font-size:.72rem;color:var(--muted)}
+.direction-cinematic_noir{background:radial-gradient(1200px 700px at 80% -10%,color-mix(in srgb,var(--accent) 18%,transparent),transparent 60%)}
+.direction-cinematic_noir .site-header.scrolled{background:color-mix(in srgb,var(--bg) 78%,transparent)}
+.direction-cinematic_noir .nav-cta{background:var(--accent);color:var(--accent-ink)}
+.direction-cinematic_noir .service-card{background:color-mix(in srgb,var(--surface) 84%,transparent);backdrop-filter:blur(18px);border-radius:var(--card-radius)}
+.direction-cinematic_noir .service-card:nth-child(2){background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 22%,var(--surface)),var(--surface))}
+.direction-cinematic_noir .editorial-band .big em{color:transparent;background:linear-gradient(92deg,var(--accent),#ff9a62);-webkit-background-clip:text;background-clip:text}
+.direction-cinematic_noir .gallery-item{border-radius:var(--card-radius);box-shadow:0 30px 80px -52px rgba(0,0,0,.65)}
+.direction-cinematic_noir .section-head h2{letter-spacing:-.055em}
+.direction-organic_modern .hero-photo,.direction-organic_modern .gallery-item,.direction-organic_modern .service-card,.direction-organic_modern .experience-card{border-radius:var(--card-radius)}
+.direction-organic_modern .gallery-item--0{border-radius:calc(var(--card-radius) * 1.3)}
+.direction-organic_modern .editorial-band .big em{font-style:italic}
+.direction-organic_modern .nav-cta,.direction-organic_modern .btn-primary{border-radius:999px}
+.direction-organic_modern .service-card{background:color-mix(in srgb,var(--surface) 84%,transparent)}
+.direction-organic_modern .service-card:nth-child(2){background:color-mix(in srgb,var(--accent) 12%,var(--surface))}
+html[data-theme="paper"] body{background-color:var(--bg);color:var(--ink)}
+html[data-theme="dark"] body{background-color:var(--bg);color:var(--ink)}
+@media (max-width:960px){
+  .hero-cinema{min-height:auto;padding:0}
+  .hero-cinema-inner{padding-top:140px;padding-bottom:80px}
+  .bento-grid{grid-template-columns:1fr 1fr}
+  .bento-card--hero,.bento-card--proof{grid-column:span 2}
+  .enquiry-section .enquiry-layout{grid-template-columns:1fr}
+}
+@media (max-width:560px){
+  .bento-grid{grid-template-columns:1fr}
+  .bento-card--hero,.bento-card--proof,.bento-card--media{grid-column:span 1}
+  .bento-card--media{aspect-ratio:16/10}
+  .enquiry-form{grid-template-columns:1fr;padding:16px}
+  .cinema-proof div{padding:8px 11px}
+  .highlight-item{padding:20px 16px}
+}
 </style>
 </head>
 <body class="direction-${esc(d.key)} moment-${esc(momentKey)} tier-${tier}">
+<div class="scroll-progress" aria-hidden="true"></div>
 <a class="skip-link" href="#main">Skip to content</a>
 ${tier === "flagship" ? '<div class="cursor-glow" aria-hidden="true"></div>' : ""}
 <header class="site-header" id="top">
@@ -920,25 +1247,7 @@ ${tier === "flagship" ? '<div class="cursor-glow" aria-hidden="true"></div>' : "
   </div>
 </header>
 <main id="main">
-  <section class="hero" aria-labelledby="hero-title">
-    <div class="wrap hero-grid">
-      <div class="hero-copy">
-        <span class="mono eyebrow"><span class="category-icon" aria-hidden="true">${themeIcon(input.category)}</span>${esc(copy.eyebrow)}</span>
-        <h1 id="hero-title">${esc(copy.headline)} <span class="accent">${esc(copy.headlineAccent)}</span></h1>
-        <p class="hero-sub">${esc(copy.subheadline)}</p>
-        <div class="hero-actions">
-          <a class="btn btn-primary" href="${primaryHref}">${esc(copy.primaryCta)} <span aria-hidden="true">→</span></a>
-          <a class="btn btn-ghost" href="#services">${esc(copy.secondaryCta)}</a>
-        </div>
-        <div class="hero-meta">${metaBits.map((b) => `<span>${b}</span>`).join("")}</div>
-      </div>
-      <div class="hero-visual${heroPhoto ? " has-photo" : ""}" aria-label="Signature visual">
-        ${genArt}
-        ${heroPhoto}
-        ${momentMarkup}
-      </div>
-    </div>
-  </section>
+${heroMarkup}
 ${mainSections}
 </main>
 
@@ -1078,6 +1387,60 @@ ${mainSections}
     requestAnimationFrame(tick);
   }
 
+  const bentoStage = document.querySelector('.bento-stage');
+  if (bentoStage && !reduce) {
+    bentoStage.addEventListener('pointermove', (e) => {
+      if (window.innerWidth < 960) return;
+      const r = bentoStage.getBoundingClientRect();
+      const nx = (e.clientX - r.left) / r.width - 0.5;
+      const ny = (e.clientY - r.top) / r.height - 0.5;
+      bentoStage.style.transform = 'perspective(1200px) rotateY(' + (nx * 5).toFixed(2) + 'deg) rotateX(' + (-ny * 4).toFixed(2) + 'deg)';
+    }, { passive: true });
+    bentoStage.addEventListener('pointerleave', () => {
+      bentoStage.style.transition = 'transform .6s cubic-bezier(.22,1,.36,1)';
+      bentoStage.style.transform = 'perspective(1200px) rotateY(0deg) rotateX(0deg)';
+      window.setTimeout(() => { bentoStage.style.transition = ''; }, 650);
+    });
+  }
+
+  const enquiryForm = document.getElementById('enquiry-form');
+  if (enquiryForm) {
+    const businessName = ${jsString(business)};
+    const emailTo = ${jsString(email)};
+    const phoneRaw = ${jsString(phone)};
+    const mailLink = document.getElementById('enquiry-mail');
+    const waLink = document.getElementById('enquiry-wa');
+    const waPhone = String(phoneRaw || '').replace(/[^\\d]/g, '');
+    const buildEnquiry = () => {
+      const data = new FormData(enquiryForm);
+      const name = String(data.get('name') || '').trim();
+      const contact = String(data.get('contact') || '').trim();
+      const service = String(data.get('service') || '').trim();
+      const note = String(data.get('message') || '').trim();
+      const subject = 'Enquiry' + (service ? ': ' + service : '') + (name ? ' from ' + name : '');
+      const body = ['Hello ' + businessName + ' team,'].concat(
+        service ? ['I am interested in ' + service + '.'] : [],
+        note ? [note] : [],
+        contact ? ['You can reach me at ' + contact + '.'] : [],
+        name ? ['', name] : [],
+      ).join('\\n');
+      return { subject, body };
+    };
+    const refreshEnquiry = () => {
+      const { subject, body } = buildEnquiry();
+      if (mailLink && emailTo) mailLink.href = 'mailto:' + emailTo + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+      if (waLink && waPhone) waLink.href = 'https://wa.me/' + waPhone + '?text=' + encodeURIComponent(subject + '\\n\\n' + body);
+    };
+    enquiryForm.addEventListener('input', refreshEnquiry);
+    enquiryForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      refreshEnquiry();
+      if (mailLink && emailTo) window.location.href = mailLink.href;
+      else if (waLink && waPhone) window.open(waLink.href, '_blank', 'noopener');
+    });
+    refreshEnquiry();
+  }
+
   const canvas = document.getElementById('orbit-canvas');
   if (canvas && canvas.getContext) {
     const ctx = canvas.getContext('2d');
@@ -1149,7 +1512,7 @@ export function inspectConceptPreview(
   add("title_desc", "Title and description", has(/<title>[^<]{8,}<\/title>/) && has(/<meta name="description" content="[^"]{20,}"/), "Title and meta description generated.");
   add("semantic", "Semantic structure", has(/<main\b/) && has(/<h1\b/) && has(/<section\b/) && has(/<footer\b/), "Header/main/section/footer and single H1 present.");
   add("a11y", "Accessibility basics", has(/class="skip-link"/) && has(/:focus-visible/) && has(/prefers-reduced-motion:reduce/), "Skip link, focus styles and reduced-motion rules included.");
-  add("theme_switch", "Paper-first theme + dark toggle", has(/class="theme-toggle"/) && has(/html\[data-theme="dark"\]/) && has(/localStorage\.getItem\('medyspace-concept-theme'\)/), "Paper palette is default with a persistent client paper/dark switcher.");
+  add("theme_switch", "Light/dark theme toggle", has(/class="theme-toggle"/) && has(/html\[data-theme="dark"\]/) && has(/localStorage\.getItem\('medyspace-concept-theme'\)/), "Both light and dark palettes ship with a persistent client switcher.");
   add("contact", "Contact route", has(/mailto:|tel:|href="#contact"/), "At least one working next-step route exists.");
   add("motion", "Signature motion", has(new RegExp(`moment-${momentKey}`)), `Signature moment ${momentKey} wired into the preview.`);
   add("generative_art", "Generative artwork layer", has(/data-gen-art="true"/) && has(/gen-art/), "Deterministic generative SVG artwork is layered into the hero visual.");
@@ -1160,6 +1523,15 @@ export function inspectConceptPreview(
     const mediaTags = (html.match(/<(?:img|video)\b/g) ?? []).length;
     const assetOk = mediaTags >= Math.min(1, opts.assetCount ?? 0) && has(/(?:<img[^>]+alt="[^"]+"|<video[^>]+aria-label="[^"]+")/) && !/data:image\/svg\+xml;base64/i.test(html);
     add("assets", "Client assets used safely", assetOk, `${mediaTags} validated image/video element(s) with accessible labels.`);
+  }
+  if (momentKey === "cinematic_reveal") {
+    add("cinematic_hero", "Cinematic full-bleed hero", has(/hero-cinema/) && has(/letterbox/) && has(/hero-scrim/) && has(/scroll-cue/), "Full-bleed media hero with scrim, letterbox pacing and scroll cue.");
+  }
+  if (momentKey === "bento_stage") {
+    add("bento_stage", "Bento product stage", has(/bento-stage/) && has(/bento-grid/) && has(/bento-card/), "Layered bento product-stage composition with pointer depth.");
+  }
+  if (has(/id="enquiry-form"/)) {
+    add("enquiry_builder", "Interactive enquiry builder", has(/buildEnquiry/) && has(/enquiry-mail/) && has(/wa\.me/), "Client-side message builder wires email/WhatsApp links without external scripts.");
   }
   if (opts.tier === "flagship") {
     const flagshipOk = has(/tier-flagship/) && has(/cursor-glow/) && has(/tier-flagship \.service-card/) && has(/sound-toggle/) && has(/AudioContext/);

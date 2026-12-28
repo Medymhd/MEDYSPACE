@@ -21,6 +21,18 @@ import {
   getSendingIdentity,
   saveSendingIdentity,
   generateConceptProject,
+  chatWithConceptProject,
+  conceptExportUrl,
+  updateConceptAsset,
+  draftLeadChannel,
+  markDraftSent,
+  getLeadDossier,
+  reviewDraftWithCritic,
+  searchMemory,
+  getDiscoveryQueue,
+  enqueueDiscovery,
+  cancelDiscoveryJob,
+  runQualityEvals,
   generateContract,
   generateQuotation,
   getClosing,
@@ -90,14 +102,24 @@ import {
   type BusinessProfile,
   type ClosingWorkflow,
   type ConceptAsset,
+  type ConceptChatResult,
+  type ConceptConversationMessage,
   type ConceptModelScore,
   type ConceptModelsInfo,
   type ConceptProject,
   type ConceptRevision,
   type ConceptSystemInfo,
+  type CriticReview,
   type DeskAnalytics,
+  type DiscoveryQueueInfo,
   type DomainHealthInfo,
   type Draft,
+  type EvalSummaryInfo,
+  type LeadDossierInfo,
+  type MemorySearchResult,
+  type RelationshipMemoryInfo,
+  type SendingMailboxInfo,
+  type SendingWarmupInfo,
   type ModelIntelligenceOverview,
   type Lead,
   type PlaybookSummary,
@@ -116,6 +138,20 @@ import {
 
 type Screen = "today" | "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "concepts" | "models" | "brand" | "settings";
 
+function initialScreen(): Screen {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const tool = (params.get("tool") ?? params.get("view") ?? "").toLowerCase();
+    const path = window.location.pathname.toLowerCase();
+    if (["concept", "concepts", "studio", "concept-studio"].includes(tool) || path === "/studio" || path === "/concepts") return "concepts";
+    const hash = window.location.hash.replace(/^#/, "").toLowerCase();
+    if (["studio", "concepts"].includes(hash)) return "concepts";
+  } catch {
+    /* fall through */
+  }
+  return "today";
+}
+
 const NAV_GROUPS: Array<{ label: string; items: Array<{ id: Screen; label: string; hint: string }> }> = [
   {
     label: "Reach",
@@ -128,18 +164,23 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: Screen; label: strin
     ],
   },
   {
+    label: "Studio",
+    items: [
+      { id: "concepts", label: "Concept Studio", hint: "Standalone website concepts, chat revision & export" },
+    ],
+  },
+  {
     label: "Setup",
     items: [
       { id: "brand", label: "Brand", hint: "Business profile and playbooks" },
-      { id: "campaigns", label: "Campaigns", hint: "Sequences" },
-      { id: "settings", label: "Settings", hint: "Sending, persona and channels" },
+      { id: "campaigns", label: "Campaigns", hint: "Sequences and analytics" },
+      { id: "settings", label: "Settings", hint: "Sending, mailboxes, warmup and channels" },
     ],
   },
   {
     label: "Labs",
     items: [
-      { id: "agents", label: "Agents", hint: "Autonomous follow-up" },
-      { id: "concepts", label: "Concepts", hint: "Previews, memory & approval" },
+      { id: "agents", label: "Agents", hint: "Autonomous follow-up and evals" },
       { id: "social", label: "Social", hint: "Post and approve" },
       { id: "models", label: "Model Intel", hint: "Discovery, benchmarks & rankings" },
       { id: "memory", label: "Memory", hint: "What the agents may say" },
@@ -342,6 +383,38 @@ function draftRecipient(draft: Draft, lead: Lead | undefined): string | null {
   const channel = String(draft.channel ?? "email").toLowerCase();
   if (channel === "email") return lead?.email ?? null;
   if (channel === "whatsapp" || channel === "phone") return lead?.phone ?? null;
+  if (channel === "linkedin" || channel === "instagram") return lead?.contactName || lead?.business || `${channelLabel(channel)} target`;
+  return null;
+}
+
+function isManualDraftChannel(channel?: string | null): boolean {
+  return ["whatsapp", "linkedin", "phone", "instagram"].includes(String(channel ?? "email").toLowerCase());
+}
+
+function manualChannelActionUrl(draft: Draft, lead: Lead | undefined): string | null {
+  const channel = String(draft.channel ?? "").toLowerCase();
+  const qualification = (lead?.qualificationJson ?? {}) as Record<string, unknown>;
+  const body = String(draft.body ?? "");
+  if (channel === "whatsapp") {
+    const digits = String(lead?.phone ?? "").replace(/[^\d]/g, "");
+    if (!digits) return null;
+    const phone = digits.startsWith("0") && digits.length >= 10 ? `254${digits.slice(1)}` : digits.startsWith("254") ? digits : digits.length === 9 ? `254${digits}` : digits;
+    return `https://wa.me/${phone}?text=${encodeURIComponent(body.slice(0, 1500))}`;
+  }
+  if (channel === "phone") {
+    const digits = String(lead?.phone ?? "").replace(/[^\d+]/g, "");
+    return digits ? `tel:${digits}` : null;
+  }
+  if (channel === "linkedin") {
+    const raw = typeof qualification.linkedinUrl === "string" ? qualification.linkedinUrl.trim() : "";
+    if (/^https:\/\/([a-z]{2,3}\.)?linkedin\.com\//i.test(raw)) return raw;
+    const query = [lead?.contactName, lead?.business].filter(Boolean).join(" ").trim();
+    return `https://www.linkedin.com/search/results/all/?keywords=${encodeURIComponent(query.slice(0, 180))}`;
+  }
+  if (channel === "instagram") {
+    const query = [lead?.business, lead?.area].filter(Boolean).join(" ").trim();
+    return `https://www.instagram.com/explore/search/keyword/?q=${encodeURIComponent(query.slice(0, 120))}`;
+  }
   return null;
 }
 
@@ -689,7 +762,7 @@ function OutageScreen({
 }
 
 export default function App() {
-  const [screen, setScreen] = useState<Screen>("today");
+  const [screen, setScreen] = useState<Screen>(initialScreen);
   const [session, setSession] = useState<boolean>(() => Boolean(getToken()));
   const [apiOutage, setApiOutage] = useState<{ kind: "database" | "api"; message: string } | null>(null);
   const [theme, setTheme] = useState<Theme>(storedTheme);
@@ -805,6 +878,41 @@ export default function App() {
   const [sendingForm, setSendingForm] = useState({ fromName: "", fromEmail: "", replyTo: "", physicalAddress: "", sendingDomain: "" });
   const [sendingBusy, setSendingBusy] = useState(false);
   const [sendingMessage, setSendingMessage] = useState<string | null>(null);
+  const [sendingMailboxes, setSendingMailboxes] = useState<SendingMailboxInfo[]>([]);
+  const [sendingWarmup, setSendingWarmup] = useState<SendingWarmupInfo>({ enabled: false, startDate: new Date().toISOString().slice(0, 10), initialDailyCap: 5, incrementPerDay: 5, maxDailyCap: 30 });
+  const [mailboxForm, setMailboxForm] = useState({ name: "", fromEmail: "", replyTo: "", dailyCap: 30 });
+  const [leadDossier, setLeadDossier] = useState<LeadDossierInfo | null>(null);
+  const [dossierBusy, setDossierBusy] = useState(false);
+  const [draftReviews, setDraftReviews] = useState<Record<string, CriticReview>>({});
+  const [reviewingDraftId, setReviewingDraftId] = useState<string | null>(null);
+  const [manualSendingDraftId, setManualSendingDraftId] = useState<string | null>(null);
+  const [channelDraftBusy, setChannelDraftBusy] = useState<string | null>(null);
+  const [memoryQuery, setMemoryQuery] = useState("");
+  const [memoryResults, setMemoryResults] = useState<MemorySearchResult[] | null>(null);
+  const [memoryIndexed, setMemoryIndexed] = useState<Record<string, number> | null>(null);
+  const [memorySearching, setMemorySearching] = useState(false);
+  const [discoveryQueue, setDiscoveryQueue] = useState<DiscoveryQueueInfo | null>(null);
+  const [discoveryCategory, setDiscoveryCategory] = useState("dental");
+  const [discoveryArea, setDiscoveryArea] = useState("Westlands");
+  const [discoveryLimit, setDiscoveryLimit] = useState(6);
+  const [discoveryBusy, setDiscoveryBusy] = useState(false);
+  const [qualityEvals, setQualityEvals] = useState<EvalSummaryInfo | null>(null);
+  const [evalsBusy, setEvalsBusy] = useState(false);
+  const [conceptSource, setConceptSource] = useState<"lead" | "candidate" | "custom">("lead");
+  const [conceptCardId, setConceptCardId] = useState("");
+  const [conceptMood, setConceptMood] = useState("");
+  const [conceptHighlights, setConceptHighlights] = useState("");
+  const [conceptThemeDefault, setConceptThemeDefault] = useState<"auto" | "paper" | "dark">("auto");
+  const [conceptCustom, setConceptCustom] = useState({
+    business: "", category: "", city: "", email: "", phone: "", website: "", summary: "",
+    services: "", audience: "", description: "", tags: "",
+  });
+  const [assetRole, setAssetRole] = useState("gallery");
+  const [assetDescription, setAssetDescription] = useState("");
+  const [conceptAssetSelection, setConceptAssetSelection] = useState<string[]>([]);
+  const [assetMetaBusyId, setAssetMetaBusyId] = useState<string | null>(null);
+  const [conceptChatInputs, setConceptChatInputs] = useState<Record<string, string>>({});
+  const [conceptChatBusyId, setConceptChatBusyId] = useState<string | null>(null);
   const [providerConnections, setProviderConnections] = useState<ProviderConnectionInfo[] | null>(null);
   const [byokProvider, setByokProvider] = useState("groq");
   const [byokSecret, setByokSecret] = useState("");
@@ -885,14 +993,33 @@ export default function App() {
     let alive = true;
     setClosing(null);
     setClosingPortalUrl(null);
+    setLeadDossier(null);
     if (!selectedLeadId || !apiEnabled() || !getToken()) return;
     void getClosing(selectedLeadId).then((result) => {
       if (!alive) return;
       if (result.ok && result.closing) applyClosingState(result.closing);
       else applyClosingState(null);
     });
+    setDossierBusy(true);
+    void getLeadDossier(selectedLeadId).then((result) => {
+      if (!alive) return;
+      setLeadDossier(result?.dossier ?? null);
+      setDossierBusy(false);
+    }).catch(() => { if (alive) setDossierBusy(false); });
     return () => { alive = false; };
   }, [selectedLeadId]);
+
+  useEffect(() => {
+    if (screen !== "agents" || !apiEnabled() || !getToken()) return;
+    let alive = true;
+    setEvalsBusy(true);
+    void runQualityEvals().then((result) => {
+      if (!alive) return;
+      setQualityEvals(result);
+      setEvalsBusy(false);
+    });
+    return () => { alive = false; };
+  }, [screen]);
 
   const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards));
 
@@ -900,7 +1027,7 @@ export default function App() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
     try {
-      const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an] = await Promise.all([
+      const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq] = await Promise.all([
         listLeads(),
         listThreads(),
         listDrafts(),
@@ -922,8 +1049,9 @@ export default function App() {
         getModelIntelligenceOverview({ limit: 100 }),
         getSendingIdentity(),
         getDeskAnalytics(),
+        getDiscoveryQueue(),
       ]);
-      const allFailed = [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an].every((value) => value == null);
+      const allFailed = [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq].every((value) => value == null);
       if (allFailed) {
         const ready = await checkApiReady();
         setApiOutage({
@@ -974,6 +1102,7 @@ export default function App() {
       setPlaybooks(pb);
       setTemplates(pt);
       setAnalytics(an);
+      setDiscoveryQueue(dq);
       if (si) {
         setSendingIdentity(si.identity);
         setSendingHealth(si.health);
@@ -984,6 +1113,8 @@ export default function App() {
           physicalAddress: si.identity.physicalAddress,
           sendingDomain: si.identity.sendingDomain,
         });
+        setSendingMailboxes(si.mailboxes ?? []);
+        if (si.warmup) setSendingWarmup(si.warmup);
       }
     } finally {
       setLoading(false);
@@ -1867,7 +1998,11 @@ export default function App() {
     }
     setSendingBusy(true);
     setSendingMessage(null);
-    const saved = await saveSendingIdentity(sendingForm);
+    const saved = await saveSendingIdentity({
+      ...sendingForm,
+      mailboxes: sendingMailboxes.map(({ todayUsed: _used, todayCap: _cap, ...mailbox }) => mailbox),
+      warmup: sendingWarmup,
+    });
     setSendingBusy(false);
     if (!saved) {
       setSendingMessage("Could not save the sending identity. Check the connection and try again.");
@@ -1875,6 +2010,8 @@ export default function App() {
     }
     setSendingIdentity(saved.identity);
     setSendingHealth(saved.health);
+    setSendingMailboxes(saved.mailboxes ?? []);
+    if (saved.warmup) setSendingWarmup(saved.warmup);
     setSendingForm({
       fromName: saved.identity.fromName,
       fromEmail: saved.identity.fromEmail,
@@ -1882,7 +2019,129 @@ export default function App() {
       physicalAddress: saved.identity.physicalAddress,
       sendingDomain: saved.identity.sendingDomain,
     });
-    setSendingMessage("Sending identity saved. Domain health refreshed.");
+    setSendingMessage("Sending identity, mailboxes and warmup saved. Domain health refreshed.");
+  }
+
+  function onAddMailbox(event: FormEvent) {
+    event.preventDefault();
+    const email = mailboxForm.fromEmail.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      setSendingMessage("Enter a valid mailbox email address (it must be verified in Resend).");
+      return;
+    }
+    if (sendingMailboxes.some((mailbox) => mailbox.fromEmail === email)) {
+      setSendingMessage("That mailbox is already in the rotation.");
+      return;
+    }
+    setSendingMailboxes((current) => [
+      ...current,
+      {
+        id: `mb_local_${Date.now().toString(36)}`,
+        name: mailboxForm.name.trim() || sendingForm.fromName,
+        fromEmail: email,
+        replyTo: mailboxForm.replyTo.trim().toLowerCase() || email,
+        dailyCap: Math.max(1, Math.min(500, Number(mailboxForm.dailyCap) || 30)),
+        active: true,
+      },
+    ]);
+    setMailboxForm({ name: "", fromEmail: "", replyTo: "", dailyCap: 30 });
+    setSendingMessage("Mailbox added. Press Save sending identity to apply.");
+  }
+
+  function onUpdateMailbox(id: string, patch: Partial<SendingMailboxInfo>) {
+    setSendingMailboxes((current) => current.map((mailbox) => (mailbox.id === id ? { ...mailbox, ...patch } : mailbox)));
+  }
+
+  function onRemoveMailbox(id: string) {
+    setSendingMailboxes((current) => current.filter((mailbox) => mailbox.id !== id));
+  }
+
+  async function onReviewDraft(draft: Draft) {
+    setReviewingDraftId(draft.id);
+    const review = await reviewDraftWithCritic(draft.id);
+    setReviewingDraftId(null);
+    if (!review) {
+      setNotice("Could not run the QA check for this draft.");
+      return;
+    }
+    setDraftReviews((current) => ({ ...current, [draft.id]: review }));
+  }
+
+  async function onMarkDraftSent(draft: Draft) {
+    setManualSendingDraftId(draft.id);
+    const result = await markDraftSent(draft.id);
+    const [freshDrafts, freshLeads] = await Promise.all([listDrafts(), listLeads()]);
+    setManualSendingDraftId(null);
+    if (freshDrafts) setDrafts(freshDrafts);
+    if (freshLeads) setLeads(freshLeads);
+    if (!result.ok) {
+      setNotice(result.hint || `Could not mark the draft sent (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    setNotice(`${channelLabel(draft.channel)} message marked sent in the conversation log.`);
+  }
+
+  async function onDraftLeadChannel(lead: Lead, channel: "whatsapp" | "linkedin") {
+    setChannelDraftBusy(`${lead.id}:${channel}`);
+    const result = await draftLeadChannel(lead.id, channel);
+    const freshDrafts = await listDrafts();
+    setChannelDraftBusy(null);
+    if (freshDrafts) setDrafts(freshDrafts);
+    if (!result.draft) {
+      setNotice(result.hint || `Could not draft a ${channelLabel(channel)} message (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    setDraftFilter("action");
+    setScreen("approvals");
+    setNotice(`${channelLabel(channel)} draft ready for ${lead.business}. Open the channel from Approvals, send it yourself, then press Mark sent.`);
+  }
+
+  async function onSearchMemory(event: FormEvent) {
+    event.preventDefault();
+    if (!memoryQuery.trim()) return;
+    setMemorySearching(true);
+    const result = await searchMemory(memoryQuery.trim(), 10);
+    setMemorySearching(false);
+    if (!result) {
+      setNotice("Memory search failed. Check the API connection.");
+      return;
+    }
+    setMemoryResults(result.results ?? []);
+    setMemoryIndexed(result.indexed ?? null);
+  }
+
+  async function onQueueDiscovery() {
+    if (!discoveryArea.trim()) {
+      setNotice("Enter or choose an area for discovery.");
+      return;
+    }
+    setDiscoveryBusy(true);
+    const result = await enqueueDiscovery({ jobs: [{ category: discoveryCategory, area: discoveryArea.trim(), limit: discoveryLimit }] });
+    setDiscoveryBusy(false);
+    if (!result.ok) {
+      setNotice(result.error === "already_queued"
+        ? "That category + area is already queued."
+        : `Could not queue discovery (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    if (result.queue) setDiscoveryQueue(result.queue);
+    else {
+      const fresh = await getDiscoveryQueue();
+      if (fresh) setDiscoveryQueue(fresh);
+    }
+    setNotice(`Queued hosted discovery: ${discoveryCategory} in ${discoveryArea.trim()}. The scheduled worker will screen and import candidates in the background.`);
+  }
+
+  async function onCancelDiscovery(id: string) {
+    setDiscoveryBusy(true);
+    const result = await cancelDiscoveryJob(id);
+    setDiscoveryBusy(false);
+    if (!result.ok) {
+      setNotice(`Could not cancel that discovery job (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    if (result.queue) setDiscoveryQueue(result.queue);
+    setNotice("Discovery job cancelled.");
   }
 
   async function onResumeAutopilot(lead: Lead) {
@@ -1905,31 +2164,118 @@ export default function App() {
   }
 
   async function onGenerateConcept() {
-    if (!conceptLeadId) {
-      setNotice("Choose a lead before building a concept.");
+    if (!apiEnabled() || !getToken()) {
+      setNotice("Sign in to use Concept Studio.");
+      return;
+    }
+    if (conceptSource === "lead" && !conceptLeadId) {
+      setNotice("Choose a lead, switch source to a candidate or enter custom design details.");
+      return;
+    }
+    if (conceptSource === "candidate" && !conceptCardId) {
+      setNotice("Choose a candidate card or switch to custom design.");
+      return;
+    }
+    if (conceptSource === "custom" && !conceptCustom.business.trim()) {
+      setNotice("Enter the business name to start a custom concept.");
       return;
     }
     setConceptBusy(true);
     const tags = conceptTags.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
-    const result = await generateConceptProject({
-      leadId: conceptLeadId,
-      tier: conceptTier,
-      artDirection: conceptDirection === "auto" ? null : conceptDirection,
-      signatureMoment: conceptMoment === "auto" ? null : conceptMoment,
-      preferFree: conceptPreferFree,
-      autoScanModels: true,
-      brief: {
-        ...(tags.length ? { tags } : {}),
-        ...(conceptBriefNotes.trim() ? { notes: conceptBriefNotes.trim() } : {}),
-      },
-    });
+    const highlights = conceptHighlights.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const splitList = (value: string) => value.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
+    const selectedAssetIds = conceptSource === "lead"
+      ? undefined
+      : (conceptAssets ?? []).filter((asset) => !asset.leadId && conceptAssetSelection.includes(asset.id)).map((asset) => asset.id);
+    const customTags = splitList(conceptCustom.tags);
+    const payload = conceptSource === "custom"
+      ? {
+          business: conceptCustom.business.trim(),
+          category: conceptCustom.category.trim() || null,
+          city: conceptCustom.city.trim() || null,
+          email: conceptCustom.email.trim() || null,
+          phone: conceptCustom.phone.trim() || null,
+          website: conceptCustom.website.trim() || null,
+          summary: conceptCustom.summary.trim() || conceptCustom.description.trim() || undefined,
+          description: conceptCustom.description.trim() || undefined,
+          tier: conceptTier,
+          artDirection: conceptDirection === "auto" ? null : conceptDirection,
+          signatureMoment: conceptMoment === "auto" ? null : conceptMoment,
+          defaultTheme: conceptThemeDefault === "auto" ? null : conceptThemeDefault,
+          preferFree: conceptPreferFree,
+          autoScanModels: true,
+          ...(selectedAssetIds?.length ? { assetIds: selectedAssetIds } : {}),
+          brief: {
+            ...(conceptCustom.summary.trim() ? { summary: conceptCustom.summary.trim() } : {}),
+            ...(splitList(conceptCustom.services).length ? { services: splitList(conceptCustom.services) } : {}),
+            ...(splitList(conceptCustom.audience).length ? { audience: splitList(conceptCustom.audience) } : {}),
+            ...(conceptCustom.tags.trim() || tags.length ? { tags: [...splitList(conceptCustom.tags), ...tags] } : {}),
+            ...(conceptBriefNotes.trim() ? { notes: conceptBriefNotes.trim() } : {}),
+            ...(conceptMood.trim() ? { mood: conceptMood.trim() } : {}),
+            ...(highlights.length ? { highlights } : {}),
+          },
+        }
+      : {
+          ...(conceptSource === "lead" ? { leadId: conceptLeadId } : { cardId: conceptCardId }),
+          tier: conceptTier,
+          artDirection: conceptDirection === "auto" ? null : conceptDirection,
+          signatureMoment: conceptMoment === "auto" ? null : conceptMoment,
+          defaultTheme: conceptThemeDefault === "auto" ? null : conceptThemeDefault,
+          preferFree: conceptPreferFree,
+          autoScanModels: true,
+          ...(selectedAssetIds?.length ? { assetIds: selectedAssetIds } : {}),
+          brief: {
+            ...(tags.length ? { tags } : {}),
+            ...(conceptBriefNotes.trim() ? { notes: conceptBriefNotes.trim() } : {}),
+            ...(conceptMood.trim() ? { mood: conceptMood.trim() } : {}),
+            ...(highlights.length ? { highlights } : {}),
+          },
+        };
+    const result = await generateConceptProject(payload);
     setConceptBusy(false);
     if (!result.project) {
-      setNotice(result.error === "lead_not_found" ? "That lead no longer exists." : `Concept generation failed (${result.error ?? "unknown error"}).`);
+      const errorMessage = result.error === "lead_not_found"
+        ? "That lead no longer exists."
+        : result.error === "card_not_found"
+          ? "That candidate card no longer exists."
+          : `Concept generation failed (${result.error ?? "unknown error"}).`;
+      setNotice(errorMessage);
       return;
     }
     await refreshConcepts();
-    setNotice(`Concept preview ready for ${result.project.business}. Open preview, review the QA and approve before sharing — nothing was sent.`);
+    setNotice(`Concept preview ready for ${result.project.business}. Open preview to check light/dark modes, review QA, chat revisions or export the project. Nothing was sent.`);
+  }
+
+  async function onChatConcept(project: ConceptProject) {
+    const message = (conceptChatInputs[project.id] ?? "").trim();
+    if (!message) {
+      setNotice("Tell the studio what to change, then press Send.");
+      return;
+    }
+    setConceptChatBusyId(project.id);
+    const result = await chatWithConceptProject(project.id, { message });
+    setConceptChatBusyId(null);
+    if (!result.project) {
+      setNotice(result.detail ? `Revision failed: ${result.detail}` : `Revision failed (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    setConceptProjects((prev) => (prev ? prev.map((item) => (item.id === project.id ? result.project! : item)) : prev));
+    setConceptChatInputs((prev) => ({ ...prev, [project.id]: "" }));
+    const revisions = await listConceptRevisions(project.id);
+    if (revisions) setConceptRevisions((prev) => ({ ...prev, [project.id]: revisions }));
+    setNotice(result.reply || "Concept revised in chat as a new unapproved draft.");
+  }
+
+  function onExportConcept(project: ConceptProject, format: "zip" | "html") {
+    const url = conceptExportUrl(project.id, format);
+    if (!url) {
+      setNotice("Export is unavailable. Check the API connection and your session.");
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+    setNotice(format === "zip"
+      ? `Export started for ${project.business}: full project .zip with HTML, copy, tokens, assets and revision history.`
+      : `Standalone HTML export started for ${project.business}.`);
   }
 
   async function onApproveConcept(project: ConceptProject, approved: boolean) {
@@ -2092,14 +2438,15 @@ export default function App() {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
     if (!files.length) return;
-    if (!conceptLeadId) {
-      setNotice("Choose a lead first so uploaded assets attach to the right client.");
+    if (conceptSource === "lead" && !conceptLeadId) {
+      setNotice("Choose a lead first, or switch the source to a candidate / custom design.");
       return;
     }
     setAssetBusy(true);
     let ok = 0;
     let failed = 0;
     let lastError = "";
+    const uploadedIds: string[] = [];
     for (const file of files.slice(0, 6)) {
       if (file.size > 8 * 1024 * 1024) {
         failed += 1;
@@ -2116,9 +2463,19 @@ export default function App() {
         const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, "");
         const isVideo = /^video\//i.test(file.type) || /\.(mp4|webm)$/i.test(file.name);
         const kind = isVideo ? "video" : /logo/i.test(file.name) ? "logo" : assetKind;
-        const result = await uploadConceptAsset({ leadId: conceptLeadId, kind, filename: file.name, base64 });
-        if (result.asset) ok += 1;
-        else {
+        const role = /logo/i.test(file.name) ? "logo" : isVideo ? (assetRole === "hero" ? "hero" : "video") : assetRole;
+        const result = await uploadConceptAsset({
+          leadId: conceptSource === "lead" ? conceptLeadId : null,
+          kind,
+          filename: file.name,
+          base64,
+          role,
+          ...(assetDescription.trim() ? { description: assetDescription.trim() } : {}),
+        });
+        if (result.asset) {
+          ok += 1;
+          uploadedIds.push(result.asset.id);
+        } else {
           failed += 1;
           lastError = result.detail ?? result.error ?? "upload_failed";
         }
@@ -2128,11 +2485,23 @@ export default function App() {
       }
     }
     setAssetBusy(false);
+    if (uploadedIds.length) setConceptAssetSelection((current) => [...new Set([...current, ...uploadedIds])]);
     const fresh = await listConceptAssets();
     if (fresh) setConceptAssets(fresh);
     setNotice(ok
-      ? `${ok} asset${ok === 1 ? "" : "s"} validated and optimised${failed ? `; ${failed} failed (${lastError})` : ""}. They will be used automatically in the next concept for this lead.`
+      ? `${ok} asset${ok === 1 ? "" : "s"} validated and optimised${failed ? `; ${failed} failed (${lastError})` : ""}. ${conceptSource === "lead" ? "They will be used automatically for this lead." : "They are selected for your custom concept."}`
       : `No assets uploaded${lastError ? ` (${lastError})` : ""}. Use JPG, PNG, WebP or AVIF images, or MP4/WebM video up to 8MB.`);
+  }
+
+  async function onUpdateConceptAssetMeta(asset: ConceptAsset, patch: { description?: string; caption?: string; role?: string }) {
+    setAssetMetaBusyId(asset.id);
+    const result = await updateConceptAsset(asset.id, patch);
+    setAssetMetaBusyId(null);
+    if (!result.asset) {
+      setNotice(`Could not save asset details (${result.error ?? "unknown error"}).`);
+      return;
+    }
+    setConceptAssets((current) => current ? current.map((item) => (item.id === asset.id ? result.asset! : item)) : current);
   }
 
   async function onDeleteConceptAsset(asset: ConceptAsset) {
@@ -2372,10 +2741,11 @@ export default function App() {
   const draftContext = (draft: Draft) => {
     const lead = draft.leadId ? leadLookup.get(draft.leadId) : undefined;
     const channel = String(draft.channel ?? "email").toLowerCase();
-    const connected = channelIsConnected(channel);
+    const manual = isManualDraftChannel(channel);
+    const connected = channelIsConnected(channel) || manual;
     const recipient = draftRecipient(draft, lead);
     const actionable = connected && Boolean(recipient);
-    return { lead, channel, connected, recipient, actionable };
+    return { lead, channel, connected, manual, recipient, actionable };
   };
   const actionablePending = shownDrafts.filter((d) => d.status === "pending" && draftContext(d).actionable);
   const actionableApproved = shownDrafts.filter((d) => d.status === "approved" && draftContext(d).actionable);
@@ -2861,6 +3231,70 @@ export default function App() {
                       </details>
                     )}
 
+                    {dossierBusy && !leadDossier && <span className="small muted">Building research dossier and relationship memory…</span>}
+                    {leadDossier && leadDossier.leadId === lead.id && (
+                      <div className="card col" style={{ gap: 8 }}>
+                        <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                          <span className="kicker">Research dossier &amp; relationship memory</span>
+                          <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            <Pill tone="info">{leadDossier.citations.length} citation{leadDossier.citations.length === 1 ? "" : "s"}</Pill>
+                            {leadDossier.relationship.lastIntent && (
+                              <Pill tone="neutral">Last reply: {leadDossier.relationship.lastIntent.intent}{leadDossier.relationship.lastIntent.reason ? ` · ${leadDossier.relationship.lastIntent.reason}` : ""}</Pill>
+                            )}
+                          </span>
+                        </div>
+                        <span className="small">{leadDossier.summary}</span>
+                        {leadDossier.buyingSignals.length > 0 && (
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            {leadDossier.buyingSignals.slice(0, 5).map((signal) => <Pill key={signal} tone="good">{signal}</Pill>)}
+                          </div>
+                        )}
+                        {leadDossier.verifiedFindings.length > 0 && (
+                          <div className="col" style={{ gap: 3 }}>
+                            <span className="kicker">Verified findings</span>
+                            {leadDossier.verifiedFindings.slice(0, 5).map((finding) => (
+                              <span key={`${finding.code}-${finding.citationId ?? ""}`} className="small">
+                                <b>{finding.title}</b> — {finding.plainImpact}
+                                {finding.citationId ? <span className="muted"> [{finding.citationId}]</span> : null}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {leadDossier.citations.length > 0 && (
+                          <details>
+                            <summary className="small muted">Citations ({leadDossier.citations.length})</summary>
+                            <div className="col" style={{ gap: 4, marginTop: 6 }}>
+                              {leadDossier.citations.slice(0, 12).map((citation) => (
+                                <span key={citation.id} className="small">
+                                  <b>[{citation.id}]</b> {citation.label}: {citation.claim}
+                                  {citation.url ? <> · <a href={citation.url} target="_blank" rel="noreferrer">source</a></> : null}
+                                </span>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                        <div className="col" style={{ gap: 4 }}>
+                          <span className="kicker">Relationship memory</span>
+                          <span className="small">{leadDossier.relationship.summary}</span>
+                          {Object.keys(leadDossier.relationship.known).length > 0 && (
+                            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                              {Object.entries(leadDossier.relationship.known).slice(0, 6).map(([key, value]) => (
+                                <Pill key={key} tone="neutral">{key}: {value.length > 40 ? `${value.slice(0, 40)}…` : value}</Pill>
+                              ))}
+                            </div>
+                          )}
+                          {leadDossier.gaps.length > 0 && (
+                            <details>
+                              <summary className="small muted">Open questions &amp; gaps ({leadDossier.gaps.length})</summary>
+                              <div className="col" style={{ gap: 2, marginTop: 4 }}>
+                                {leadDossier.gaps.slice(0, 8).map((gap) => <span key={gap} className="small muted">• {gap}</span>)}
+                              </div>
+                            </details>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                     {latestDraft && (
                       <div className="draft-preview">
                         <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
@@ -2882,7 +3316,25 @@ export default function App() {
                       >
                         {draftingLeadId === lead.id ? "Drafting…" : latestDraft && ["pending", "approved"].includes(latestDraft.status) ? "Regenerate custom email" : "Draft custom email"}
                       </button>
+                                            <button
+                        className="ghost"
+                        type="button"
+                        disabled={!live || !lead.phone || channelDraftBusy === `${lead.id}:whatsapp`}
+                        title={lead.phone ? "Create a grounded WhatsApp draft for manual sending" : "Add a phone / WhatsApp number first"}
+                        onClick={() => void onDraftLeadChannel(lead, "whatsapp")}
+                      >
+                        {channelDraftBusy === `${lead.id}:whatsapp` ? "Drafting…" : "Draft WhatsApp"}
+                      </button>
                       <button
+                        className="ghost"
+                        type="button"
+                        disabled={!live || channelDraftBusy === `${lead.id}:linkedin`}
+                        title="Create a grounded LinkedIn message for manual sending"
+                        onClick={() => void onDraftLeadChannel(lead, "linkedin")}
+                      >
+                        {channelDraftBusy === `${lead.id}:linkedin` ? "Drafting…" : "Draft LinkedIn"}
+                      </button>
+<button
                         className="ghost"
                         type="button"
                         disabled={!live || demotingLeadId === lead.id}
@@ -3109,7 +3561,86 @@ export default function App() {
                 </div>
               )}
 
-              {live && (
+                            {live && (
+                <div className="card col" style={{ gap: 10 }}>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
+                    <div className="col" style={{ gap: 2 }}>
+                      <span className="kicker">Hosted discovery queue · provider waterfall</span>
+                      <b>Find fresh businesses without running anything on your PC.</b>
+                      <span className="small muted">
+                        Free-first providers (OpenStreetMap Overpass, then Google Places when configured) discover listings; the hosted worker screens public websites and imports grounded Recon Cards into this workspace.
+                      </span>
+                    </div>
+                    <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                      {(discoveryQueue?.providers ?? []).map((provider) => (
+                        <Pill key={provider.id} tone={provider.configured ? "good" : "neutral"}>{provider.label}{provider.configured ? "" : " (not configured)"}</Pill>
+                      ))}
+                      {discoveryQueue && (
+                        <Pill tone={discoveryQueue.counts.queued > 0 ? "info" : "neutral"}>
+                          {discoveryQueue.counts.queued} queued · {discoveryQueue.counts.done} done
+                        </Pill>
+                      )}
+                    </div>
+                  </div>
+                  <form className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={(event) => { event.preventDefault(); void onQueueDiscovery(); }}>
+                    <label className="col" style={{ gap: 3, minWidth: 190 }}>
+                      <span className="small muted">Category</span>
+                      <select value={discoveryCategory} onChange={(event) => setDiscoveryCategory(event.target.value)} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}>
+                        {(discoveryQueue?.categories ?? [
+                          { key: "dental", label: "Dental clinics" }, { key: "healthcare", label: "Clinics & healthcare" }, { key: "salon", label: "Salons, spas & barbers" },
+                          { key: "restaurant", label: "Restaurants & cafés" }, { key: "hospitality", label: "Hotels & lodges" }, { key: "professional", label: "Professional services" },
+                          { key: "property", label: "Property & real estate" }, { key: "hardware", label: "Hardware, furniture & interiors" }, { key: "education", label: "Schools & training" },
+                          { key: "automotive", label: "Automotive & garages" }, { key: "pharmacy", label: "Pharmacies" },
+                        ]).map((category) => <option key={category.key} value={category.key}>{category.label}</option>)}
+                      </select>
+                    </label>
+                    <label className="col" style={{ gap: 3, minWidth: 190, flex: 1 }}>
+                      <span className="small muted">Area / town (Kenya)</span>
+                      <input
+                        list="discovery-areas"
+                        value={discoveryArea}
+                        onChange={(event) => setDiscoveryArea(event.target.value)}
+                        placeholder="Westlands, Nairobi, Mombasa..."
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      />
+                      <datalist id="discovery-areas">
+                        {(discoveryQueue?.areas ?? []).map((area) => <option key={area} value={area} />)}
+                      </datalist>
+                    </label>
+                    <label className="col" style={{ gap: 3, width: 96 }}>
+                      <span className="small muted">Cards</span>
+                      <input type="number" min={1} max={10} value={discoveryLimit} onChange={(event) => setDiscoveryLimit(Math.max(1, Math.min(10, numberOrZero(event.target.value) || 6)))} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                    </label>
+                    <button className="primary" type="submit" disabled={discoveryBusy || !live}>
+                      {discoveryBusy ? "Queueing." : "Queue discovery"}
+                    </button>
+                  </form>
+                  {(discoveryQueue?.jobs ?? []).length > 0 && (
+                    <div className="col" style={{ gap: 4 }}>
+                      {(discoveryQueue?.jobs ?? []).slice(0, 6).map((job) => (
+                        <div key={job.id} className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center", padding: "6px 8px", borderRadius: 8, background: "rgba(127,127,127,0.07)" }}>
+                          <span className="small">
+                            <b>{job.category}</b> in {job.area} · limit {job.limit}
+                            {job.found != null ? ` · found ${job.found}, imported ${job.imported ?? 0}, screened ${job.screened ?? 0}` : ""}
+                            {job.error ? ` · ${job.error}` : ""}
+                          </span>
+                          <span className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                            <Pill tone={job.status === "done" ? "good" : job.status === "failed" ? "warn" : job.status === "running" ? "info" : "neutral"}>{job.status}</Pill>
+                            {job.status === "queued" && (
+                              <button className="ghost" type="button" disabled={discoveryBusy} onClick={() => void onCancelDiscovery(job.id)} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Cancel</button>
+                            )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <span className="small muted">
+                    Hosted worker schedule: every two hours during work hours. Low-scoring cards stay in Candidates for review; nothing is promoted or messaged automatically by discovery.
+                  </span>
+                </div>
+              )}
+
+{live && (
                 <div className="candidate-controls">
                   <form className="candidate-toolbar" onSubmit={onSearchCards}>
                     <input
@@ -3612,6 +4143,42 @@ export default function App() {
                 )}
               </div>
 
+              <div className="card col" style={{ gap: 8 }}>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                  <div className="col" style={{ gap: 2 }}>
+                    <span className="kicker">Quality evals · deterministic</span>
+                    <b>Copy, critic QA, reply intent, grounding & dossier citations</b>
+                  </div>
+                  <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    {qualityEvals && (
+                      <Pill tone={qualityEvals.failed === 0 ? "good" : "warn"}>{qualityEvals.passed}/{qualityEvals.total} passed · {qualityEvals.passRate}%</Pill>
+                    )}
+                    <button
+                      className="ghost"
+                      type="button"
+                      disabled={!live || evalsBusy}
+                      onClick={() => {
+                        setEvalsBusy(true);
+                        void runQualityEvals().then((result) => { setQualityEvals(result); setEvalsBusy(false); });
+                      }}
+                    >
+                      {evalsBusy ? "Running." : "Run evals"}
+                    </button>
+                  </div>
+                </div>
+                {qualityEvals && (
+                  <div className="col" style={{ gap: 4 }}>
+                    {qualityEvals.cases.map((item) => (
+                      <div key={item.id} className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "baseline" }}>
+                        <span className="small"><b>{item.passed ? "PASS" : "FAIL"}</b> · {item.name}</span>
+                        <span className="small muted">{item.detail}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {!qualityEvals && <span className="small muted">Eval harness runs on the API without a model key or database.</span>}
+              </div>
+
               <div className="agents-layout">
                 <div className="card col">
                   <span className="kicker">Needs qualification</span>
@@ -3829,6 +4396,45 @@ export default function App() {
                 )}
               </div>
 
+              <div className="card col" style={{ gap: 8 }}>
+                <span className="kicker">Search memory · hybrid retrieval</span>
+                <form className="row" style={{ gap: 8, flexWrap: "wrap" }} onSubmit={onSearchMemory}>
+                  <input
+                    value={memoryQuery}
+                    onChange={(event) => setMemoryQuery(event.target.value)}
+                    placeholder="e.g. dentist Westlands, pricing rules, warm tone, payment terms"
+                    style={{ flex: "1 1 260px", padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                  />
+                  <button className="primary" type="submit" disabled={!live || memorySearching || !memoryQuery.trim()}>
+                    {memorySearching ? "Searching." : "Search memory"}
+                  </button>
+                </form>
+                <span className="small muted">65% hashed-embedding cosine + 35% lexical overlap across workspace facts, daily notes and lead dossiers. Tenant-scoped; no external embedding API.</span>
+                {memoryResults && (
+                  <div className="col" style={{ gap: 6 }}>
+                    {memoryIndexed && (
+                      <span className="small muted">Indexed {memoryIndexed.total} items · {memoryIndexed.facts} facts · {memoryIndexed.notes} notes · {memoryIndexed.leads} leads</span>
+                    )}
+                    {memoryResults.length === 0 && <span className="small muted">No memory matches for that query.</span>}
+                    {memoryResults.map((result) => (
+                      <div key={`${result.kind}-${result.id}`} className="fd-thread">
+                        <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                          <b className="small">{result.title}</b>
+                          <span className="row" style={{ gap: 5 }}>
+                            <Pill tone="info">{result.kind}</Pill>
+                            <Pill tone="neutral">score {result.score.toFixed(2)}</Pill>
+                          </span>
+                        </div>
+                        <span className="small muted">{result.text.length > 280 ? `${result.text.slice(0, 280)}…` : result.text}</span>
+                        {result.matchedTerms.length > 0 && (
+                          <span className="small muted">Matched: {result.matchedTerms.join(", ")}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="memory-layout">
               <div className="card col">
                 <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
@@ -3926,6 +4532,7 @@ export default function App() {
                     <div className="card stat"><span className="label">Delivered</span><span className="value">{analytics.rates.deliveryRatePct}%</span><span className="small muted">{analytics.drafts.delivered} delivered</span></div>
                     <div className="card stat"><span className="label">Replies</span><span className="value">{analytics.leads.replied}</span><span className="small muted">{analytics.rates.replyRatePct}% of sent</span></div>
                     <div className="card stat"><span className="label">Meetings</span><span className="value">{analytics.leads.meetings}</span><span className="small muted">{analytics.rates.positiveReplyRatePct}% of sent</span></div>
+                    <div className="card stat"><span className="label">Reply → meeting</span><span className="value">{analytics.conversion?.replyToMeetingPct ?? analytics.rates.meetingRatePct}%</span><span className="small muted">{analytics.leads.meetings} of {analytics.leads.replied} replies</span></div>
                     <div className="card stat"><span className="label">Bounced</span><span className="value">{analytics.rates.bounceRatePct}%</span><span className="small muted">{analytics.drafts.bounced} of {analytics.drafts.sent}</span></div>
                   </div>
 
@@ -3943,10 +4550,18 @@ export default function App() {
                       <span className="small muted">{analytics.deliverability.recommendation}</span>
                       <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                         <Pill tone="neutral">Approval rate {analytics.rates.approvalRatePct}%</Pill>
-                        <Pill tone="neutral">Meeting rate {analytics.rates.meetingRatePct}%</Pill>
+                        <Pill tone="neutral">Contact → reply {analytics.conversion?.contactToReplyPct ?? 0}%</Pill>
+                        <Pill tone="neutral">Reply → meeting {analytics.conversion?.replyToMeetingPct ?? analytics.rates.meetingRatePct}%</Pill>
+                        <Pill tone="neutral">Meeting → won {analytics.conversion?.meetingToWonPct ?? 0}%</Pill>
+                        <Pill tone="neutral">Reply → won {analytics.conversion?.replyToWonPct ?? 0}%</Pill>
                         <Pill tone="neutral">Pending {analytics.drafts.pending}</Pill>
                         <Pill tone="neutral">Delayed {analytics.drafts.delayed}</Pill>
                         <Pill tone="neutral">Failed {analytics.drafts.failed}</Pill>
+                      </div>
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <Pill tone="neutral">Median first reply: {analytics.velocity?.medianHoursToFirstReply != null ? `${analytics.velocity.medianHoursToFirstReply}h` : "—"}</Pill>
+                        <Pill tone="neutral">Median meeting: {analytics.velocity?.medianDaysToMeeting != null ? `${analytics.velocity.medianDaysToMeeting}d` : "—"}</Pill>
+                        <Pill tone="neutral">Median won: {analytics.velocity?.medianDaysToWon != null ? `${analytics.velocity.medianDaysToWon}d` : "—"}</Pill>
                       </div>
                       <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                         <button className="ghost" type="button" onClick={() => setScreen("settings")}>Sending settings</button>
@@ -3984,7 +4599,25 @@ export default function App() {
                       <Pill tone="neutral">Follow-ups {analytics.drafts.byKind.follow_up}</Pill>
                       <Pill tone="good">Replies {analytics.drafts.byKind.reply}</Pill>
                       <Pill tone="neutral">Rejected {analytics.drafts.rejected}</Pill>
+                      {Object.entries(analytics.drafts.byChannel ?? {}).map(([channel, count]) => (
+                        <Pill key={channel} tone="neutral">{channelLabel(channel)} {count}</Pill>
+                      ))}
                     </div>
+                    {analytics.replyIntents && analytics.replyIntents.total > 0 && (
+                      <div className="col" style={{ gap: 5 }}>
+                        <span className="small muted">Reply intent mix ({analytics.replyIntents.total} human replies; automated replies excluded)</span>
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                          <Pill tone="good">Positive {analytics.replyIntents.positive}</Pill>
+                          <Pill tone="info">Questions {analytics.replyIntents.question}</Pill>
+                          <Pill tone="good">Commit {analytics.replyIntents.commit}</Pill>
+                          <Pill tone="neutral">Later {analytics.replyIntents.later}</Pill>
+                          <Pill tone="warn">Not interested {analytics.replyIntents.not_interested}</Pill>
+                          <Pill tone="warn">Opt-out {analytics.replyIntents.opt_out}</Pill>
+                          <Pill tone="warn">Escalated {analytics.replyIntents.escalate}</Pill>
+                          <Pill tone="neutral">Neutral {analytics.replyIntents.neutral}</Pill>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </>
               )}
@@ -4140,15 +4773,22 @@ export default function App() {
                   const scores = draftLeadScores(lead);
                   const editing = editingDraftId === draft.id;
                   const confirming = confirmSendDraftId === draft.id;
+                  const manual = ctx.manual;
+                  const manualUrl = manual ? manualChannelActionUrl(draft, lead) : null;
+                  const review = draftReviews[draft.id];
                   const onHold = !ctx.actionable && draft.status !== "sent" && draft.status !== "rejected";
                   const baseState = draftState(draft);
                   const state: { label: string; tone: Tone; detail: string } = onHold
                     ? {
-                        label: ctx.connected ? "Needs email address" : `On hold · ${channelLabel(draft.channel)} not connected`,
+                        label: ctx.connected ? `Needs ${recipientFieldLabel(draft.channel)}` : `On hold · ${channelLabel(draft.channel)} not connected`,
                         tone: "warn",
-                        detail: ctx.connected ? "This lead has no email address on file." : `${channelLabel(draft.channel)} is not connected.`,
+                        detail: ctx.connected ? `This lead has no ${recipientFieldLabel(draft.channel)} on file.` : `${channelLabel(draft.channel)} is not connected.`,
                       }
-                    : baseState;
+                    : manual && draft.status === "pending"
+                      ? { label: "Manual send · ready", tone: "warn", detail: `Open ${channelLabel(draft.channel)}, send it yourself, then press Mark sent.` }
+                      : manual && draft.status === "approved"
+                        ? { label: "Approved · send then mark sent", tone: "info", detail: "Approved for manual sending. Nothing has been sent yet." }
+                        : baseState;
                   return (
                     <article className={`card col draft-card draft-card--${state.tone}`} key={draft.id}>
                       <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
@@ -4173,7 +4813,7 @@ export default function App() {
                           </span>
                           {lead && <span className="persona-badge" style={{ fontSize: 10, padding: "3px 8px", alignSelf: "flex-start" }}>{leadPersona(lead).label}</span>}
                           {ctx.recipient ? (
-                            <span className="small muted">To {ctx.recipient} ? {emailRouteLabel(ctx.recipient)}</span>
+                            <span className="small muted">To {ctx.recipient} · {ctx.channel === "email" ? emailRouteLabel(ctx.recipient) : `${channelLabel(ctx.channel)} (manual send)`}</span>
                           ) : (
                             <span className="small" style={{ color: "#ffb340" }}>No {recipientFieldLabel(draft.channel)} on file</span>
                           )}
@@ -4254,16 +4894,21 @@ export default function App() {
                             : `This lead has no ${recipientFieldLabel(draft.channel)} on file yet, so this draft cannot be sent.`}
                         </div>
                       )}
-                      {!editing && !onHold && draft.status === "pending" && !confirming && (
+                      {!editing && !onHold && !manual && draft.status === "pending" && !confirming && (
                         <div className="draft-state draft-state--warn">Not sent yet. Choose <b>Approve &amp; send</b> to deliver it now, or <b>Approve only</b> to keep it on hold.</div>
                       )}
-                      {!editing && !onHold && draft.status === "pending" && confirming && (
+                      {!editing && !onHold && manual && draft.status !== "sent" && draft.status !== "rejected" && (
+                        <div className="draft-state draft-state--info">
+                          Manual-assist channel. Copy or open {channelLabel(draft.channel)}, send the message yourself, then press <b>Mark sent</b>. Nothing sends automatically for this channel.
+                        </div>
+                      )}
+                      {!editing && !onHold && !manual && draft.status === "pending" && confirming && (
                         <div className="draft-state draft-state--info">
                           Send this email to <b>{ctx.recipient ?? "the recipient"}</b> now? It goes out immediately and cannot be undone.
                         </div>
                       )}
-                      {!editing && !onHold && draft.status === "approved" && (
-                        <div className="draft-state draft-state--info">Approved — <b>not sent yet</b>. Press Send now to deliver it.</div>
+                      {!editing && !onHold && !manual && draft.status === "approved" && (
+                        <div className="draft-state draft-state--info">Approved - <b>not sent yet</b>. Press Send now to deliver it.</div>
                       )}
                       {!editing && draft.status === "sent" && (
                         <div className="draft-state draft-state--good">
@@ -4275,6 +4920,37 @@ export default function App() {
                         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                           <span className="small muted">No send action is available until this draft has a connected channel and a recipient.</span>
                         </div>
+                      ) : manual ? (
+                        <div className="col" style={{ gap: 8 }}>
+                          {draft.status !== "sent" && draft.status !== "rejected" && !editing && (
+                            <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                              {manualUrl && (
+                                <a className="primary" href={manualUrl} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>
+                                  Open {channelLabel(draft.channel)}
+                                </a>
+                              )}
+                              <button
+                                className="ghost"
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(`${draft.subject ? `${draft.subject}\n\n` : ""}${draft.body}`);
+                                  setNotice(`Copied the ${channelLabel(draft.channel)} message for ${lead?.business ?? "the lead"}.`);
+                                }}
+                              >
+                                Copy message
+                              </button>
+                              <button
+                                className="primary"
+                                type="button"
+                                disabled={!live || manualSendingDraftId === draft.id}
+                                onClick={() => void onMarkDraftSent(draft)}
+                              >
+                                {manualSendingDraftId === draft.id ? "Marking sent." : "Mark sent"}
+                              </button>
+                            </div>
+                          )}
+                          {draft.status === "sent" && <span className="small muted">Sent manually on {channelLabel(draft.channel)} and logged in the conversation.</span>}
+                        </div>
                       ) : confirming && draft.status === "pending" && !editing ? (
                         <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                           <button
@@ -4283,7 +4959,7 @@ export default function App() {
                             disabled={!live || sendingDraftId === draft.id}
                             onClick={() => void onApproveAndSend(draft)}
                           >
-                            {sendingDraftId === draft.id ? "Sending…" : "Confirm & send"}
+                            {sendingDraftId === draft.id ? "Sending." : "Confirm & send"}
                           </button>
                           <button
                             className="ghost"
@@ -4323,7 +4999,7 @@ export default function App() {
                               disabled={!live || editing || sendingDraftId === draft.id}
                               onClick={() => void onSend(draft)}
                             >
-                              {sendingDraftId === draft.id ? "Sending…" : "Send now"}
+                              {sendingDraftId === draft.id ? "Sending." : "Send now"}
                             </button>
                           )}
                           {draft.status !== "sent" && !editing && (
@@ -4337,6 +5013,48 @@ export default function App() {
                             </button>
                           )}
                           {draft.status === "sent" && <span className="small muted">No further action needed.</span>}
+                        </div>
+                      )}
+                      {!editing && manual && draft.status !== "sent" && draft.status !== "rejected" && (
+                        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                          <button
+                            className="ghost"
+                            type="button"
+                            disabled={!live || sendingDraftId === draft.id}
+                            onClick={() => void onStartEditDraft(draft)}
+                          >
+                            Edit message
+                          </button>
+                        </div>
+                      )}
+                      {!editing && draft.status !== "rejected" && (
+                        <div className="col" style={{ gap: 6 }}>
+                          <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                            <button
+                              className="ghost"
+                              type="button"
+                              disabled={!live || reviewingDraftId === draft.id}
+                              onClick={() => void onReviewDraft(draft)}
+                              style={{ minHeight: 34, padding: "5px 10px", fontSize: 12 }}
+                            >
+                              {reviewingDraftId === draft.id ? "Checking QA." : review ? "Re-run QA check" : "QA check"}
+                            </button>
+                            {review && (
+                              <Pill tone={review.ok ? "good" : "warn"}>
+                                QA {review.ok ? "passed" : "blocked"} · {review.score}/100
+                              </Pill>
+                            )}
+                          </div>
+                          {review && (
+                            <div className="col" style={{ gap: 3, padding: "8px 10px", borderRadius: 10, border: "1px solid rgba(127,127,127,0.18)" }}>
+                              <span className="small muted">{review.summary} · {review.wordCount} words</span>
+                              {review.issues.slice(0, 4).map((issue, index) => (
+                                <span key={`${issue.code}-${index}`} className="small" style={{ color: issue.severity === "block" ? "#ff7a7a" : undefined }}>
+                                  {issue.severity === "block" ? "Block" : issue.severity === "warn" ? "Note" : "Info"} · {issue.message}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                       {!editing && confirmDeleteDraftId === draft.id && (
@@ -4394,77 +5112,176 @@ export default function App() {
               <div className="page-header">
                 <div className="titles">
                   <span className="kicker">Concept Studio</span>
-                  <h2>System-driven bespoke previews, built custom and owner-approved.</h2>
+                  <h2>Standalone concept studio. Bespoke websites that feel like days of craft — with chat revisions and full export.</h2>
                 </div>
-                <span className="small muted">Concepts never auto-send or auto-share</span>
+                <span className="small muted">Standalone tool · light + dark modes · owner-approved · nothing auto-sends</span>
               </div>
 
               <div className="fd-split">
                 <div className="card col" style={{ gap: 10 }}>
-                  <span className="kicker">Build a concept preview</span>
-                  <b>Lead → project memory → best UI/UX model → real interactive preview</b>
+                  <span className="kicker">Standalone concept studio</span>
+                  <b>Lead / candidate / custom brief → direction, memory, copy → cinematic preview → chat revision → export</b>
                   <span className="small muted">
-                    The studio retrieves similar past projects, avoids repeating the same art direction + signature moment,
-                    routes copy through the highest measured UI/UX score available, and runs deterministic QA before you review it.
+                    Works on its own without the screen pipeline: start from a lead, a screened candidate or your own details, descriptions, photos and video. Every concept ships with engineered light and dark palettes and a toggle; the client chooses.
                   </span>
-                  <label className="col" style={{ gap: 4 }}>
-                    <span className="small muted">Lead</span>
-                    <select
-                      value={conceptLeadId}
-                      onChange={(event) => setConceptLeadId(event.target.value)}
-                      disabled={!live || conceptBusy}
-                      style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
-                    >
-                      <option value="">Choose a lead…</option>
-                      {[...(leads ?? [])].sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).map((lead) => (
-                        <option key={lead.id} value={lead.id}>
-                          {lead.business} · {lead.category ?? "—"} · {lead.area ?? "—"} · {lead.stage}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                    {([["lead", "From a lead"], ["candidate", "From a candidate"], ["custom", "Custom design"]] as const).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={conceptSource === mode ? "primary" : "ghost"}
+                        onClick={() => setConceptSource(mode)}
+                        disabled={conceptBusy}
+                        style={{ minHeight: 34, padding: "5px 12px", fontSize: 12 }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {conceptSource === "lead" && (
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="small muted">Lead</span>
+                      <select
+                        value={conceptLeadId}
+                        onChange={(event) => setConceptLeadId(event.target.value)}
+                        disabled={!live || conceptBusy}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      >
+                        <option value="">Choose a lead.</option>
+                        {[...(leads ?? [])].sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).map((lead) => (
+                          <option key={lead.id} value={lead.id}>
+                            {lead.business} · {lead.category ?? "-"} · {lead.area ?? "-"} · {lead.stage}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {conceptSource === "candidate" && (
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="small muted">Screened candidate card (no need to promote to Leads first)</span>
+                      <select
+                        value={conceptCardId}
+                        onChange={(event) => setConceptCardId(event.target.value)}
+                        disabled={!live || conceptBusy}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      >
+                        <option value="">Choose a candidate.</option>
+                        {(reconCards ?? []).map((card) => (
+                          <option key={card.id} value={card.cardId || card.id}>
+                            {card.name} · {card.categoryGroup ?? "-"} · {card.area ?? "-"} · opportunity {card.scores?.opportunity ?? 0}
+                          </option>
+                        ))}
+                      </select>
+                      {!reconCards?.length && <span className="small muted">No candidates loaded yet. You can also start from custom design.</span>}
+                    </label>
+                  )}
+                  {conceptSource === "custom" && (
+                    <div className="col" style={{ gap: 8 }}>
+                      <span className="small muted">Custom design brief — enter details manually and upload your own images, video and descriptions. No lead or candidate needed.</span>
+                      <div className="fd-grid fd-grid--2" style={{ gap: 8 }}>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Business name *</span>
+                          <input value={conceptCustom.business} onChange={(event) => setConceptCustom({ ...conceptCustom, business: event.target.value })} placeholder="e.g. Vimak Dental Centre" disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Category / industry</span>
+                          <input value={conceptCustom.category} onChange={(event) => setConceptCustom({ ...conceptCustom, category: event.target.value })} placeholder="e.g. dental, hospitality, automotive" disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">City / area</span>
+                          <input value={conceptCustom.city} onChange={(event) => setConceptCustom({ ...conceptCustom, city: event.target.value })} placeholder="e.g. Westlands, Nairobi" disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Website (optional)</span>
+                          <input value={conceptCustom.website} onChange={(event) => setConceptCustom({ ...conceptCustom, website: event.target.value })} placeholder="https://..." disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Email (optional)</span>
+                          <input value={conceptCustom.email} onChange={(event) => setConceptCustom({ ...conceptCustom, email: event.target.value })} placeholder="hello@business.co.ke" disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Phone / WhatsApp (optional)</span>
+                          <input value={conceptCustom.phone} onChange={(event) => setConceptCustom({ ...conceptCustom, phone: event.target.value })} placeholder="+254..." disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                        </label>
+                      </div>
+                      <label className="col" style={{ gap: 3 }}>
+                        <span className="small muted">Short description (what the business does, what makes it special)</span>
+                        <textarea rows={2} value={conceptCustom.description} onChange={(event) => setConceptCustom({ ...conceptCustom, description: event.target.value })} placeholder="A calm family dental clinic in Westlands focused on gentle care and clear pricing conversations." disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", resize: "vertical" }} />
+                      </label>
+                      <div className="fd-grid fd-grid--2" style={{ gap: 8 }}>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Services (comma or line separated)</span>
+                          <textarea rows={2} value={conceptCustom.services} onChange={(event) => setConceptCustom({ ...conceptCustom, services: event.target.value })} placeholder="Check-ups, implants, whitening" disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", resize: "vertical" }} />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Audience (comma or line separated)</span>
+                          <textarea rows={2} value={conceptCustom.audience} onChange={(event) => setConceptCustom({ ...conceptCustom, audience: event.target.value })} placeholder="Families, young professionals, schools" disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", resize: "vertical" }} />
+                        </label>
+                      </div>
+                      <div className="fd-grid fd-grid--2" style={{ gap: 8 }}>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Tags / keywords (memory)</span>
+                          <input value={conceptCustom.tags} onChange={(event) => setConceptCustom({ ...conceptCustom, tags: event.target.value })} placeholder="family dental, implants, calm care" disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="small muted">Summary / positioning (optional)</span>
+                          <input value={conceptCustom.summary} onChange={(event) => setConceptCustom({ ...conceptCustom, summary: event.target.value })} placeholder="Premium, calm, local dental studio" disabled={conceptBusy} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                        </label>
+                      </div>
+                    </div>
+                  )}
                   {(() => {
-                    const leadAssets = (conceptAssets ?? []).filter((asset) => asset.leadId === conceptLeadId);
+                    const visibleAssets = (conceptAssets ?? []).filter((asset) => conceptSource === "lead" ? asset.leadId === conceptLeadId : !asset.leadId);
+                    const canUpload = live && !assetBusy && (conceptSource !== "lead" || Boolean(conceptLeadId));
                     return (
                       <div className="col" style={{ gap: 6 }}>
-                        <span className="small muted">Client assets (logo + photos — validated, optimised, embedded into the preview)</span>
-                        <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                          <select
-                            aria-label="Asset kind"
-                            value={assetKind}
-                            onChange={(event) => setAssetKind(event.target.value)}
-                            disabled={!conceptLeadId || assetBusy}
-                            style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
-                          >
+                        <span className="small muted">Images, video &amp; descriptions (validated, optimised and embedded into the preview)</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                          <select aria-label="Asset kind" value={assetKind} onChange={(event) => setAssetKind(event.target.value)} style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}>
                             <option value="photo">Photo</option>
                             <option value="logo">Logo</option>
                             <option value="brand">Brand mark</option>
                             <option value="video">Short video (MP4/WebM)</option>
                           </select>
-                          <label className="ghost" style={{ display: "inline-flex", alignItems: "center", padding: "7px 12px", borderRadius: 8, cursor: conceptLeadId && !assetBusy ? "pointer" : "not-allowed", border: "1px solid rgba(0,0,0,0.15)", fontSize: 12 }}>
-                            {assetBusy ? "Uploading…" : "Upload assets"}
-                            <input
-                              type="file"
-                              accept="image/png,image/jpeg,image/webp,image/avif,video/mp4,video/webm"
-                              multiple
-                              disabled={!conceptLeadId || assetBusy}
-                              onChange={(event) => void onUploadConceptAssets(event)}
-                              style={{ display: "none" }}
-                            />
+                          <select aria-label="Asset role" value={assetRole} onChange={(event) => setAssetRole(event.target.value)} style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}>
+                            <option value="gallery">Gallery</option>
+                            <option value="hero">Hero</option>
+                            <option value="product">Product</option>
+                            <option value="team">Team</option>
+                            <option value="space">Space / venue</option>
+                            <option value="before_after">Before / after</option>
+                            <option value="video">Video</option>
+                            <option value="other">Other</option>
+                          </select>
+                          <input value={assetDescription} onChange={(event) => setAssetDescription(event.target.value)} placeholder="Describe the image/video (applies to this upload)" disabled={assetBusy} style={{ flex: "1 1 190px", minWidth: 160, padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} />
+                          <label className="ghost" style={{ display: "inline-flex", alignItems: "center", padding: "7px 12px", borderRadius: 8, cursor: canUpload ? "pointer" : "not-allowed", border: "1px solid rgba(0,0,0,0.15)", fontSize: 12, opacity: canUpload ? 1 : 0.55 }}>
+                            {assetBusy ? "Uploading." : "Upload assets"}
+                            <input type="file" accept="image/png,image/jpeg,image/webp,image/avif,video/mp4,video/webm" multiple disabled={!canUpload} onChange={(event) => void onUploadConceptAssets(event)} style={{ display: "none" }} />
                           </label>
-                          <span className="small muted">
-                            {!conceptLeadId ? "Choose a lead first" : leadAssets.length ? `${leadAssets.length} asset${leadAssets.length === 1 ? "" : "s"} ready for this lead` : "Images or MP4/WebM video · max 8MB each"}
-                          </span>
                         </div>
-                        {leadAssets.length > 0 && (
+                        <span className="small muted">
+                          {conceptSource === "lead" ? (conceptLeadId ? `${visibleAssets.length} asset${visibleAssets.length === 1 ? "" : "s"} ready for this lead` : "Choose a lead, or switch to custom design to upload without a lead") : `${visibleAssets.length} studio asset${visibleAssets.length === 1 ? "" : "s"} uploaded · tick the ones to use`}
+                        </span>
+                        {visibleAssets.length > 0 && (
                           <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                            {leadAssets.map((asset) => {
+                            {visibleAssets.map((asset) => {
                               const url = conceptAssetUrl(asset.id);
                               const warnings = asset.validationJson?.warnings ?? [];
+                              const roleValue = asset.validationJson?.role ?? (asset.kind === "logo" ? "logo" : asset.kind === "video" ? "video" : "gallery");
                               return (
-                                <div key={asset.id} className="col" style={{ gap: 3, width: 108 }}>
-                                  <div style={{ position: "relative", width: 108, height: 78, borderRadius: 8, overflow: "hidden", border: "1px solid rgba(127,127,127,0.25)", background: "rgba(127,127,127,0.12)" }}>
-                                    {url ? (asset.kind === "video" || String(asset.mimeType ?? "").startsWith("video/") ? <video src={url} muted loop playsInline controls style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <img src={url} alt={asset.filename} style={{ width: "100%", height: "100%", objectFit: asset.kind === "logo" || asset.kind === "brand" ? "contain" : "cover" }} />) : null}
+                                <div key={asset.id} className="col" style={{ gap: 4, width: 208, padding: 6, borderRadius: 10, border: "1px solid rgba(127,127,127,0.22)" }}>
+                                  <div style={{ position: "relative", width: "100%", height: 108, borderRadius: 8, overflow: "hidden", background: "rgba(127,127,127,0.12)" }}>
+                                    {url ? (asset.kind === "video" || String(asset.mimeType ?? "").startsWith("video/") ? <video src={url} muted loop playsInline controls style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <img src={url} alt={asset.validationJson?.description || asset.filename} style={{ width: "100%", height: "100%", objectFit: asset.kind === "logo" || asset.kind === "brand" ? "contain" : "cover" }} />) : null}
+                                    {conceptSource !== "lead" && (
+                                      <label style={{ position: "absolute", left: 4, top: 4, display: "inline-flex", alignItems: "center", gap: 3, padding: "2px 5px", borderRadius: 6, background: "rgba(0,0,0,0.62)", color: "#fff", fontSize: 10, cursor: "pointer" }}>
+                                        <input
+                                          type="checkbox"
+                                          checked={conceptAssetSelection.includes(asset.id)}
+                                          onChange={(event) => setConceptAssetSelection((prev) => event.target.checked ? [...new Set([...prev, asset.id])] : prev.filter((id) => id !== asset.id))}
+                                        />
+                                        Use
+                                      </label>
+                                    )}
                                     <button
                                       type="button"
                                       aria-label={`Delete ${asset.filename}`}
@@ -4475,8 +5292,31 @@ export default function App() {
                                       ×
                                     </button>
                                   </div>
-                                  <span className="small muted" style={{ fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={asset.filename}>{asset.kind} · {asset.kind === "video" ? `${Math.round((asset.sizeBytes || 0) / 1024)}KB` : `${asset.width ?? "?"}×${asset.height ?? "?"}`}</span>
-                                  {warnings.length > 0 && <span className="small" style={{ fontSize: 10, color: "#ffb340" }} title={warnings.join(" ")}>Small / soft</span>}
+                                  <div className="row" style={{ gap: 4, alignItems: "center", flexWrap: "wrap" }}>
+                                    <select
+                                      aria-label={`Role for ${asset.filename}`}
+                                      value={roleValue}
+                                      disabled={assetMetaBusyId === asset.id}
+                                      onChange={(event) => void onUpdateConceptAssetMeta(asset, { role: event.target.value })}
+                                      style={{ padding: "4px 6px", borderRadius: 7, border: "1px solid rgba(0,0,0,0.15)", fontSize: 11 }}
+                                    >
+                                      {["hero", "gallery", "logo", "brand", "video", "photo", "team", "product", "space", "before_after", "other"].map((role) => <option key={role} value={role}>{role}</option>)}
+                                    </select>
+                                    <span className="small muted" style={{ fontSize: 10 }}>{asset.kind === "video" ? `${Math.round((asset.sizeBytes || 0) / 1024)}KB` : `${asset.width ?? "?"}×${asset.height ?? "?"}`}</span>
+                                    {warnings.length > 0 && <span className="small" style={{ fontSize: 10, color: "#ffb340" }} title={warnings.join(" ")}>Soft</span>}
+                                  </div>
+                                  <input
+                                    key={`${asset.id}:${asset.validationJson?.description ?? ""}`}
+                                    defaultValue={asset.validationJson?.description ?? ""}
+                                    placeholder="Describe this visual for the designer…"
+                                    disabled={assetMetaBusyId === asset.id}
+                                    onBlur={(event) => {
+                                      const value = event.target.value.trim();
+                                      if (value !== (asset.validationJson?.description ?? "")) void onUpdateConceptAssetMeta(asset, { description: value });
+                                    }}
+                                    style={{ width: "100%", padding: "5px 6px", borderRadius: 7, border: "1px solid rgba(0,0,0,0.15)", fontSize: 11 }}
+                                  />
+                                  <span className="small muted" style={{ fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={asset.filename}>{asset.filename}</span>
                                 </div>
                               );
                             })}
@@ -4524,8 +5364,33 @@ export default function App() {
                     </label>
                   </div>
                   <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <label className="col" style={{ gap: 4, minWidth: 170 }}>
+                      <span className="small muted">Default mode (client can always toggle)</span>
+                      <select
+                        value={conceptThemeDefault}
+                        onChange={(event) => setConceptThemeDefault(event.target.value as "auto" | "paper" | "dark")}
+                        disabled={!live || conceptBusy}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      >
+                        <option value="auto">Auto (direction default)</option>
+                        <option value="paper">Start light / paper</option>
+                        <option value="dark">Start dark</option>
+                      </select>
+                    </label>
+                    <label className="col" style={{ gap: 4, flex: 1, minWidth: 180 }}>
+                      <span className="small muted">Mood / feel for the website</span>
+                      <input
+                        value={conceptMood}
+                        onChange={(event) => setConceptMood(event.target.value)}
+                        placeholder="e.g. cinematic, calm, warm, premium, confident"
+                        disabled={!live || conceptBusy}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      />
+                    </label>
+                  </div>
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                     <label className="col" style={{ gap: 4, flex: 1, minWidth: 200 }}>
-                      <span className="small muted">Brief tags (comma or newline separated — used for project memory)</span>
+                      <span className="small muted">Brief tags (comma or newline separated - used for project memory)</span>
                       <input
                         value={conceptTags}
                         onChange={(event) => setConceptTags(event.target.value)}
@@ -4535,19 +5400,35 @@ export default function App() {
                       />
                     </label>
                     <label className="col" style={{ gap: 4, flex: 1, minWidth: 220 }}>
-                      <span className="small muted">Brief notes (optional)</span>
+                      <span className="small muted">Proof points / highlights (one per line: <code>value | label</code>, only true facts)</span>
                       <textarea
                         rows={2}
-                        value={conceptBriefNotes}
-                        onChange={(event) => setConceptBriefNotes(event.target.value)}
-                        placeholder="Positioning, audience, must-include services, preferences…"
+                        value={conceptHighlights}
+                        onChange={(event) => setConceptHighlights(event.target.value)}
+                        placeholder={"40%+ | Fuel saving versus petrol\nKEBS | Licensed conversion centre"}
                         disabled={!live || conceptBusy}
                         style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", resize: "vertical" }}
                       />
                     </label>
                   </div>
+                  <label className="col" style={{ gap: 4 }}>
+                    <span className="small muted">Brief notes / positioning details (optional)</span>
+                    <textarea
+                      rows={2}
+                      value={conceptBriefNotes}
+                      onChange={(event) => setConceptBriefNotes(event.target.value)}
+                      placeholder="Positioning, audience, must-include services, preferences, things to avoid."
+                      disabled={!live || conceptBusy}
+                      style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", resize: "vertical" }}
+                    />
+                  </label>
+                  {conceptSystem?.qualityBenchmarks?.length ? (
+                    <span className="small muted">
+                      Quality bar references (craft ambition only, never copied): {conceptSystem.qualityBenchmarks.map((benchmark) => `${benchmark.label} (${benchmark.url})`).join(" · ")}.
+                    </span>
+                  ) : null}
                   <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                    <button className="primary" type="button" disabled={!live || conceptBusy || !conceptLeadId} onClick={() => void onGenerateConcept()}>
+                    <button className="primary" type="button" disabled={!live || conceptBusy} onClick={() => void onGenerateConcept()}>
                       {conceptBusy ? "Directing concept…" : "Build interactive concept preview"}
                     </button>
                     <label className="row" style={{ gap: 5, alignItems: "center" }}>
@@ -4689,7 +5570,7 @@ export default function App() {
                 </div>
                 {!live && <div className="empty">Sign in to generate and review concept previews.</div>}
                 {live && (conceptProjects ?? []).length === 0 && (
-                  <div className="empty">No concepts yet. Choose a lead above and build the first interactive preview.</div>
+                  <div className="empty">No concepts yet. Choose a lead, candidate or custom brief above and build the first interactive preview.</div>
                 )}
                 <div className="fd-grid fd-grid--2">
                   {(conceptProjects ?? []).map((project) => {
@@ -4779,45 +5660,94 @@ export default function App() {
                             )}
                           </div>
                         )}
-                        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                          <button className="ghost" type="button" disabled={!live || Boolean(conceptRevisionBusy)} onClick={() => setConceptRevisionFor(conceptRevisionFor === project.id ? null : project.id)}>
-                            {conceptRevisionFor === project.id ? "Close revision" : "Revise concept"}
+                                                <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                          <button className="ghost" type="button" disabled={!live || !project.hasPreview} onClick={() => onExportConcept(project, "zip")}>
+                            Export project (.zip)
                           </button>
-                          <button className="ghost" type="button" disabled={!live || Boolean(conceptRevisionBusy)} onClick={() => void onLoadConceptRevisions(project)}>
-                            {conceptRevisionBusy === `history:${project.id}` ? "Loading history…" : "Version history"}
+                          <button className="ghost" type="button" disabled={!live || !project.hasPreview} onClick={() => onExportConcept(project, "html")}>
+                            Export HTML
                           </button>
+                          <span className="small muted">ZIP: HTML, copy, tokens, brief, QA, assets and revision snapshots.</span>
                         </div>
-                        {conceptRevisionFor === project.id && (
-                          <div className="col" style={{ gap: 6, padding: 10, borderRadius: 10, border: "1px solid rgba(11,95,255,0.22)" }}>
-                            <span className="small muted">Revision instruction (uses conversation/project memory; no invented claims or prices)</span>
-                            <textarea
-                              rows={3}
-                              value={conceptRevisionText}
-                              onChange={(event) => setConceptRevisionText(event.target.value)}
-                              placeholder="e.g. Make the hero shorter and warmer; lead with same-day emergency appointments; keep the paper palette."
-                            />
-                            <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                              <select value={conceptRevisionDirection} onChange={(event) => setConceptRevisionDirection(event.target.value)} aria-label="Revision art direction">
-                                <option value="">Keep direction</option>
-                                {(conceptSystem?.directions ?? []).map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
-                              </select>
-                              <select value={conceptRevisionMoment} onChange={(event) => setConceptRevisionMoment(event.target.value)} aria-label="Revision signature moment">
-                                <option value="">Keep signature moment</option>
-                                {(conceptSystem?.moments ?? []).map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
-                              </select>
-                              <select value={conceptRevisionTier} onChange={(event) => setConceptRevisionTier(event.target.value)} aria-label="Revision tier">
-                                <option value="">Keep tier</option>
-                                <option value="signature">Signature concept</option>
-                                <option value="flagship">Bespoke flagship</option>
-                              </select>
-                              <button className="primary" type="button" disabled={!live || Boolean(conceptRevisionBusy)} onClick={() => void onReviseConcept(project)}>
-                                {conceptRevisionBusy === `revise:${project.id}` ? "Revising…" : "Apply revision"}
-                              </button>
-                              <span className="small muted">Creates a new draft and re-requires owner approval. Never auto-shares.</span>
+                        {(() => {
+                          const feedback = (project.feedbackJson ?? {}) as Record<string, unknown>;
+                          const conversation = Array.isArray(feedback.conversation)
+                            ? (feedback.conversation as Array<Record<string, unknown>>).filter((message) => typeof message.content === "string")
+                            : [];
+                          return (
+                            <div className="col" style={{ gap: 6, padding: 10, borderRadius: 10, border: "1px solid rgba(11,95,255,0.22)" }}>
+                              <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                                <span className="kicker">Revise in chat</span>
+                                <span className="small muted">Talk to the studio about copy, mood, art direction, theme or tier. Each change snapshots the previous version.</span>
+                              </div>
+                              {conversation.length > 0 ? (
+                                <div className="col" style={{ gap: 4, maxHeight: 220, overflowY: "auto" }}>
+                                  {conversation.slice(-8).map((message, index) => {
+                                    const isUser = message.role === "user";
+                                    return (
+                                      <div
+                                        key={index}
+                                        className="small"
+                                        style={{
+                                          alignSelf: isUser ? "flex-end" : "flex-start",
+                                          maxWidth: "92%",
+                                          padding: "6px 9px",
+                                          borderRadius: 10,
+                                          background: isUser ? "rgba(11,95,255,0.12)" : "rgba(127,127,127,0.12)",
+                                          whiteSpace: "pre-wrap",
+                                        }}
+                                      >
+                                        <b>{isUser ? "You" : "Studio"}:</b> {String(message.content ?? "")}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <span className="small muted">Try: “Make it more cinematic and premium, like a film.” or “Warmer and calmer — use the organic direction.”</span>
+                              )}
+                              <textarea
+                                rows={2}
+                                value={conceptChatInputs[project.id] ?? ""}
+                                onChange={(event) => setConceptChatInputs((prev) => ({ ...prev, [project.id]: event.target.value }))}
+                                placeholder="Describe what to change… e.g. shorter hero, stronger CTA, warmer tone, switch to dark by default, show the uploaded photos more prominently."
+                                style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", resize: "vertical" }}
+                              />
+                              <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                {(conceptSystem?.revisionChat?.suggestions ?? [
+                                  "Make it feel more cinematic and premium, like a film",
+                                  "Warmer, calmer and more human",
+                                  "Sharpen the hero: shorter headline, stronger call to action",
+                                  "Switch to a bold energetic direction with product-stage energy",
+                                  "Make it flagship: full-bleed hero and richer motion",
+                                ]).slice(0, 5).map((suggestion) => (
+                                  <button
+                                    key={suggestion}
+                                    type="button"
+                                    className="copilot-chip"
+                                    onClick={() => setConceptChatInputs((prev) => ({ ...prev, [project.id]: suggestion }))}
+                                  >
+                                    {suggestion}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                                <button
+                                  className="primary"
+                                  type="button"
+                                  disabled={!live || conceptChatBusyId === project.id || !(conceptChatInputs[project.id] ?? "").trim()}
+                                  onClick={() => void onChatConcept(project)}
+                                >
+                                  {conceptChatBusyId === project.id ? "Updating concept…" : "Send to studio"}
+                                </button>
+                                <button className="ghost" type="button" disabled={!live || Boolean(conceptRevisionBusy)} onClick={() => void onLoadConceptRevisions(project)}>
+                                  {conceptRevisionBusy === `history:${project.id}` ? "Loading history." : "Version history"}
+                                </button>
+                                <span className="small muted">Creates a new unapproved draft. Never auto-shares.</span>
+                              </div>
                             </div>
-                          </div>
-                        )}
-                        {conceptRevisions[project.id] && (
+                          );
+                        })()}
+{conceptRevisions[project.id] && (
                           <div className="col" style={{ gap: 4 }}>
                             <span className="kicker">Version history</span>
                             {conceptRevisions[project.id]!.length === 0 ? (
@@ -5341,6 +6271,50 @@ export default function App() {
                     <span className="small muted">Checked {shortDate(sendingHealth.checkedAt)} · {sendingHealth.domain}</span>
                   </div>
                 )}
+                <div className="col" style={{ gap: 8, padding: "10px 12px", borderRadius: 10, border: "1px solid rgba(127,127,127,0.18)" }}>
+                  <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                    <div className="col" style={{ gap: 2 }}>
+                      <span className="kicker">Mailboxes &amp; warmup</span>
+                      <span className="small muted">Optional rotation pool of verified From addresses with per-mailbox daily caps. If the pool is empty the primary identity sends. Warmup ramps each mailbox from its start date.</span>
+                    </div>
+                    <label className="row" style={{ gap: 5, alignItems: "center" }}>
+                      <input type="checkbox" checked={sendingWarmup.enabled} onChange={(e) => setSendingWarmup({ ...sendingWarmup, enabled: e.target.checked })} />
+                      <span className="small">Warmup enabled</span>
+                    </label>
+                  </div>
+                  {sendingMailboxes.length > 0 && (
+                    <div className="col" style={{ gap: 6 }}>
+                      {sendingMailboxes.map((mailbox) => (
+                        <div key={mailbox.id} className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center", padding: "6px 8px", borderRadius: 8, background: "rgba(127,127,127,0.08)" }}>
+                          <label className="row" style={{ gap: 5, alignItems: "center" }}>
+                            <input type="checkbox" checked={mailbox.active} onChange={(e) => onUpdateMailbox(mailbox.id, { active: e.target.checked })} />
+                            <span className="small"><b>{mailbox.name}</b> &lt;{mailbox.fromEmail}&gt;</span>
+                          </label>
+                          <label className="row" style={{ gap: 4, alignItems: "center" }}>
+                            <span className="small muted">Cap</span>
+                            <input type="number" min={1} max={500} value={mailbox.dailyCap} onChange={(e) => onUpdateMailbox(mailbox.id, { dailyCap: numberOrZero(e.target.value) })} style={{ width: 64, padding: "4px 6px" }} />
+                            <span className="small muted">today {mailbox.todayUsed ?? 0}/{mailbox.todayCap ?? mailbox.dailyCap}</span>
+                          </label>
+                          <button className="ghost" type="button" onClick={() => onRemoveMailbox(mailbox.id)} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Remove</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <form className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={onAddMailbox}>
+                    <label className="col" style={{ gap: 3, minWidth: 150 }}><span className="small muted">From name</span><input value={mailboxForm.name} onChange={(e) => setMailboxForm({ ...mailboxForm, name: e.target.value })} placeholder="e.g. Tidy Touch" style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} /></label>
+                    <label className="col" style={{ gap: 3, minWidth: 190 }}><span className="small muted">From email (Resend-verified)</span><input value={mailboxForm.fromEmail} onChange={(e) => setMailboxForm({ ...mailboxForm, fromEmail: e.target.value })} placeholder="hello@yourdomain.co.ke" style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} /></label>
+                    <label className="col" style={{ gap: 3, minWidth: 170 }}><span className="small muted">Reply-to (optional)</span><input value={mailboxForm.replyTo} onChange={(e) => setMailboxForm({ ...mailboxForm, replyTo: e.target.value })} placeholder="same as From" style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} /></label>
+                    <label className="col" style={{ gap: 3, width: 86 }}><span className="small muted">Daily cap</span><input type="number" min={1} max={500} value={mailboxForm.dailyCap} onChange={(e) => setMailboxForm({ ...mailboxForm, dailyCap: numberOrZero(e.target.value) })} style={{ padding: "7px 9px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} /></label>
+                    <button className="ghost" type="submit" disabled={!live}>Add mailbox</button>
+                  </form>
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+                    <label className="col" style={{ gap: 3, width: 130 }}><span className="small muted">Warmup start</span><input type="date" value={sendingWarmup.startDate} onChange={(e) => setSendingWarmup({ ...sendingWarmup, startDate: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} /></label>
+                    <label className="col" style={{ gap: 3, width: 110 }}><span className="small muted">Start cap / day</span><input type="number" min={1} max={500} value={sendingWarmup.initialDailyCap} onChange={(e) => setSendingWarmup({ ...sendingWarmup, initialDailyCap: numberOrZero(e.target.value) })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} /></label>
+                    <label className="col" style={{ gap: 3, width: 110 }}><span className="small muted">Adds / day</span><input type="number" min={0} max={200} value={sendingWarmup.incrementPerDay} onChange={(e) => setSendingWarmup({ ...sendingWarmup, incrementPerDay: numberOrZero(e.target.value) })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} /></label>
+                    <label className="col" style={{ gap: 3, width: 110 }}><span className="small muted">Max / day</span><input type="number" min={1} max={1000} value={sendingWarmup.maxDailyCap} onChange={(e) => setSendingWarmup({ ...sendingWarmup, maxDailyCap: numberOrZero(e.target.value) })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }} /></label>
+                    <span className="small muted">Warmup and caps apply per mailbox when the autopilot or manual email send picks a sender.</span>
+                  </div>
+                </div>
                 <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                   <button className="primary" type="button" disabled={!live || sendingBusy} onClick={() => void onSaveSendingIdentity()}>
                     {sendingBusy ? "Saving…" : "Save sending identity"}

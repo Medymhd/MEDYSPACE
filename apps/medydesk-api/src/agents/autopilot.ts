@@ -20,7 +20,8 @@ import { draftFollowUp, draftOutreach, type OutreachFact, type OutreachFinding, 
 import { classifyReply, draftConversationReply, type ConversationReplyInput } from "./conversation.js";
 import { isEmailSuppressed } from "./suppression.js";
 import { emailVerificationInputForLead, screenOutreachEmail, verifyOutreachEmail } from "./emailVerification.js";
-import { appendComplianceFooter, buildFromHeader, loadSendingIdentity } from "./sendingIdentity.js";
+import { appendComplianceFooter, buildFromHeader, recordSendingUse, selectSendingSender } from "./sendingIdentity.js";
+import { reviewDraft } from "./critic.js";
 
 const log = logger({ svc: "desk-autopilot" });
 
@@ -475,8 +476,11 @@ async function deliverDraft(
   now: Date,
 ): Promise<{ ok: true; providerId: string } | { ok: false; error: string }> {
   let providerId = "";
+  let senderEmail = "";
   try {
-    const identity = await loadSendingIdentity(db, workspaceId);
+    const selected = await selectSendingSender(db, workspaceId, now);
+    if (selected.capped) return { ok: false, error: "mailbox_daily_cap" };
+    const identity = selected.identity;
     const sent = await sender.send({
       to: String(lead.email ?? ""),
       subject: draft.subject ?? "",
@@ -485,9 +489,11 @@ async function deliverDraft(
       replyTo: identity.replyTo,
     });
     providerId = sent.id;
+    senderEmail = identity.fromEmail;
   } catch (error) {
     return { ok: false, error: String((error as Error)?.message ?? error).slice(0, 300) };
   }
+  if (senderEmail) await recordSendingUse(db, workspaceId, senderEmail, now);
 
   let thread = draft.threadId
     ? await db.deskThread.findFirst({ where: { id: draft.threadId, workspaceId } })
@@ -1062,6 +1068,18 @@ export async function runAutopilot(
       agentId = "reception";
       stats.draftsGenerated += 1;
       await db.deskDraft.update({ where: { id: draft.id }, data: { subject, body, agentId } });
+      const qa = reviewDraft({
+        subject,
+        body,
+        channel: "email",
+        kind: "reply",
+        input: outreachInputFor(lead, profile, facts, playbook, persona),
+      });
+      if (!qa.ok) {
+        log.warn("autopilot reply held by QA", { leadId: lead.id, issues: qa.issues.map((issue) => issue.code).slice(0, 4) });
+        stats.pendingForHuman += 1;
+        continue;
+      }
       if (classification.escalate) {
         await db.deskLead.update({
           where: { id: lead.id },
@@ -1130,6 +1148,12 @@ export async function runAutopilot(
     agentId = "follow-up";
     stats.draftsGenerated += 1;
     await db.deskDraft.update({ where: { id: draft.id }, data: { subject, body, agentId } });
+    const qa = reviewDraft({ subject, body, channel: "email", kind: "follow_up", input: baseInput });
+    if (!qa.ok) {
+      log.warn("autopilot follow-up held by QA", { leadId: lead.id, issues: qa.issues.map((issue) => issue.code).slice(0, 4) });
+      stats.pendingForHuman += 1;
+      continue;
+    }
     const result = await deliverDraft(db, sender, workspaceId, lead, { ...draft, subject, body, agentId }, now);
     if (!result.ok) {
       log.warn("autopilot follow-up send failed", { leadId: lead.id, error: result.error });
@@ -1210,6 +1234,7 @@ export async function runAutopilot(
       const input = outreachInputFor(lead, profile, facts, playbook, persona);
       const drafted = await draftOutreach(input);
       stats.draftsGenerated += 1;
+      const qa = reviewDraft({ subject: drafted.subject, body: drafted.body, channel: "email", kind: "new", input });
       const draft = await db.deskDraft.create({
         data: {
           workspaceId,
@@ -1222,6 +1247,11 @@ export async function runAutopilot(
           status: "pending",
         },
       });
+      if (!qa.ok) {
+        log.warn("autopilot cold outreach held by QA", { leadId: lead.id, issues: qa.issues.map((issue) => issue.code).slice(0, 4) });
+        stats.pendingForHuman += 1;
+        continue;
+      }
       const result = await deliverDraft(
         db,
         sender,
