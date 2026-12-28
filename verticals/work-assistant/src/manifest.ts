@@ -9,7 +9,7 @@ import type { VerticalManifest } from "@app/contracts";
 export const workManifest: VerticalManifest = {
   id: "work",
   version: "0.1.0",
-  displayName: "MEDYSPACE Work",
+  displayName: "VELARI Work",
   requiredCapabilities: ["chat", "structured_output", "streaming", "vision", "embeddings"],
   requiredPermissions: ["screen_capture", "credential_storage"],
   routes: [

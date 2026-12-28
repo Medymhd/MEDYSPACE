@@ -1,4 +1,4 @@
-// MEDYSPACE platform schema (Velari + Interview Intelligence + Work/Research).
+// VELARI platform schema (Interview Intelligence + Work/Research).
 // The separate MEDYSPACE Desk product owns its own database schema in the MEDYSPACE-DESK repo.
 // UUID PKs, UTC timestamps, tenant (workspace_id) scoping on owned records.
 
@@ -384,71 +384,3 @@ model AnswerCacheEntry {
   @@index([workspaceId, createdAt])
   @@map("answer_cache_entries")
 }
-
-// ── MEDYSPACE Desk ────────────────────────────────────────────────────────
-// A digital front office: leads, conversations, drafts awaiting approval and
-// outbound sequences. Every record is workspace-scoped. Nothing here sends by
-// itself — drafts move to a channel adapter only when a human approves them
-// and the channel is actually connected.
-
-
-
-
-
-/// Closing workflow: scope confirmation, quote/contract documents, client portal
-/// token for secure asset uploads and e-signature, plus payment instructions.
-
-
-/// Social publishing. One account per platform per workspace, one post that
-/// can target several platforms. Publishing is always explicit: draft ->
-/// pending_approval -> approved/scheduled -> published, with per-platform
-/// results kept so a partial failure is visible instead of silent.
-
-
-/// Company memory. Facts the agents are allowed to state, in their own words:
-/// services, proof, pricing rules, voice rules. The seed rows are truthful by
-/// construction and the unique key makes seeding idempotent.
-
-/// Daily notes, the short log a heartbeat agent writes and the next plan reads.
-
-/// Recon Cards imported from the passive recon worker. One row per card per
-/// workspace, with the score components lifted out for fast sorting and the
-/// full evidence-bearing card kept in cardJson for grounded outreach.
-
-/// Per-workspace business profile. This is the source of truth for every
-/// outbound message, offer, signature and score weight — never hard-coded in
-/// the platform prompts.
-
-/// A workspace's go-to-market playbook: segments, discovery sources, screening
-/// probes, findings→offer mapping, qualification fields and scoring weights.
-
-/// Workspace-wide email suppression from Resend bounces/complaints/failures.
-/// Bad addresses never get another automatic or manual draft.
-
-/// Workspace-scoped autopilot policy for Desk outreach and replies.
-/// Nothing auto-sends while mode is "manual" (the default). In "canary" only
-/// the small canary caps auto-send; in "autopilot" the daily caps apply.
-
-/// Concept Studio model scoreboard. Scores are workspace-scoped and measured
-/// per task class; routing picks the highest UI/UX score above reliability and
-/// accessibility minimums from available providers.
-
-/// Automated AI provider discovery registry (global ecosystem catalogue).
-
-/// Provider-specific model endpoint (same underlying model can exist at many providers).
-
-
-/// One benchmark execution/result for a provider endpoint and task suite.
-
-/// Category-specific ranking with confidence bounds and eligibility gates.
-
-/// Client-supplied visual assets for concept previews (validated + optimised).
-
-/// A project-memory concept for a lead/client. Stores the storyboard, art
-/// direction, model routing, similarity/differentiation notes, QA and the
-/// generated preview HTML. Concepts never auto-send; owner approval is stored
-/// separately from sharing.
-
-/// Immutable snapshot of a concept project before a revision/restore.
-
-/// Progress of the daily screening queue shown in the Desk.
