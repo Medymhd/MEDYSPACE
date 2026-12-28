@@ -171,8 +171,8 @@ test("arrival page renders an animated route, real photos, compiled script and a
   assert.match(html, /Waiyaki Way/);
   assert.match(html, /Turn right onto Mpaka Road/);
   assert.match(html, /OpenStreetMap contributors/);
-  assert.match(html, /media\/asset_entrance/);
-  assert.match(html, /media\/asset_in_2/);
+  assert.match(html, /\/visit\/visit_demo12345\/media\/asset_entrance/);
+  assert.match(html, /\/visit\/visit_demo12345\/media\/asset_in_2/);
   assert.match(html, /https:\/\/www\.google\.com\/maps\/dir\//);
   assert.match(html, /https:\/\/wa\.me\/254700000001/);
   assert.ok(!/<script[^>]+src=/i.test(html));

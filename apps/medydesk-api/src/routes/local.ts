@@ -362,8 +362,8 @@ export function localRoutes(app: FastifyInstance, db: PrismaClient): void {
         ...next,
         template: template.key,
         category: next.category || seed.category || "",
-        tagline: seed.tagline,
-        about: seed.about,
+        tagline: cleanText(body.tagline, 240) || seed.tagline,
+        about: cleanText(body.about, 1200) || seed.about,
         hours: seed.hours,
         services: seed.services.map((s, index) => ({
           id: `svc_${template.key}_${index + 1}`,

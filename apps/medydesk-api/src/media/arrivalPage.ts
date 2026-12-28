@@ -83,7 +83,8 @@ export function buildArrivalPageHtml(project: ArrivalProject, mediaInfo: Arrival
   const logo = project.logoAssetId ? byId.get(project.logoAssetId) : null;
   const video = project.videoAssetId ? byId.get(project.videoAssetId) : null;
   const interiors = project.interiorAssetIds.map((id) => byId.get(id)).filter((item): item is ArrivalMediaInfo => Boolean(item));
-  const mediaUrl = (id: string) => `media/${encodeURIComponent(id)}`;
+  const mediaBase = `/visit/${encodeURIComponent(project.token)}/media/`;
+  const mediaUrl = (id: string) => `${mediaBase}${encodeURIComponent(id)}`;
   const distanceLabel = route ? formatDistance(route.distanceMeters) : "";
   const durationLabel = route ? formatDuration(route.durationSeconds) : "";
   const steps = route?.steps.filter((step) => step.name || /arrive|roundabout|turn/i.test(step.instruction)).slice(0, 12) ?? [];
