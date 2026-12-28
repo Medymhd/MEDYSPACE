@@ -460,7 +460,7 @@ export async function computeGrowthCheckup(db: PrismaClient, workspaceId: string
     metrics,
     history,
     computedAt: new Date().toISOString(),
-    note: "Growth Score is computed from your real workspace data — no invented benchmarks. Fix the highest-priority actions to move it.",
+    note: "Your Growth Score is based on your profile, presence, visibility, customer activity and reviews. Follow the priority actions to improve it.",
   };
 }
 

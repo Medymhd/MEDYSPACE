@@ -394,10 +394,12 @@ export async function mergeTruthFromLocal(db: PrismaClient, workspaceId: string,
   });
 }
 
+const DAY_LABELS: Record<DayKey, string> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+
 export function truthHoursSummary(truth: Pick<BusinessTruth, "hours">): string {
   return DAY_KEYS.map((day) => {
     const entry = truth.hours[day];
-    return `${day}: ${!entry || entry.closed ? "closed" : `${entry.open}-${entry.close}`}`;
+    return `${DAY_LABELS[day]} ${!entry || entry.closed ? "Closed" : `${entry.open}-${entry.close}`}`;
   }).join(", ");
 }
 

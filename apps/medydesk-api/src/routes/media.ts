@@ -355,7 +355,7 @@ export function mediaRoutes(app: FastifyInstance, db: PrismaClient): void {
         { key: "text_to_image", label: "Text → image", kind: "image" },
         { key: "text_to_video", label: "Text → video", kind: "video" },
       ],
-      note: "BYOK keys are encrypted server-side and never returned. Media generation runs on your own provider account; nothing is generated automatically.",
+      note: "Your provider keys are stored securely and never shown again. Media is generated on your own provider account only when you ask.",
     });
   });
 
@@ -378,7 +378,7 @@ export function mediaRoutes(app: FastifyInstance, db: PrismaClient): void {
         baseUrl: str(body.baseUrl, 500) || null,
       });
       const providers = await listMediaProviders(db, workspaceId);
-      return reply.status(201).send({ connection, providers, note: "Media provider key sealed and saved. It is never returned again." });
+      return reply.status(201).send({ connection, providers, note: "Provider key saved securely." });
     } catch (error) {
       const err = error as Error & { statusCode?: number; hint?: string };
       return reply.status(err.statusCode ?? 500).send({ error: err.message, ...(err.hint ? { hint: err.hint } : {}) });
@@ -504,7 +504,7 @@ export function mediaRoutes(app: FastifyInstance, db: PrismaClient): void {
     }
     const connection = await getActiveMediaConnection(db, workspaceId, providerId);
     if (!connection) {
-      return reply.status(409).send({ error: "media_provider_not_connected", hint: `Add your ${def.label} key in Media Studio → Providers (BYOK). Keys are encrypted and never returned.` });
+      return reply.status(409).send({ error: "media_provider_not_connected", hint: `Add your ${def.label} key in Media Studio → Providers to start generating.` });
     }
     const model = str(body.model, 200) || connection.modelId || def.defaultModel;
     if (!model) {
@@ -589,10 +589,10 @@ export function mediaRoutes(app: FastifyInstance, db: PrismaClient): void {
     return reply.status(201).send({
       ...response,
       note: job.status === "completed"
-        ? "Generated media saved to your shared library. Use it in Concept Studio, Social Studio and ads."
+        ? "Saved to your shared library. Use it in Concept Studio, Social Studio and ads."
         : job.status === "running"
-          ? "Provider is still rendering. Check status in a few moments — this page never blocks your bill or auto-retries a paid call."
-          : "The provider did not produce media. Read the error, check your model id/key and try again.",
+          ? "Still rendering. Check again in a few moments."
+          : "The provider didn't return media. Check your model and key, then try again.",
     });
   });
 
@@ -605,20 +605,20 @@ export function mediaRoutes(app: FastifyInstance, db: PrismaClient): void {
     const job = jobs.find((item) => item.id === id);
     if (!job) return reply.status(404).send({ error: "job_not_found" });
     if (job.status === "completed" || job.status === "failed") {
-      return reply.send({ ...(await publicJobWithAsset(db, workspaceId, job)), note: "Job already finished." });
+      return reply.send({ ...(await publicJobWithAsset(db, workspaceId, job)), note: "Generation already finished." });
     }
     if (!job.handle) {
       job.status = "failed";
       job.error = "missing_provider_handle";
       await updateJob(db, workspaceId, job);
-      return reply.send({ ...(await publicJobWithAsset(db, workspaceId, job)), note: "Job failed: missing provider handle." });
+      return reply.send({ ...(await publicJobWithAsset(db, workspaceId, job)), note: "Generation couldn't finish. Please try again." });
     }
     const connection = await getActiveMediaConnection(db, workspaceId, job.provider);
     if (!connection) {
       job.status = "failed";
       job.error = "media_provider_disconnected";
       await updateJob(db, workspaceId, job);
-      return reply.send({ ...(await publicJobWithAsset(db, workspaceId, job)), note: "The provider key was removed while this job was running." });
+      return reply.send({ ...(await publicJobWithAsset(db, workspaceId, job)), note: "Generation stopped because the provider key was removed." });
     }
     const polled = await pollProviderTask({
       apiKey: connection.apiKey,
@@ -643,7 +643,7 @@ export function mediaRoutes(app: FastifyInstance, db: PrismaClient): void {
     await updateJob(db, workspaceId, job);
     return reply.send({
       ...(await publicJobWithAsset(db, workspaceId, job)),
-      note: job.status === "completed" ? "Generation complete — media saved to your library." : job.status === "failed" ? "Generation failed. Nothing is retried automatically." : "Still rendering at the provider. Check again in a few seconds.",
+      note: job.status === "completed" ? "Generation complete — saved to your library." : job.status === "failed" ? "Generation failed. Nothing is retried automatically." : "Still rendering. Check again in a few seconds.",
     });
   });
 
@@ -742,7 +742,7 @@ export function mediaRoutes(app: FastifyInstance, db: PrismaClient): void {
     return reply.status(201).send({
       cards: created,
       job: publicMediaJob(job),
-      note: `Created ${created.length} offer card${created.length === 1 ? "" : "s"} locally with your real photo and text. Saved to the shared library for Concept Studio, Social Studio and ads.`,
+      note: `Created ${created.length} offer card${created.length === 1 ? "" : "s"} with your photo and wording. Saved to your library for Concept Studio, Social Studio and ads.`,
     });
   });
 

@@ -396,7 +396,7 @@ export function socialStudioRoutes(app: FastifyInstance, db: PrismaClient): void
       return reply.status(503).send({
         error: "oauth_not_configured",
         missing: config.missing,
-        hint: `Add ${config.missing.join(" and ")} to the API environment, then redeploy. You can still connect with a manual token or publish manually.`,
+        hint: "Social connection isn't available right now. You can still add a manual token or publish manually.",
       });
     }
     const state = signOAuthState({ workspaceId, userId: userIdOf(req), platform: config.platform });
@@ -442,7 +442,7 @@ export function socialStudioRoutes(app: FastifyInstance, db: PrismaClient): void
         void pushWorkspaceNotification(db, verified.workspaceId, {
           kind: "social_connected",
           title: "Facebook / Instagram connected",
-          detail: `${connected} account${connected === 1 ? "" : "s"} connected via OAuth.`,
+          detail: `${connected} account${connected === 1 ? "" : "s"} connected.`,
           href: "social",
         });
         return reply.redirect(socialReturnUrl({ social: "connected", platform: "meta", accounts: String(connected) }));
@@ -456,7 +456,7 @@ export function socialStudioRoutes(app: FastifyInstance, db: PrismaClient): void
       void pushWorkspaceNotification(db, verified.workspaceId, {
         kind: "social_connected",
         title: "TikTok connected",
-        detail: `@${user.username} connected via OAuth.`,
+        detail: `@${user.username} connected.`,
         href: "social",
       });
       return reply.redirect(socialReturnUrl({ social: "connected", platform: "tiktok", accounts: "1" }));
