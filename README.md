@@ -6,7 +6,9 @@ Brand is configured in one place: `packages/brand/src/index.ts`. Change the valu
 
 ## Architecture
 
-- `apps/desktop` — Tauri 2 + React shell: native dual-channel audio (CPAL mic + WASAPI dual-endpoint loopback), stealth layer, capture-excluded overlay, cropper, browser-capture companion
+> **MEDYSPACE Desk** — the Growth OS for local businesses (PWA, API and its own PostgreSQL database) — is a separate product in its own repository: **[Medymhd/MEDYSPACE-DESK](https://github.com/Medymhd/MEDYSPACE-DESK)**. This repository is the Velari core platform (Interview Intelligence + Work/Research verticals) and owns no Desk code, Desk routes or Desk database tables.
+
+- `apps/desktop` - Tauri 2 + React shell: native dual-channel audio (CPAL mic + WASAPI dual-endpoint loopback), stealth layer, capture-excluded overlay, cropper, browser-capture companion
 - `apps/web` — companion admin console + Studio authoring (same API)
 - `apps/api` — Fastify + Prisma (Postgres + pgvector), WebSocket realtime (per-channel STT, single-flight coaching), STT relay, vision/OCR route, vector recall, session prep materials
 - `apps/worker` — BullMQ retention and post-session summaries (Redis)
@@ -96,7 +98,7 @@ The pgvector extension is created automatically (the compose image is `pgvector/
 
 ```sh
 pnpm install
-pnpm build        # 25/25 turbo tasks
+pnpm build        # all workspace packages
 pnpm dev:api      # http://localhost:8787  (health: /health) — auto-loads .env
 pnpm dev:desktop  # Tauri dev window
 pnpm dev:web      # admin console + Studio
@@ -163,7 +165,7 @@ Three verticals ship on one binary:
 - **MEDYSPACE Work** — persisted task lifecycle (Prisma), policy-gated browser automation with approval/auto-approve and durable run history, annotation service with Krippendorff's alpha agreement metrics, coding review, Studio authoring in the web console, agent runner with kill switch.
 - **MEDYSPACE Copilot** — durable conversational research chat (Postgres-backed threads that survive restarts, markdown-rendered answers, workspace-scoped history; user-facing name, stable `research` id).
 
-Infrastructure: multi-rung STT chain, provider router + circuit breakers + task-scoped model profiles + Retry-After-aware rate-limit penalties, tolerant answer cache, BYOK vault (AES-256-GCM), pgvector hybrid recall, vision/OCR, TTS, integration APIs, signed NSIS installer, 25/25 build, 33 interview-vertical + 12 answer-cache + 12 work + 35 ai-runtime tests + 24 cargo tests, CI pipeline.
+Infrastructure: multi-rung STT chain, provider router + circuit breakers + task-scoped model profiles + Retry-After-aware rate-limit penalties, tolerant answer cache, BYOK vault (AES-256-GCM), pgvector hybrid recall, vision/OCR, TTS, integration APIs, signed NSIS installer, full workspace build, 33 interview-vertical + 12 answer-cache + 12 work + 35 ai-runtime tests + 24 cargo tests, CI pipeline.
 
 ## License
 
