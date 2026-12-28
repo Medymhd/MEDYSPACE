@@ -17,6 +17,9 @@ import {
   draftProfileFromWebsite,
   draftSocialPost,
   findProspects,
+  getDeskAnalytics,
+  getSendingIdentity,
+  saveSendingIdentity,
   generateConceptProject,
   generateContract,
   generateQuotation,
@@ -92,6 +95,8 @@ import {
   type ConceptProject,
   type ConceptRevision,
   type ConceptSystemInfo,
+  type DeskAnalytics,
+  type DomainHealthInfo,
   type Draft,
   type ModelIntelligenceOverview,
   type Lead,
@@ -101,6 +106,7 @@ import {
   type ReconCardSort,
   type ReconCardSummary,
   type ReconQueueInfo,
+  type SendingIdentityInfo,
   type SocialAccount,
   type SocialPost,
   type Thread,
@@ -793,6 +799,12 @@ export default function App() {
   const [autopilot, setAutopilot] = useState<AutopilotActivity | null>(null);
   const [autopilotForm, setAutopilotForm] = useState<AutopilotPolicy | null>(null);
   const [autopilotBusy, setAutopilotBusy] = useState(false);
+  const [analytics, setAnalytics] = useState<DeskAnalytics | null>(null);
+  const [sendingIdentity, setSendingIdentity] = useState<SendingIdentityInfo | null>(null);
+  const [sendingHealth, setSendingHealth] = useState<DomainHealthInfo | null>(null);
+  const [sendingForm, setSendingForm] = useState({ fromName: "", fromEmail: "", replyTo: "", physicalAddress: "", sendingDomain: "" });
+  const [sendingBusy, setSendingBusy] = useState(false);
+  const [sendingMessage, setSendingMessage] = useState<string | null>(null);
   const [providerConnections, setProviderConnections] = useState<ProviderConnectionInfo[] | null>(null);
   const [byokProvider, setByokProvider] = useState("groq");
   const [byokSecret, setByokSecret] = useState("");
@@ -888,7 +900,7 @@ export default function App() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
     try {
-      const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi] = await Promise.all([
+      const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an] = await Promise.all([
         listLeads(),
         listThreads(),
         listDrafts(),
@@ -908,8 +920,10 @@ export default function App() {
         listConceptProjects(),
         listConceptAssets(),
         getModelIntelligenceOverview({ limit: 100 }),
+        getSendingIdentity(),
+        getDeskAnalytics(),
       ]);
-      const allFailed = [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi].every((value) => value == null);
+      const allFailed = [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an].every((value) => value == null);
       if (allFailed) {
         const ready = await checkApiReady();
         setApiOutage({
@@ -959,6 +973,18 @@ export default function App() {
       }
       setPlaybooks(pb);
       setTemplates(pt);
+      setAnalytics(an);
+      if (si) {
+        setSendingIdentity(si.identity);
+        setSendingHealth(si.health);
+        setSendingForm({
+          fromName: si.identity.fromName,
+          fromEmail: si.identity.fromEmail,
+          replyTo: si.identity.replyTo,
+          physicalAddress: si.identity.physicalAddress,
+          sendingDomain: si.identity.sendingDomain,
+        });
+      }
     } finally {
       setLoading(false);
     }
@@ -1832,6 +1858,31 @@ export default function App() {
         ? "Autopilot saved in manual mode. Every draft still waits for your approval."
         : `Autopilot saved in ${saved.mode} mode. Eligible outreach and replies can now send within the policy limits.`,
     );
+  }
+
+  async function onSaveSendingIdentity() {
+    if (!apiEnabled() || !getToken()) {
+      setSendingMessage("Sign in to save sending settings.");
+      return;
+    }
+    setSendingBusy(true);
+    setSendingMessage(null);
+    const saved = await saveSendingIdentity(sendingForm);
+    setSendingBusy(false);
+    if (!saved) {
+      setSendingMessage("Could not save the sending identity. Check the connection and try again.");
+      return;
+    }
+    setSendingIdentity(saved.identity);
+    setSendingHealth(saved.health);
+    setSendingForm({
+      fromName: saved.identity.fromName,
+      fromEmail: saved.identity.fromEmail,
+      replyTo: saved.identity.replyTo,
+      physicalAddress: saved.identity.physicalAddress,
+      sendingDomain: saved.identity.sendingDomain,
+    });
+    setSendingMessage("Sending identity saved. Domain health refreshed.");
   }
 
   async function onResumeAutopilot(lead: Lead) {
@@ -3855,20 +3906,97 @@ export default function App() {
             <section className="col">
               <div className="page-header">
                 <div className="titles">
-                  <span className="kicker">Campaigns</span>
-                  <h2>One sequence, many conversations.</h2>
+                  <span className="kicker">Campaigns &amp; analytics</span>
+                  <h2>What is reaching people — and what is landing.</h2>
+                </div>
+                <div className="actions">
+                  <button className="primary" type="button" onClick={() => setScreen("candidates")}>Find prospects</button>
                 </div>
               </div>
+
+              {!analytics && (
+                <div className="card"><div className="empty">Sign in to load campaign analytics.</div></div>
+              )}
+
+              {analytics && (
+                <>
+                  <div className="fd-grid">
+                    <div className="card stat"><span className="label">Leads</span><span className="value">{analytics.leads.total}</span><span className="small muted">{analytics.leads.contacted} contacted</span></div>
+                    <div className="card stat"><span className="label">Sent</span><span className="value">{analytics.drafts.sent}</span><span className="small muted">{analytics.drafts.autoSent} auto-sent</span></div>
+                    <div className="card stat"><span className="label">Delivered</span><span className="value">{analytics.rates.deliveryRatePct}%</span><span className="small muted">{analytics.drafts.delivered} delivered</span></div>
+                    <div className="card stat"><span className="label">Replies</span><span className="value">{analytics.leads.replied}</span><span className="small muted">{analytics.rates.replyRatePct}% of sent</span></div>
+                    <div className="card stat"><span className="label">Meetings</span><span className="value">{analytics.leads.meetings}</span><span className="small muted">{analytics.rates.positiveReplyRatePct}% of sent</span></div>
+                    <div className="card stat"><span className="label">Bounced</span><span className="value">{analytics.rates.bounceRatePct}%</span><span className="small muted">{analytics.drafts.bounced} of {analytics.drafts.sent}</span></div>
+                  </div>
+
+                  <div className="fd-split">
+                    <div className="card col" style={{ gap: 10 }}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                        <div className="col" style={{ gap: 3 }}>
+                          <span className="kicker">Deliverability</span>
+                          <b>{analytics.deliverability.label}</b>
+                        </div>
+                        <Pill tone={analytics.deliverability.status === "healthy" ? "good" : analytics.deliverability.status === "watch" ? "warn" : analytics.deliverability.status === "critical" ? "warn" : "neutral"}>
+                          {analytics.deliverability.status.replace("_", " ")}
+                        </Pill>
+                      </div>
+                      <span className="small muted">{analytics.deliverability.recommendation}</span>
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <Pill tone="neutral">Approval rate {analytics.rates.approvalRatePct}%</Pill>
+                        <Pill tone="neutral">Meeting rate {analytics.rates.meetingRatePct}%</Pill>
+                        <Pill tone="neutral">Pending {analytics.drafts.pending}</Pill>
+                        <Pill tone="neutral">Delayed {analytics.drafts.delayed}</Pill>
+                        <Pill tone="neutral">Failed {analytics.drafts.failed}</Pill>
+                      </div>
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <button className="ghost" type="button" onClick={() => setScreen("settings")}>Sending settings</button>
+                        <button className="ghost" type="button" onClick={() => setScreen("approvals")}>Review drafts</button>
+                      </div>
+                    </div>
+
+                    <div className="card col" style={{ gap: 8 }}>
+                      <span className="kicker">Last 14 days</span>
+                      <div className="analytics-bars">
+                        {analytics.daily.map((day) => {
+                          const max = Math.max(1, ...analytics.daily.map((d) => d.sent));
+                          return (
+                            <div className="analytics-day" key={day.date} title={`${day.date}: ${day.sent} sent · ${day.delivered} delivered · ${day.bounced} bounced`}>
+                              <span className="analytics-bar"><i style={{ height: `${Math.max(4, Math.round((day.sent / max) * 100))}%` }} /></span>
+                              <span>{day.date.slice(8)}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <span className="small muted">Daily new + follow-up sends. Bounce count included in tooltip.</span>
+                    </div>
+                  </div>
+
+                  <div className="card col" style={{ gap: 8 }}>
+                    <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                      <div className="col" style={{ gap: 2 }}>
+                        <span className="kicker">Draft mix</span>
+                        <b>New outreach · follow-ups · replies</b>
+                      </div>
+                      <Pill tone="neutral">{analytics.inbox.needsReply} thread{analytics.inbox.needsReply === 1 ? "" : "s"} need reply</Pill>
+                    </div>
+                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <Pill tone="info">New {analytics.drafts.byKind.new}</Pill>
+                      <Pill tone="neutral">Follow-ups {analytics.drafts.byKind.follow_up}</Pill>
+                      <Pill tone="good">Replies {analytics.drafts.byKind.reply}</Pill>
+                      <Pill tone="neutral">Rejected {analytics.drafts.rejected}</Pill>
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div className="card col">
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <div className="col" style={{ gap: 2 }}>
-                    <b>Salon presence — Westlands</b>
-                    <span className="small muted">email first · WhatsApp after reply</span>
+                    <b>Outreach sequence</b>
+                    <span className="small muted">Follow-ups 3, 7 and 14 days after the previous send; replies interrupt the sequence.</span>
                   </div>
-                  <Pill tone="good">Running</Pill>
+                  <Pill tone="good">Active</Pill>
                 </div>
-
                 <div className="fd-sequence">
                   {SEQUENCE.map((step) => (
                     <div className="fd-step" key={step.day}>
@@ -5167,6 +5295,59 @@ export default function App() {
                 <div className="titles">
                   <span className="kicker">Settings</span>
                   <h2>The voice and the channels.</h2>
+                </div>
+              </div>
+
+              <div className="card col" style={{ gap: 12 }}>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
+                  <div className="col" style={{ gap: 3 }}>
+                    <span className="kicker">Sending identity &amp; domain health</span>
+                    <b>Who your emails come from</b>
+                    <span className="small muted">
+                      Used for outbound email from this workspace. A custom From address must be on a domain verified in Resend. SPF, DKIM, DMARC and MX are checked live for the sending domain.
+                    </span>
+                  </div>
+                  <Pill tone={sendingHealth?.health === "healthy" ? "good" : sendingHealth?.health === "watch" ? "warn" : "neutral"}>
+                    {sendingHealth ? `${sendingHealth.score}/100 · ${sendingHealth.health}` : "Checking domain"}
+                  </Pill>
+                </div>
+                <div className="row" style={{ gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+                  {([
+                    ["fromName", "From name", "e.g. MEDYSPACE"],
+                    ["fromEmail", "From address (Resend-verified)", "hello@yourdomain.co.ke"],
+                    ["replyTo", "Reply-to address", "hello@yourdomain.co.ke"],
+                    ["sendingDomain", "Sending domain", "yourdomain.co.ke"],
+                    ["physicalAddress", "Postal / business address (optional)", "Street, town"],
+                  ] as const).map(([key, label, placeholder]) => (
+                    <label key={key} className="col" style={{ gap: 4, minWidth: key === "physicalAddress" ? 220 : 170, flex: key === "physicalAddress" ? 1 : undefined }}>
+                      <span className="small muted">{label}</span>
+                      <input
+                        value={sendingForm[key]}
+                        onChange={(event) => setSendingForm({ ...sendingForm, [key]: event.target.value })}
+                        placeholder={placeholder}
+                        autoComplete="off"
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
+                      />
+                    </label>
+                  ))}
+                </div>
+                {sendingHealth && (
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    {(["spf", "dkim", "dmarc", "mx"] as const).map((key) => (
+                      <Pill key={key} tone={sendingHealth[key].status === "pass" ? "good" : "warn"}>
+                        {key.toUpperCase()} · {sendingHealth[key].status}
+                      </Pill>
+                    ))}
+                    <span className="small muted">Checked {shortDate(sendingHealth.checkedAt)} · {sendingHealth.domain}</span>
+                  </div>
+                )}
+                <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <button className="primary" type="button" disabled={!live || sendingBusy} onClick={() => void onSaveSendingIdentity()}>
+                    {sendingBusy ? "Saving…" : "Save sending identity"}
+                  </button>
+                  {sendingMessage && <span className="small muted">{sendingMessage}</span>}
+                  {!live && <span className="small muted">Sign in to edit sending settings.</span>}
+                  {sendingIdentity?.fromEmail && <span className="small muted">Current: {sendingIdentity.fromName} &lt;{sendingIdentity.fromEmail}&gt;</span>}
                 </div>
               </div>
 

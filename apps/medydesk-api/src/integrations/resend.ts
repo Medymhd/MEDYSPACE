@@ -8,6 +8,7 @@ export interface OutboundEmail {
   to: string;
   subject: string;
   text: string;
+  from?: string;
   replyTo?: string;
   headers?: Record<string, string>;
 }
@@ -31,7 +32,7 @@ export function resendSender(apiKey: string, from: string, defaultReplyTo?: stri
           "content-type": "application/json",
         },
         body: JSON.stringify({
-          from,
+          from: input.from ?? from,
           to: [input.to],
           subject: input.subject,
           text: input.text,

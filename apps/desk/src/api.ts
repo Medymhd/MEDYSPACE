@@ -1657,3 +1657,54 @@ export async function deleteProviderConnection(id: string): Promise<boolean> {
     return false;
   }
 }
+
+
+export interface SendingIdentityInfo {
+  fromName: string;
+  fromEmail: string;
+  replyTo: string;
+  physicalAddress: string;
+  sendingDomain: string;
+}
+
+export interface DomainHealthCheckInfo {
+  status: "pass" | "missing";
+  value: string;
+}
+
+export interface DomainHealthInfo {
+  domain: string;
+  spf: DomainHealthCheckInfo;
+  dkim: DomainHealthCheckInfo;
+  dmarc: DomainHealthCheckInfo & { policy?: string };
+  mx: DomainHealthCheckInfo;
+  score: number;
+  health: "healthy" | "watch" | "missing";
+  checkedAt: string;
+}
+
+export async function getSendingIdentity(): Promise<{ identity: SendingIdentityInfo; health: DomainHealthInfo } | null> {
+  return request(`/v1/workspaces/${encodeURIComponent(ws())}/sending`);
+}
+
+export async function saveSendingIdentity(patch: Partial<SendingIdentityInfo>): Promise<{ identity: SendingIdentityInfo; health: DomainHealthInfo } | null> {
+  return request(`/v1/workspaces/${encodeURIComponent(ws())}/sending`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export interface DeskAnalytics {
+  leads: { total: number; byStage: Record<string, number>; contacted: number; replied: number; meetings: number; won: number; bounced: number; optOut: number; demoted: number };
+  drafts: { total: number; pending: number; approved: number; sent: number; rejected: number; autoSent: number; delivered: number; bounced: number; delayed: number; failed: number; byKind: { new: number; follow_up: number; reply: number } };
+  inbox: { threads: number; needsReply: number };
+  rates: { deliveryRatePct: number; bounceRatePct: number; replyRatePct: number; positiveReplyRatePct: number; meetingRatePct: number; approvalRatePct: number };
+  deliverability: { status: "not_started" | "healthy" | "watch" | "critical"; label: string; recommendation: string };
+  daily: Array<{ date: string; sent: number; delivered: number; bounced: number }>;
+  generatedAt: string;
+}
+
+export async function getDeskAnalytics(): Promise<DeskAnalytics | null> {
+  const data = await request<{ analytics: DeskAnalytics }>(`/v1/desk/analytics?workspaceId=${encodeURIComponent(ws())}`);
+  return data?.analytics ?? null;
+}

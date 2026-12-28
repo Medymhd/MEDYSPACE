@@ -381,6 +381,45 @@ html[data-theme="dark"] .page-header .kicker {
   text-align: left;
 }
 
+/* Campaigns 14-day send chart */
+.analytics-bars {
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, 1fr));
+  align-items: end;
+  gap: 5px;
+  height: 120px;
+  padding-top: 8px;
+}
+
+.analytics-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  min-width: 0;
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.analytics-bar {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  flex: 1;
+  min-height: 4px;
+  border-radius: 5px;
+  background: var(--hover);
+  overflow: hidden;
+}
+
+.analytics-bar i {
+  display: block;
+  width: 100%;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #6c9bff, #1f4fd8);
+}
+
 /* Today command centre */
 .today-grid {
   display: grid;
