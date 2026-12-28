@@ -7,6 +7,7 @@ import "./theme.css";
 import "./premium.css";
 import "./onboarding.css";
 import "./polish.css";
+import "./growth.css";
 
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {

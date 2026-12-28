@@ -76,6 +76,11 @@ export function apiEnabled(): boolean {
   return Boolean(API_URL);
 }
 
+/** Base API origin for building public links and binary downloads. */
+export function apiUrl(): string {
+  return API_URL;
+}
+
 export function getToken(): string | null {
   try {
     return localStorage.getItem(TOKEN_KEY);
@@ -1017,6 +1022,7 @@ export interface ConceptProject {
   approvedAt?: string | null;
   approvedBy?: string | null;
   briefJson?: Record<string, unknown>;
+  copyJson?: Record<string, unknown>;
   tokensJson?: Record<string, unknown>;
   modelRoutingJson?: Record<string, unknown>;
   memoryJson?: Record<string, unknown>;
@@ -1028,6 +1034,13 @@ export interface ConceptProject {
   hasPreview?: boolean;
   shareLinkActive?: boolean;
   shareLinkExpiresAt?: string | null;
+  site?: {
+    slug: string;
+    status: "live" | "unpublished";
+    publishedAt?: string | null;
+    updatedAt?: string | null;
+    url?: string | null;
+  } | null;
 }
 
 export interface ConceptRevision {

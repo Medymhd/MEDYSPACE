@@ -3,6 +3,7 @@ import { APP_NAME } from "brand";
 import Onboarding from "./Onboarding";
 import {
   apiEnabled,
+  apiUrl,
   approveConceptProject,
   checkApiReady,
   approveSocialPost,
@@ -135,8 +136,69 @@ import {
   type WorkspaceFact,
   type WorkspaceNote,
 } from "./api";
+import {
+  addSocialInboxMessage,
+  addSocialReview,
+  addSuppression,
+  composeSocialDraft,
+  convertSocialInboxToLead,
+  createAdCampaign,
+  createConceptSocialPosts,
+  createLocalBooking,
+  createLocalTask,
+  createReviewRequest,
+  deleteLocalTask,
+  deleteSocialMedia,
+  deleteSuppression,
+  disconnectSocialAccount,
+  downloadWorkspaceExport,
+  draftFromPlanItem,
+  draftSocialInboxReply,
+  draftSocialReviewReply,
+  generateSocialPlan,
+  getBookingReminder,
+  getLocalOverview,
+  getRebookMessage,
+  getSocialStudio,
+  importLeadsCsv,
+  listSuppressions,
+  localQuickReply,
+  publishConceptSite,
+  pushAdCampaign,
+  saveAdsSettings,
+  saveLocalConfig,
+  startSocialOAuth,
+  unpublishConceptSite,
+  updateAdCampaign,
+  updateConceptCopy,
+  updateLocalBooking,
+  updateLocalCustomer,
+  updateLocalTask,
+  updateReviewRequest,
+  updateSocialInboxItem,
+  updateSocialPlanItem,
+  updateSocialReview,
+  uploadSocialMedia,
+  type AdCampaignInfo,
+  type LeadImportResult,
+  type LocalBookingInfo,
+  type LocalConfigInfo,
+  type LocalCustomerInfo,
+  type LocalFaqInfo,
+  type LocalOverviewInfo,
+  type LocalServiceInfo,
+  type LocalTaskInfo,
+  type LocalTemplateInfo,
+  type ReviewRequestInfo,
+  type SocialInboxItemInfo,
+  type SocialMediaItem,
+  type SocialPlanItemInfo,
+  type SocialReviewInfo,
+  type SocialStudioInfo,
+  type SuppressionInfo,
+} from "./growthApi";
 
-type Screen = "today" | "pipeline" | "candidates" | "inbox" | "agents" | "social" | "memory" | "campaigns" | "approvals" | "concepts" | "models" | "brand" | "settings";
+type Screen = "today" | "pipeline" | "candidates" | "inbox" | "agents" | "social" | "frontdesk" | "memory" | "campaigns" | "approvals" | "concepts" | "models" | "brand" | "settings";
 
 function initialScreen(): Screen {
   try {
@@ -144,6 +206,8 @@ function initialScreen(): Screen {
     const tool = (params.get("tool") ?? params.get("view") ?? "").toLowerCase();
     const path = window.location.pathname.toLowerCase();
     if (["concept", "concepts", "studio", "concept-studio"].includes(tool) || path === "/studio" || path === "/concepts") return "concepts";
+    if (["frontdesk", "front-desk", "bookings", "local"].includes(tool) || path === "/frontdesk" || path === "/front-desk") return "frontdesk";
+    if (["social", "social-studio"].includes(tool) || path === "/social") return "social";
     const hash = window.location.hash.replace(/^#/, "").toLowerCase();
     if (["studio", "concepts"].includes(hash)) return "concepts";
   } catch {
@@ -157,16 +221,18 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: Screen; label: strin
     label: "Reach",
     items: [
       { id: "today", label: "Today", hint: "What needs you now" },
-      { id: "pipeline", label: "Leads", hint: "Leads and stages" },
+      { id: "pipeline", label: "Leads", hint: "Leads, stages and CSV import" },
       { id: "candidates", label: "Candidates", hint: "Screened Recon Cards" },
-      { id: "inbox", label: "Inbox", hint: "Replies and handoffs" },
+      { id: "inbox", label: "Inbox", hint: "Replies, handoffs and social messages" },
       { id: "approvals", label: "Approvals", hint: "Drafts waiting" },
     ],
   },
   {
     label: "Studio",
     items: [
-      { id: "concepts", label: "Concept Studio", hint: "Standalone website concepts, chat revision & export" },
+      { id: "concepts", label: "Concept Studio", hint: "Standalone websites, chat revision, publish & export" },
+      { id: "social", label: "Social Studio", hint: "Plan, compose, connect, inbox, reviews & ads" },
+      { id: "frontdesk", label: "Front Desk", hint: "Bookings, services, reminders and local tools" },
     ],
   },
   {
@@ -174,14 +240,13 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: Screen; label: strin
     items: [
       { id: "brand", label: "Brand", hint: "Business profile and playbooks" },
       { id: "campaigns", label: "Campaigns", hint: "Sequences and analytics" },
-      { id: "settings", label: "Settings", hint: "Sending, mailboxes, warmup and channels" },
+      { id: "settings", label: "Settings", hint: "Sending, mailboxes, BYOK and data" },
     ],
   },
   {
     label: "Labs",
     items: [
       { id: "agents", label: "Agents", hint: "Autonomous follow-up and evals" },
-      { id: "social", label: "Social", hint: "Post and approve" },
       { id: "models", label: "Model Intel", hint: "Discovery, benchmarks & rankings" },
       { id: "memory", label: "Memory", hint: "What the agents may say" },
     ],
@@ -682,6 +747,13 @@ function NavIcon({ name }: { name: Screen | "more" }) {
           <path d="m8.2 10.7 7.6-4.4M8.2 13.3l7.6 4.4" />
         </svg>
       );
+    case "frontdesk":
+      return (
+        <svg {...common}>
+          <rect x="3.5" y="5" width="17" height="15.5" rx="2" />
+          <path d="M3.5 9.5h17M8 3.5v3M16 3.5v3M8 13.5h3M8 17h6" />
+        </svg>
+      );
     case "brand":
       return (
         <svg {...common}>
@@ -833,6 +905,46 @@ export default function App() {
   const [accountExternal, setAccountExternal] = useState("");
   const [accountToken, setAccountToken] = useState("");
   const [accountBusy, setAccountBusy] = useState(false);
+  const [socialStudio, setSocialStudio] = useState<SocialStudioInfo | null>(null);
+  const [socialTab, setSocialTab] = useState<"compose" | "calendar" | "inbox" | "reviews" | "ads">("compose");
+  const [socialExtras, setSocialExtras] = useState({ cta: "", mediaDescription: "", planDate: "", planFocus: "", fromConceptId: "", conceptPlatforms: ["instagram", "facebook", "tiktok"] });
+  const [socialBusy, setSocialBusy] = useState<string | null>(null);
+  const [socialMediaDesc, setSocialMediaDesc] = useState("");
+  const [socialSelectedMedia, setSocialSelectedMedia] = useState<SocialMediaItem | null>(null);
+  const [socialInboxForm, setSocialInboxForm] = useState({ platform: "instagram", kind: "dm" as "dm" | "comment" | "mention" | "manual", fromName: "", handle: "", text: "" });
+  const [socialReviewForm, setSocialReviewForm] = useState({ platform: "google", author: "", rating: 5, text: "", reviewedAt: "" });
+  const [socialReviewRequestForm, setSocialReviewRequestForm] = useState({ customerName: "", contact: "", channel: "whatsapp" as "whatsapp" | "email", service: "" });
+  const [socialReviewRequestLinks, setSocialReviewRequestLinks] = useState<Record<string, Array<{ label: string; href: string }>>>({});
+  const [socialAdsSettings, setSocialAdsSettings] = useState({ currency: "KES", maxDailyBudget: "3000", maxMonthlyBudget: "60000", metaAdAccountId: "" });
+  const [socialAdForm, setSocialAdForm] = useState({ name: "", platform: "meta", objective: "awareness", dailyBudget: "1500", durationDays: "7", postId: "", creativeBody: "", mediaUrl: "", location: "", ageMin: "21", ageMax: "55", interests: "", radiusKm: "10" });
+  const [frontdesk, setFrontdesk] = useState<LocalOverviewInfo | null>(null);
+  const [frontdeskTab, setFrontdeskTab] = useState<"bookings" | "setup" | "customers" | "tools">("bookings");
+  const [frontdeskDraft, setFrontdeskDraft] = useState<LocalConfigInfo | null>(null);
+  const [frontdeskBusy, setFrontdeskBusy] = useState<string | null>(null);
+  const [frontdeskBookingForm, setFrontdeskBookingForm] = useState({ serviceId: "", date: "", time: "", customerName: "", phone: "", email: "", notes: "", override: false });
+  const [frontdeskTaskForm, setFrontdeskTaskForm] = useState({ title: "", dueDate: "" });
+  const [frontdeskQuickQuestion, setFrontdeskQuickQuestion] = useState("");
+  const [frontdeskQuickResult, setFrontdeskQuickResult] = useState<{ reply: string; links: Array<{ label: string; href: string }> } | null>(null);
+  const [frontdeskMessage, setFrontdeskMessage] = useState<{ title: string; text: string; links: Array<{ label: string; href: string }> } | null>(null);
+  const [frontdeskCustomerNote, setFrontdeskCustomerNote] = useState<{ id: string; notes: string } | null>(null);
+  const [conceptCopyEditId, setConceptCopyEditId] = useState<string | null>(null);
+  const [conceptCopyEdit, setConceptCopyEdit] = useState<Record<string, string>>({});
+  const [conceptCopyServices, setConceptCopyServices] = useState<Array<{ title: string; body: string }>>([]);
+  const [conceptCopyApproach, setConceptCopyApproach] = useState<Array<{ title: string; body: string }>>([]);
+  const [conceptCopyBrief, setConceptCopyBrief] = useState({ business: "", category: "", city: "", email: "", phone: "", website: "" });
+  const [conceptSiteLinks, setConceptSiteLinks] = useState<Record<string, string>>({});
+  const [importOpen, setImportOpen] = useState(false);
+  const [importCsvText, setImportCsvText] = useState("");
+  const [importSource, setImportSource] = useState("Import");
+  const [importBusy, setImportBusy] = useState(false);
+  const [importResult, setImportResult] = useState<LeadImportResult | null>(null);
+  const [pipelineView, setPipelineView] = useState<"list" | "board">("list");
+  const [suppressions, setSuppressions] = useState<SuppressionInfo[]>([]);
+  const [suppressionEmail, setSuppressionEmail] = useState("");
+  const [suppressionBusy, setSuppressionBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
   const [facts, setFacts] = useState<WorkspaceFact[] | null>(null);
   const [notes, setNotes] = useState<WorkspaceNote[] | null>(null);
   const [factKind, setFactKind] = useState("fact");
@@ -1021,13 +1133,13 @@ export default function App() {
     return () => { alive = false; };
   }, [screen]);
 
-  const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards));
+  const live = Boolean(getToken() && (leads || threads || drafts || socialPosts || facts || reconCards || socialStudio || frontdesk));
 
   async function load() {
     if (!apiEnabled() || !getToken()) return;
     setLoading(true);
     try {
-      const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq] = await Promise.all([
+      const [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq, gs, gl, gsup] = await Promise.all([
         listLeads(),
         listThreads(),
         listDrafts(),
@@ -1050,8 +1162,11 @@ export default function App() {
         getSendingIdentity(),
         getDeskAnalytics(),
         getDiscoveryQueue(),
+        getSocialStudio(),
+        getLocalOverview(),
+        listSuppressions(),
       ]);
-      const allFailed = [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq].every((value) => value == null);
+      const allFailed = [l, t, d, p, a, f, n, r, rc, rq, pr, pb, pt, ap, cm, cs, cp, ca, mi, si, an, dq, gs.data ?? null, gl.data ?? null, gsup.data ?? null].every((value) => value == null);
       if (allFailed) {
         const ready = await checkApiReady();
         setApiOutage({
@@ -1103,6 +1218,17 @@ export default function App() {
       setTemplates(pt);
       setAnalytics(an);
       setDiscoveryQueue(dq);
+      if (gs.ok && gs.data) {
+        setSocialStudio(gs.data);
+        setSocialAdsSettings({
+          currency: gs.data.ads.currency,
+          maxDailyBudget: String(gs.data.ads.maxDailyBudget),
+          maxMonthlyBudget: String(gs.data.ads.maxMonthlyBudget),
+          metaAdAccountId: gs.data.ads.metaAdAccountId,
+        });
+      }
+      if (gl.ok && gl.data) applyFrontdesk(gl.data, true);
+      if (gsup.ok && gsup.data) setSuppressions(gsup.data.suppressions);
       if (si) {
         setSendingIdentity(si.identity);
         setSendingHealth(si.health);
@@ -1708,6 +1834,7 @@ export default function App() {
     setPostBody("");
     setPostMedia("");
     setPostWhen("");
+    setSocialSelectedMedia(null);
     await refreshSocial();
     setNotice("Draft saved. Submit it for approval when ready.");
   }
@@ -1723,6 +1850,807 @@ export default function App() {
       const ok = Object.values(updated.results ?? {}).some((entry) => entry.ok);
       setNotice(ok ? "Published." : "Nothing sent: no channel is connected for those platforms yet.");
     }
+  }
+
+  async function onMoveLeadStage(lead: Lead, stage: string) {
+    if (stage === lead.stage) return;
+    const updated = await updateLead(lead.id, { stage });
+    if (!updated) {
+      setNotice("Could not update the stage. Check the API connection and try again.");
+      return;
+    }
+    setLeads((prev) => (prev ? prev.map((item) => (item.id === lead.id ? { ...item, ...updated } : item)) : prev));
+    setNotice(`${lead.business} moved to ${stage}.`);
+    void refreshFrontdesk(false);
+  }
+
+  function applyFrontdesk(data: LocalOverviewInfo, syncDraft = true) {
+    setFrontdesk(data);
+    if (syncDraft) setFrontdeskDraft(data.config);
+    const firstActive = data.config.services.find((service) => service.active);
+    setFrontdeskBookingForm((prev) => ({
+      ...prev,
+      date: prev.date || data.today,
+      serviceId: data.config.services.some((service) => service.id === prev.serviceId && service.active) ? prev.serviceId : firstActive?.id ?? "",
+    }));
+  }
+
+  async function refreshFrontdesk(syncDraft = false): Promise<LocalOverviewInfo | null> {
+    const res = await getLocalOverview();
+    if (res.ok && res.data) {
+      applyFrontdesk(res.data, syncDraft);
+      return res.data;
+    }
+    setNotice(res.hint ?? res.error ?? "Could not load Front Desk.");
+    return null;
+  }
+
+  async function refreshSocialStudio(showError = true): Promise<SocialStudioInfo | null> {
+    const res = await getSocialStudio();
+    if (res.ok && res.data) {
+      setSocialStudio(res.data);
+      setSocialAdsSettings({
+        currency: res.data.ads.currency,
+        maxDailyBudget: String(res.data.ads.maxDailyBudget),
+        maxMonthlyBudget: String(res.data.ads.maxMonthlyBudget),
+        metaAdAccountId: res.data.ads.metaAdAccountId,
+      });
+      return res.data;
+    }
+    if (showError) setNotice(res.hint ?? res.error ?? "Could not load Social Studio.");
+    return null;
+  }
+
+  async function onStartOAuth(platform: "meta" | "tiktok") {
+    setSocialBusy(`oauth:${platform}`);
+    const res = await startSocialOAuth(platform);
+    setSocialBusy(null);
+    if (!res.ok || !res.data?.url) {
+      const missing = res.missing?.length ? ` Missing env: ${res.missing.join(", ")}.` : "";
+      setNotice(`${res.hint ?? res.error ?? "Could not start OAuth."}${missing}`);
+      return;
+    }
+    setNotice(res.data.note ?? "Redirecting to connect your account.");
+    window.location.href = res.data.url;
+  }
+
+  async function onDisconnectSocialAccount(id: string, label: string) {
+    setSocialBusy(`disconnect:${id}`);
+    const res = await disconnectSocialAccount(id);
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not disconnect that account.");
+      return;
+    }
+    setNotice(`${label} disconnected. Tokens removed from the workspace.`);
+    await refreshSocial();
+    await refreshSocialStudio(false);
+  }
+
+  async function onUploadSocialMedia(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!files.length) return;
+    setSocialBusy("media");
+    let ok = 0;
+    let failed = 0;
+    let lastError = "";
+    for (const file of files.slice(0, 4)) {
+      if (file.size > 8 * 1024 * 1024) {
+        failed += 1;
+        lastError = `${file.name} is over 8MB`;
+        continue;
+      }
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(reader.error ?? new Error("read_failed"));
+          reader.readAsDataURL(file);
+        });
+        const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, "");
+        const isVideo = /^video\//i.test(file.type) || /\.(mp4|webm)$/i.test(file.name);
+        const res = await uploadSocialMedia({
+          kind: isVideo ? "video" : "image",
+          filename: file.name,
+          base64,
+          ...(socialMediaDesc.trim() ? { description: socialMediaDesc.trim(), alt: socialMediaDesc.trim() } : {}),
+        });
+        if (res.ok && res.data?.media) ok += 1;
+        else {
+          failed += 1;
+          lastError = res.hint ?? res.error ?? "upload_failed";
+        }
+      } catch {
+        failed += 1;
+        lastError = "Could not read file";
+      }
+    }
+    setSocialBusy(null);
+    setSocialMediaDesc("");
+    await refreshSocialStudio(false);
+    setNotice(
+      ok
+        ? `${ok} media file${ok === 1 ? "" : "s"} optimised and ready${failed ? `; ${failed} failed (${lastError})` : ""}. Select it on a post or ad.`
+        : `No media uploaded${lastError ? ` (${lastError})` : ""}. Use JPG/PNG/WebP/AVIF images or MP4/WebM video up to 8MB.`,
+    );
+  }
+
+  async function onDeleteSocialMedia(item: SocialMediaItem) {
+    setSocialBusy(`media:${item.id}`);
+    const res = await deleteSocialMedia(item.id);
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not delete media.");
+      return;
+    }
+    if (socialSelectedMedia?.id === item.id) {
+      setSocialSelectedMedia(null);
+      setPostMedia("");
+    }
+    await refreshSocialStudio(false);
+    setNotice("Media removed from the library.");
+  }
+
+  async function onComposeSocialDraft() {
+    if (!draftBrief.trim()) return;
+    setDrafting(true);
+    const platform = postPlatforms[0] ?? "instagram";
+    const res = await composeSocialDraft({
+      brief: draftBrief.trim(),
+      platform,
+      ...(socialSelectedMedia?.description
+        ? { mediaDescription: socialSelectedMedia.description }
+        : socialExtras.mediaDescription.trim()
+          ? { mediaDescription: socialExtras.mediaDescription.trim() }
+          : {}),
+      ...(socialExtras.cta.trim() ? { cta: socialExtras.cta.trim() } : {}),
+    });
+    setDrafting(false);
+    if (!res.ok || !res.data?.text) {
+      setNotice(
+        res.error === "context_empty"
+          ? res.hint ?? "Add your business profile in Brand so drafts use your services and voice."
+          : res.hint ?? res.error ?? "Draft failed. Try again.",
+      );
+      return;
+    }
+    setPostBody(res.data.text);
+    setNotice(`Drafted for ${platform} with ${res.data.provider ?? "the model"} from your workspace facts. Edit it before saving.`);
+  }
+
+  async function onGenerateSocialPlan() {
+    setSocialBusy("plan");
+    const res = await generateSocialPlan({
+      ...(socialExtras.planDate ? { startDate: socialExtras.planDate } : {}),
+      ...(socialExtras.planFocus.trim() ? { focus: socialExtras.planFocus.trim() } : {}),
+    });
+    setSocialBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not generate the plan.");
+      return;
+    }
+    await refreshSocialStudio(false);
+    setSocialTab("calendar");
+    setNotice(res.data.note ?? "Weekly plan generated.");
+  }
+
+  async function onUpdateSocialPlanItem(item: SocialPlanItemInfo, patch: { status?: SocialPlanItemInfo["status"]; caption?: string; idea?: string; platforms?: string[] }) {
+    setSocialBusy(`plan:${item.id}`);
+    const res = await updateSocialPlanItem(item.id, patch);
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not update the plan item.");
+      return;
+    }
+    await refreshSocialStudio(false);
+  }
+
+  async function onDraftFromPlanItem(item: SocialPlanItemInfo) {
+    setSocialBusy(`plan-draft:${item.id}`);
+    const res = await draftFromPlanItem(item.id);
+    setSocialBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not create a draft from this idea.");
+      return;
+    }
+    await refreshSocial();
+    await refreshSocialStudio(false);
+    setNotice(res.data.note ?? "Draft created from the plan.");
+  }
+
+  async function onPostsFromConcept() {
+    if (!socialExtras.fromConceptId) {
+      setNotice("Choose a concept first.");
+      return;
+    }
+    setSocialBusy("from-concept");
+    const res = await createConceptSocialPosts(socialExtras.fromConceptId, socialExtras.conceptPlatforms);
+    setSocialBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not draft posts from that concept.");
+      return;
+    }
+    await refreshSocial();
+    await refreshSocialStudio(false);
+    setSocialTab("compose");
+    setNotice(res.data.note ?? "Launch posts drafted from the concept.");
+  }
+
+  async function onAddSocialInboxMessage(event: FormEvent) {
+    event.preventDefault();
+    if (!socialInboxForm.text.trim()) return;
+    setSocialBusy("inbox-add");
+    const res = await addSocialInboxMessage({
+      platform: socialInboxForm.platform,
+      kind: socialInboxForm.kind,
+      ...(socialInboxForm.fromName.trim() ? { fromName: socialInboxForm.fromName.trim() } : {}),
+      ...(socialInboxForm.handle.trim() ? { handle: socialInboxForm.handle.trim() } : {}),
+      text: socialInboxForm.text.trim(),
+    });
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not save that message.");
+      return;
+    }
+    setSocialInboxForm({ ...socialInboxForm, fromName: "", handle: "", text: "" });
+    await refreshSocialStudio(false);
+    setNotice("Message logged. Draft a grounded reply when ready.");
+  }
+
+  async function onDraftInboxReply(item: SocialInboxItemInfo) {
+    setSocialBusy(`inbox-reply:${item.id}`);
+    const res = await draftSocialInboxReply(item.id);
+    setSocialBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not draft a reply.");
+      return;
+    }
+    await refreshSocialStudio(false);
+    setNotice(`${res.data.note} (${res.data.provider})`);
+  }
+
+  async function onInboxStatus(item: SocialInboxItemInfo, status: SocialInboxItemInfo["status"]) {
+    setSocialBusy(`inbox:${item.id}`);
+    const res = await updateSocialInboxItem(item.id, { status });
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not update the message.");
+      return;
+    }
+    await refreshSocialStudio(false);
+  }
+
+  async function onUpdateInboxDraft(item: SocialInboxItemInfo, replyDraft: string) {
+    const res = await updateSocialInboxItem(item.id, { replyDraft });
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not save the reply draft.");
+      return;
+    }
+    await refreshSocialStudio(false);
+  }
+
+  async function onConvertInboxLead(item: SocialInboxItemInfo) {
+    setSocialBusy(`inbox-lead:${item.id}`);
+    const res = await convertSocialInboxToLead(item.id);
+    setSocialBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not create a lead.");
+      return;
+    }
+    await refreshSocialStudio(false);
+    const freshLeads = await listLeads();
+    if (freshLeads) setLeads(freshLeads);
+    setNotice(res.data.note);
+  }
+
+  async function onAddSocialReview(event: FormEvent) {
+    event.preventDefault();
+    if (!socialReviewForm.text.trim()) return;
+    setSocialBusy("review-add");
+    const res = await addSocialReview({
+      platform: socialReviewForm.platform,
+      author: socialReviewForm.author.trim() || "Customer",
+      rating: socialReviewForm.rating,
+      text: socialReviewForm.text.trim(),
+      ...(socialReviewForm.reviewedAt ? { reviewedAt: socialReviewForm.reviewedAt } : {}),
+    });
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not save the review.");
+      return;
+    }
+    setSocialReviewForm({ ...socialReviewForm, author: "", text: "", reviewedAt: "" });
+    await refreshSocialStudio(false);
+    setNotice("Review logged. Draft a considered public reply next.");
+  }
+
+  async function onDraftReviewReply(review: SocialReviewInfo) {
+    setSocialBusy(`review-reply:${review.id}`);
+    const res = await draftSocialReviewReply(review.id);
+    setSocialBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not draft a review reply.");
+      return;
+    }
+    await refreshSocialStudio(false);
+    setNotice(`${res.data.note} (${res.data.provider})`);
+  }
+
+  async function onReviewStatus(review: SocialReviewInfo, status: SocialReviewInfo["status"]) {
+    setSocialBusy(`review:${review.id}`);
+    const res = await updateSocialReview(review.id, { status });
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not update the review.");
+      return;
+    }
+    await refreshSocialStudio(false);
+  }
+
+  async function onCreateReviewRequest(event: FormEvent) {
+    event.preventDefault();
+    if (!socialReviewRequestForm.customerName.trim()) return;
+    setSocialBusy("review-request");
+    const res = await createReviewRequest({
+      customerName: socialReviewRequestForm.customerName.trim(),
+      contact: socialReviewRequestForm.contact.trim(),
+      channel: socialReviewRequestForm.channel,
+      ...(socialReviewRequestForm.service.trim() ? { service: socialReviewRequestForm.service.trim() } : {}),
+    });
+    setSocialBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not create the review request.");
+      return;
+    }
+    const created = res.data;
+    setSocialReviewRequestLinks((prev) => ({ ...prev, [created.request.id]: created.links }));
+    setSocialReviewRequestForm({ ...socialReviewRequestForm, customerName: "", contact: "", service: "" });
+    await refreshSocialStudio(false);
+    setNotice([created.note, created.warning].filter(Boolean).join(" "));
+  }
+
+  async function onReviewRequestStatus(request: ReviewRequestInfo, status: ReviewRequestInfo["status"]) {
+    setSocialBusy(`review-request:${request.id}`);
+    const res = await updateReviewRequest(request.id, { status });
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not update the request.");
+      return;
+    }
+    await refreshSocialStudio(false);
+  }
+
+  async function onSaveAdsSettings(event: FormEvent) {
+    event.preventDefault();
+    setSocialBusy("ads-settings");
+    const res = await saveAdsSettings({
+      currency: socialAdsSettings.currency,
+      maxDailyBudget: numberOrZero(socialAdsSettings.maxDailyBudget),
+      maxMonthlyBudget: numberOrZero(socialAdsSettings.maxMonthlyBudget),
+      metaAdAccountId: socialAdsSettings.metaAdAccountId,
+    });
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not save guardrails.");
+      return;
+    }
+    await refreshSocialStudio(false);
+    setNotice(res.data?.note ?? "Guardrails saved.");
+  }
+
+  async function onCreateAd(event: FormEvent) {
+    event.preventDefault();
+    setSocialBusy("ad-create");
+    const res = await createAdCampaign({
+      name: socialAdForm.name.trim() || `${socialAdForm.objective} campaign`,
+      platform: socialAdForm.platform,
+      objective: socialAdForm.objective,
+      dailyBudget: numberOrZero(socialAdForm.dailyBudget),
+      durationDays: numberOrZero(socialAdForm.durationDays),
+      currency: socialAdsSettings.currency,
+      postId: socialAdForm.postId || null,
+      creativeBody: socialAdForm.creativeBody.trim(),
+      mediaUrl: socialAdForm.mediaUrl.trim() || null,
+      location: socialAdForm.location.trim(),
+      ageMin: numberOrZero(socialAdForm.ageMin),
+      ageMax: numberOrZero(socialAdForm.ageMax),
+      interests: socialAdForm.interests.trim(),
+      radiusKm: numberOrZero(socialAdForm.radiusKm),
+    });
+    setSocialBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not save the ad plan.");
+      return;
+    }
+    await refreshSocialStudio(false);
+    setSocialAdForm({ ...socialAdForm, name: "", creativeBody: "", postId: "" });
+    setNotice(res.data.note);
+  }
+
+  async function onUpdateAd(campaign: AdCampaignInfo, patch: Record<string, unknown>) {
+    setSocialBusy(`ad:${campaign.id}`);
+    const res = await updateAdCampaign(campaign.id, patch);
+    setSocialBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not update the campaign.");
+      return;
+    }
+    await refreshSocialStudio(false);
+    setNotice("Campaign updated. Nothing is live unless you push a paused shell and activate it in Ads Manager yourself.");
+  }
+
+  async function onPushAd(campaign: AdCampaignInfo) {
+    setSocialBusy(`ad-push:${campaign.id}`);
+    const res = await pushAdCampaign(campaign.id);
+    setSocialBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not push the campaign.");
+      return;
+    }
+    await refreshSocialStudio(false);
+    setNotice(res.data.note);
+  }
+
+  async function onSaveFrontdeskConfig(applyTemplate?: string) {
+    if (!frontdeskDraft) return;
+    setFrontdeskBusy(applyTemplate ? `template:${applyTemplate}` : "save-config");
+    const res = await saveLocalConfig(
+      applyTemplate
+        ? {
+            applyTemplate,
+            displayName: frontdeskDraft.displayName,
+            phone: frontdeskDraft.phone,
+            whatsapp: frontdeskDraft.whatsapp,
+            email: frontdeskDraft.email,
+            address: frontdeskDraft.address,
+            mapUrl: frontdeskDraft.mapUrl,
+            reviewLink: frontdeskDraft.reviewLink,
+            currency: frontdeskDraft.currency,
+          }
+        : {
+            displayName: frontdeskDraft.displayName,
+            tagline: frontdeskDraft.tagline,
+            about: frontdeskDraft.about,
+            category: frontdeskDraft.category,
+            phone: frontdeskDraft.phone,
+            whatsapp: frontdeskDraft.whatsapp,
+            email: frontdeskDraft.email,
+            address: frontdeskDraft.address,
+            mapUrl: frontdeskDraft.mapUrl,
+            reviewLink: frontdeskDraft.reviewLink,
+            currency: frontdeskDraft.currency,
+            hours: frontdeskDraft.hours,
+            slotStepMinutes: frontdeskDraft.slotStepMinutes,
+            bufferMinutes: frontdeskDraft.bufferMinutes,
+            capacity: frontdeskDraft.capacity,
+            leadTimeHours: frontdeskDraft.leadTimeHours,
+            maxDaysAhead: frontdeskDraft.maxDaysAhead,
+            services: frontdeskDraft.services,
+            faq: frontdeskDraft.faq,
+          },
+    );
+    setFrontdeskBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not save Front Desk settings.");
+      return;
+    }
+    await refreshFrontdesk(true);
+    setNotice(applyTemplate ? "Template applied. Edit prices, FAQ answers and hours to match your business, then save." : res.data.note);
+  }
+
+  async function onRegenerateBookingToken() {
+    setFrontdeskBusy("token");
+    const res = await saveLocalConfig({ regenerateToken: true });
+    setFrontdeskBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not regenerate the link.");
+      return;
+    }
+    await refreshFrontdesk(true);
+    setNotice("New booking link generated. The previous link stops working immediately.");
+  }
+
+  async function onCreateFrontdeskBooking(event: FormEvent) {
+    event.preventDefault();
+    if (!frontdeskBookingForm.serviceId || !frontdeskBookingForm.date || !frontdeskBookingForm.time || !frontdeskBookingForm.customerName.trim()) {
+      setNotice("Choose a service, date, time and customer name.");
+      return;
+    }
+    setFrontdeskBusy("booking-create");
+    const res = await createLocalBooking({
+      serviceId: frontdeskBookingForm.serviceId,
+      date: frontdeskBookingForm.date,
+      time: frontdeskBookingForm.time,
+      customerName: frontdeskBookingForm.customerName.trim(),
+      phone: frontdeskBookingForm.phone.trim(),
+      email: frontdeskBookingForm.email.trim(),
+      notes: frontdeskBookingForm.notes.trim(),
+      override: frontdeskBookingForm.override,
+    });
+    setFrontdeskBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not create the booking.");
+      return;
+    }
+    setFrontdeskBookingForm((prev) => ({ ...prev, customerName: "", phone: "", email: "", notes: "", time: "" }));
+    await refreshFrontdesk(false);
+    setNotice(`Booking saved as ${res.data.booking.ref} and linked to Leads.`);
+  }
+
+  async function onBookingStatus(booking: LocalBookingInfo, status: LocalBookingInfo["status"]) {
+    setFrontdeskBusy(`booking:${booking.id}`);
+    const res = await updateLocalBooking(booking.id, { status });
+    setFrontdeskBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not update the booking.");
+      return;
+    }
+    await refreshFrontdesk(false);
+    setNotice(`${booking.customerName}'s ${booking.serviceName} marked ${status}.`);
+  }
+
+  async function onBookingReminder(booking: LocalBookingInfo) {
+    setFrontdeskBusy(`reminder:${booking.id}`);
+    const res = await getBookingReminder(booking.id);
+    setFrontdeskBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not prepare the reminder.");
+      return;
+    }
+    setFrontdeskMessage({ title: `Reminder for ${booking.customerName} (${booking.ref})`, text: res.data.message, links: res.data.links });
+    setNotice(res.data.note);
+  }
+
+  async function onMarkReminderSent(booking: LocalBookingInfo) {
+    setFrontdeskBusy(`reminder-sent:${booking.id}`);
+    const res = await updateLocalBooking(booking.id, { reminderSentAt: true });
+    setFrontdeskBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not update the booking.");
+      return;
+    }
+    await refreshFrontdesk(false);
+    setNotice(`Reminder marked sent for ${booking.ref}.`);
+  }
+
+  async function onRebookCustomer(customer: LocalCustomerInfo) {
+    setFrontdeskBusy(`rebook:${customer.id}`);
+    const res = await getRebookMessage(customer.id);
+    setFrontdeskBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not prepare the message.");
+      return;
+    }
+    setFrontdeskMessage({ title: `Rebooking message for ${customer.name}`, text: res.data.message, links: res.data.links });
+  }
+
+  async function onQuickReply() {
+    if (!frontdeskQuickQuestion.trim()) return;
+    setFrontdeskBusy("quick-reply");
+    const res = await localQuickReply(frontdeskQuickQuestion.trim());
+    setFrontdeskBusy(null);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not draft a reply.");
+      return;
+    }
+    setFrontdeskQuickResult({ reply: res.data.reply, links: res.data.links });
+  }
+
+  async function onCreateTask(event: FormEvent) {
+    event.preventDefault();
+    if (!frontdeskTaskForm.title.trim()) return;
+    setFrontdeskBusy("task-create");
+    const res = await createLocalTask({
+      title: frontdeskTaskForm.title.trim(),
+      ...(frontdeskTaskForm.dueDate ? { dueDate: frontdeskTaskForm.dueDate } : {}),
+    });
+    setFrontdeskBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not add the task.");
+      return;
+    }
+    setFrontdeskTaskForm({ title: "", dueDate: "" });
+    await refreshFrontdesk(false);
+  }
+
+  async function onToggleTask(task: LocalTaskInfo) {
+    setFrontdeskBusy(`task:${task.id}`);
+    const res = await updateLocalTask(task.id, { done: !task.done });
+    setFrontdeskBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not update the task.");
+      return;
+    }
+    await refreshFrontdesk(false);
+  }
+
+  async function onDeleteTask(task: LocalTaskInfo) {
+    setFrontdeskBusy(`task-del:${task.id}`);
+    const res = await deleteLocalTask(task.id);
+    setFrontdeskBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not delete the task.");
+      return;
+    }
+    await refreshFrontdesk(false);
+  }
+
+  async function onSaveCustomerNote(customer: LocalCustomerInfo) {
+    const notes = frontdeskCustomerNote?.id === customer.id ? frontdeskCustomerNote.notes : customer.notes;
+    setFrontdeskBusy(`customer:${customer.id}`);
+    const res = await updateLocalCustomer(customer.id, { notes });
+    setFrontdeskBusy(null);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not save the customer note.");
+      return;
+    }
+    setFrontdeskCustomerNote(null);
+    await refreshFrontdesk(false);
+    setNotice("Customer note saved.");
+  }
+
+  async function onImportLeads(event: FormEvent) {
+    event.preventDefault();
+    if (!importCsvText.trim()) {
+      setNotice("Paste CSV rows or choose a .csv file first.");
+      return;
+    }
+    setImportBusy(true);
+    const res = await importLeadsCsv(importCsvText.trim(), importSource.trim() || "Import");
+    setImportBusy(false);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Import failed.");
+      return;
+    }
+    setImportResult(res.data);
+    setNotice(res.data.note);
+    const freshLeads = await listLeads();
+    if (freshLeads) setLeads(freshLeads);
+  }
+
+  async function onImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (file.size > 1_500_000) {
+      setNotice("That file is larger than 1.5MB. Split it into smaller batches.");
+      return;
+    }
+    try {
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(reader.error ?? new Error("read_failed"));
+        reader.readAsText(file);
+      });
+      setImportCsvText(text);
+      setNotice(`Loaded ${file.name} (${text.split(/\r?\n/).filter((line) => line.trim()).length} lines). Review then import.`);
+    } catch {
+      setNotice("Could not read that file as text.");
+    }
+  }
+
+  async function onAddSuppression(event: FormEvent) {
+    event.preventDefault();
+    if (!suppressionEmail.trim()) return;
+    setSuppressionBusy(true);
+    const res = await addSuppression(suppressionEmail.trim());
+    setSuppressionBusy(false);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not add suppression.");
+      return;
+    }
+    setSuppressionEmail("");
+    setNotice(res.data?.note ?? "Address suppressed.");
+    const fresh = await listSuppressions();
+    if (fresh.ok && fresh.data) setSuppressions(fresh.data.suppressions);
+  }
+
+  async function onDeleteSuppression(item: SuppressionInfo) {
+    setSuppressionBusy(true);
+    const res = await deleteSuppression(item.id);
+    setSuppressionBusy(false);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not remove suppression.");
+      return;
+    }
+    setSuppressions((prev) => prev.filter((row) => row.id !== item.id));
+    setNotice("Removed from suppression list. Restore the lead manually if they should be contacted again.");
+  }
+
+  async function onExportWorkspace() {
+    setExportBusy(true);
+    const res = await downloadWorkspaceExport();
+    setExportBusy(false);
+    setNotice(res.ok ? "Workspace export downloaded as JSON." : "Could not export workspace data right now.");
+  }
+
+  function openConceptCopyEditor(project: ConceptProject) {
+    const copyObj = (project.copyJson ?? {}) as Record<string, unknown>;
+    setConceptCopyEditId(project.id);
+    setConceptCopyEdit({
+      eyebrow: String(copyObj.eyebrow ?? ""),
+      headline: String(copyObj.headline ?? ""),
+      headlineAccent: String(copyObj.headlineAccent ?? ""),
+      subheadline: String(copyObj.subheadline ?? ""),
+      primaryCta: String(copyObj.primaryCta ?? ""),
+      secondaryCta: String(copyObj.secondaryCta ?? ""),
+      statementTitle: String(copyObj.statementTitle ?? ""),
+      statementBody: String(copyObj.statementBody ?? ""),
+      servicesTitle: String(copyObj.servicesTitle ?? ""),
+      servicesIntro: String(copyObj.servicesIntro ?? ""),
+      approachTitle: String(copyObj.approachTitle ?? ""),
+      approachIntro: String(copyObj.approachIntro ?? ""),
+      closingTitle: String(copyObj.closingTitle ?? ""),
+      closingBody: String(copyObj.closingBody ?? ""),
+    });
+    setConceptCopyServices(
+      Array.isArray(copyObj.services)
+        ? (copyObj.services as Array<{ title?: string; body?: string }>).map((item) => ({ title: String(item.title ?? ""), body: String(item.body ?? "") }))
+        : [],
+    );
+    setConceptCopyApproach(
+      Array.isArray(copyObj.approach)
+        ? (copyObj.approach as Array<{ title?: string; body?: string }>).map((item) => ({ title: String(item.title ?? ""), body: String(item.body ?? "") }))
+        : [],
+    );
+    const brief = (project.briefJson ?? {}) as Record<string, unknown>;
+    setConceptCopyBrief({
+      business: String(brief.business ?? project.business ?? ""),
+      category: String(brief.category ?? project.category ?? ""),
+      city: String(brief.city ?? project.city ?? ""),
+      email: String(brief.email ?? ""),
+      phone: String(brief.phone ?? ""),
+      website: String(brief.website ?? ""),
+    });
+  }
+
+  async function onSaveConceptCopy(project: ConceptProject) {
+    setConceptBusy(true);
+    const res = await updateConceptCopy(project.id, {
+      copy: {
+        ...conceptCopyEdit,
+        services: conceptCopyServices,
+        approach: conceptCopyApproach,
+      },
+      brief: conceptCopyBrief,
+    });
+    setConceptBusy(false);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not save the copy edits.");
+      return;
+    }
+    setNotice(res.data.note ?? "Concept copy updated.");
+    await refreshConcepts();
+    if (res.data.site?.status === "live" && res.data.site.slug) {
+      setConceptSiteLinks((prev) => ({ ...prev, [project.id]: res.data!.site!.url ?? prev[project.id] ?? "" }));
+    }
+  }
+
+  async function onPublishConcept(project: ConceptProject) {
+    setConceptBusy(true);
+    const res = await publishConceptSite(project.id);
+    setConceptBusy(false);
+    if (!res.ok || !res.data) {
+      setNotice(res.hint ?? res.error ?? "Could not publish the site.");
+      return;
+    }
+    if (res.data.site?.url) setConceptSiteLinks((prev) => ({ ...prev, [project.id]: res.data!.site!.url! }));
+    await refreshConcepts();
+    setNotice(res.data.note ?? "Site published.");
+  }
+
+  async function onUnpublishConcept(project: ConceptProject) {
+    setConceptBusy(true);
+    const res = await unpublishConceptSite(project.id);
+    setConceptBusy(false);
+    if (!res.ok) {
+      setNotice(res.hint ?? res.error ?? "Could not unpublish the site.");
+      return;
+    }
+    await refreshConcepts();
+    setNotice("Live site unpublished.");
   }
 
   useEffect(() => {
@@ -2699,6 +3627,41 @@ export default function App() {
     await refreshMemory();
   }
 
+  useEffect(() => {
+    if (!session) return;
+    const params = new URLSearchParams(window.location.search);
+    const socialResult = params.get("social");
+    if (!socialResult) return;
+    setScreen("social");
+    if (socialResult === "connected") {
+      const platform = params.get("platform") === "tiktok" ? "TikTok" : "Facebook / Instagram";
+      const accounts = params.get("accounts") ?? "1";
+      setNotice(`${platform} connected (${accounts} account${accounts === "1" ? "" : "s"}). Tokens are encrypted at rest and never shown again.`);
+      void refreshSocial();
+      void refreshSocialStudio(false);
+    } else {
+      setNotice(`Social connection did not complete (${params.get("reason") ?? "unknown"}). Nothing was connected.`);
+    }
+    const url = new URL(window.location.href);
+    for (const key of ["social", "platform", "accounts", "reason"]) url.searchParams.delete(key);
+    window.history.replaceState({}, "", url.toString());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+        setPaletteQuery("");
+      } else if (event.key === "Escape") {
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   if (apiEnabled() && !session && !demoMode) {
     return (
       <Onboarding
@@ -2893,6 +3856,9 @@ export default function App() {
                   Sign in
                 </button>
               )}
+              <button className="palette-btn" type="button" onClick={() => { setPaletteOpen(true); setPaletteQuery(""); }} title="Command palette (Ctrl or Cmd + K)">
+                Search <span className="small muted">Ctrl K</span>
+              </button>
               <ThemeToggle theme={theme} onToggle={toggleTheme} />
             </div>
           </div>
@@ -2916,9 +3882,19 @@ export default function App() {
             const needsReply = shownThreads.filter((t) => t.status === "needs_reply").length;
             const bounceRate = sent ? Math.round((bounced / sent) * 100) : 0;
             const matched = reconCards?.length ?? 0;
+            const fdToday = frontdesk?.todayBookings.length ?? 0;
+            const fdPending = frontdesk?.upcoming.filter((b) => b.status === "pending").length ?? 0;
+            const fdTasks = frontdesk?.tasks.filter((t) => !t.done).length ?? 0;
+            const newSocial = socialStudio?.inbox.filter((m) => m.status === "new").length ?? 0;
+            const failedSocial = (socialPosts ?? []).filter((p) => p.status === "failed").length;
+            const newReviews = socialStudio?.reviews.filter((r) => r.status === "new").length ?? 0;
             const actions: Array<{ count: number; title: string; detail: string; action: string; target: Screen }> = [
               { count: needsReply, title: "Replies waiting", detail: "Answer real human replies without losing context.", action: "Open inbox", target: "inbox" },
               { count: pending, title: "Drafts ready to review", detail: "Approve, edit or reject messages before anything sends.", action: "Review drafts", target: "approvals" },
+              { count: fdToday + fdPending, title: "Front Desk bookings", detail: "Confirm appointments, send reminders yourself and keep today on track.", action: "Open Front Desk", target: "frontdesk" },
+              { count: fdTasks, title: "Front Desk tasks", detail: "Follow-ups and to-dos for the business.", action: "Open tasks", target: "frontdesk" },
+              { count: newSocial + failedSocial, title: "Social messages & posts", detail: "New DMs/comments, failed posts or drafts needing approval.", action: "Open Social Studio", target: "social" },
+              { count: newReviews, title: "New reviews to answer", detail: "Draft a calm, grounded public reply.", action: "Open reviews", target: "social" },
               { count: approvedNotSent, title: "Approved but not sent", detail: "Press Send now to deliver these messages.", action: "Open approvals", target: "approvals" },
               { count: matched, title: "Starter prospects to review", detail: "Promote the best fits into your pipeline.", action: "Review candidates", target: "candidates" },
             ];
@@ -3024,6 +4000,22 @@ export default function App() {
                   </div>
                 </div>
 
+                {(frontdesk?.notifications?.length ?? 0) > 0 && (
+                  <div className="card col">
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <span className="kicker">Latest activity</span>
+                      <span className="small muted">Bookings, enquiries and social messages</span>
+                    </div>
+                    {frontdesk!.notifications.slice(0, 6).map((item) => (
+                      <div key={item.id} className="notice-feed-item">
+                        <b className="small">{item.title}</b>
+                        <span className="small muted">{item.detail}</span>
+                        <span className="small muted" style={{ fontSize: 10.5 }}>{shortDate(item.createdAt)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="card col">
                   <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                     <span className="kicker">Recent conversations</span>
@@ -3063,10 +4055,68 @@ export default function App() {
                   <span className="kicker">Pipeline</span>
                   <h2>Who we are talking to.</h2>
                 </div>
-                <div className="actions">
+                <div className="actions" style={{ flexWrap: "wrap" }}>
+                  <button className="ghost" type="button" onClick={() => setPipelineView(pipelineView === "list" ? "board" : "list")}>
+                    {pipelineView === "list" ? "Board view" : "List view"}
+                  </button>
+                  <button className="ghost" type="button" onClick={() => setImportOpen((open) => !open)}>
+                    {importOpen ? "Close import" : "Import CSV"}
+                  </button>
                   <button className="primary" type="button" onClick={() => setScreen("candidates")}>Screen candidates</button>
                 </div>
               </div>
+
+              {importOpen && (
+                <form className="card col" style={{ gap: 10 }} onSubmit={(event) => void onImportLeads(event)}>
+                  <div className="col" style={{ gap: 3 }}>
+                    <span className="kicker">Import existing leads</span>
+                    <b>Bring your own list from a spreadsheet or CRM</b>
+                    <span className="small muted">Paste CSV rows or upload a .csv file. One business per row. Columns understood: business / company / name, category, area / city, contact name, email, phone, website, source, notes. Duplicates are skipped automatically. Nothing is contacted on import.</span>
+                  </div>
+                  <div className="g-row g-row--end">
+                    <label className="g-label" style={{ minWidth: 180 }}>
+                      <span>Source label (optional)</span>
+                      <input className="g-input" value={importSource} onChange={(event) => setImportSource(event.target.value)} placeholder="e.g. Old CRM, Excel, Referrals" />
+                    </label>
+                    <label className="g-label" style={{ minWidth: 190 }}>
+                      <span>Upload .csv file</span>
+                      <input className="g-input" type="file" accept=".csv,text/csv,text/plain" onChange={(event) => void onImportFile(event)} />
+                    </label>
+                  </div>
+                  <textarea
+                    className="g-textarea"
+                    rows={5}
+                    value={importCsvText}
+                    onChange={(event) => setImportCsvText(event.target.value)}
+                    placeholder={"business,category,area,email,phone,website\nTidy Touch Salon,Salon,Westlands,hello@tidytouch.co.ke,+254700000001,tidytouch.co.ke\nFresh Fold Laundry,Laundromat,Kilimani,hello@freshfold.co.ke,+254711000002,"}
+                  />
+                  <div className="g-row">
+                    <button className="primary" type="submit" disabled={!live || importBusy || !importCsvText.trim()}>
+                      {importBusy ? "Importing..." : "Import leads"}
+                    </button>
+                    <span className="small muted">First row must be the header. Up to ~1,000 rows per batch.</span>
+                  </div>
+                  {importResult && (
+                    <div className="g-card">
+                      <div className="g-row">
+                        <Pill tone={importResult.imported > 0 ? "good" : "warn"}>{importResult.imported} imported</Pill>
+                        <Pill tone="neutral">{importResult.skipped} skipped</Pill>
+                        <Pill tone="neutral">{importResult.totalRows} rows read</Pill>
+                      </div>
+                      <span className="small muted">{importResult.note}</span>
+                      {(importResult.duplicates.length > 0 || importResult.errors.length > 0) && (
+                        <details>
+                          <summary className="small muted">Skipped rows ({importResult.duplicates.length + importResult.errors.length})</summary>
+                          <div className="col" style={{ gap: 2, marginTop: 6 }}>
+                            {importResult.duplicates.slice(0, 10).map((item) => <span key={"d" + item.row} className="small muted">Row {item.row}: duplicate{item.business ? " — " + item.business : ""}</span>)}
+                            {importResult.errors.slice(0, 10).map((item) => <span key={"e" + item.row} className="small muted">Row {item.row}: {item.reason.replace(/_/g, " ")}{item.business ? " — " + item.business : ""}</span>)}
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                  )}
+                </form>
+              )}
 
               {live && leads && leads.length === 0 && profile && (() => {
                 const matchedCount = reconCards?.length ?? 0;
@@ -3107,7 +4157,53 @@ export default function App() {
                 <div className="card stat"><span className="label">Needs approval</span><span className="value">{stats?.needsYou ?? needsApprovalCount}</span></div>
               </div>
 
-              <div className="card col">
+                            {pipelineView === "board" && (() => {
+                const stages = ["New", "Contacted", "Replied", "Call booked", "Won", "Lost", "Not now"];
+                const stageTone = (stage: string) => stage === "Won" ? "good" : stage === "Lost" ? "warn" : stage === "Replied" || stage === "Call booked" ? "good" : stage === "Contacted" ? "info" : "neutral";
+                return (
+                  <div className="pipeline-board">
+                    {stages.map((stage) => {
+                      const items = orderedLeads.filter((lead) => lead.stage === stage);
+                      return (
+                        <div className="board-col" key={stage}>
+                          <div className="board-head">
+                            <b className="small">{stage}</b>
+                            <Pill tone={stageTone(stage) as "neutral" | "good" | "warn" | "info"}>{items.length}</Pill>
+                          </div>
+                          {items.length === 0 && <span className="small muted" style={{ fontSize: 11 }}>No leads in this stage.</span>}
+                          {items.map((lead) => (
+                            <article
+                              key={lead.id}
+                              className={"board-card" + (selectedLeadId === lead.id ? " on" : "")}
+                              onClick={() => setSelectedLeadId(lead.id)}
+                            >
+                              <b className="small">{lead.business}</b>
+                              <span className="small muted">{[lead.category, lead.area].filter(Boolean).join(" · ") || "No category"}</span>
+                              <span className="booking-line">
+                                <span className={"score-chip score-chip--" + scoreTone(Number(lead.score) || 0)}>{Number(lead.score) || 0}</span>
+                                {lead.source && <span>{lead.source}</span>}
+                                {lead.emailStatus && <Pill tone="warn">{lead.emailStatus}</Pill>}
+                              </span>
+                              <select
+                                className="g-select"
+                                aria-label={"Move " + lead.business + " to stage"}
+                                value={lead.stage}
+                                onClick={(event) => event.stopPropagation()}
+                                onChange={(event) => { event.stopPropagation(); void onMoveLeadStage(lead, event.target.value); }}
+                              >
+                                {stages.map((option) => <option key={option} value={option}>{option}</option>)}
+                              </select>
+                            </article>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              {pipelineView === "list" && (
+<div className="card col">
                 <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
                   <span className="kicker">Priority leads · scored</span>
                   <span className="small muted">{live ? "Tap a lead to see contact routes, persona and email status" : "Preview sample · sign in for live clients"}</span>
@@ -3165,7 +4261,9 @@ export default function App() {
                 </div>
               </div>
 
-              {(() => {
+                            )}
+
+{(() => {
                 const lead = shownLeads.find((l) => l.id === selectedLeadId);
                 if (!lead) return null;
                 const recon = ((lead.qualificationJson ?? {}) as Record<string, unknown>).recon as Record<string, unknown> | undefined;
@@ -3991,6 +5089,44 @@ export default function App() {
                 <span className="small muted">{shownThreads.filter((t) => t.status === "needs_reply").length} need a reply</span>
               </div>
 
+              <div className="card col" style={{ gap: 8 }}>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <div className="col" style={{ gap: 2 }}>
+                    <span className="kicker">Social inbox</span>
+                    <b className="small">Instagram, Facebook, Threads and TikTok messages and comments in one place</b>
+                  </div>
+                  <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                    {(socialStudio?.inbox.filter((m) => m.status === "new").length ?? 0) > 0 && (
+                      <Pill tone="warn">{socialStudio!.inbox.filter((m) => m.status === "new").length} new</Pill>
+                    )}
+                    <button className="ghost" type="button" onClick={() => { setSocialTab("inbox"); setScreen("social"); }}>
+                      Open Social Studio
+                    </button>
+                  </div>
+                </div>
+                {socialStudio && socialStudio.inbox.length > 0 ? (
+                  <div className="g-grid-2">
+                    {socialStudio.inbox.slice(0, 4).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="g-card"
+                        style={{ textAlign: "left", cursor: "pointer", color: "inherit" }}
+                        onClick={() => { setSocialTab("inbox"); setScreen("social"); }}
+                      >
+                        <div className="g-row" style={{ justifyContent: "space-between" }}>
+                          <b className="small">{item.fromName}</b>
+                          <Pill tone={item.status === "new" ? "warn" : item.status === "drafted" ? "info" : "neutral"}>{item.platform} · {item.kind}</Pill>
+                        </div>
+                        <span className="small muted" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{item.text}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="small muted">No social messages yet. Connect channels or log a DM/comment in Social Studio to draft replies from your real services and hours.</span>
+                )}
+              </div>
+
               <div className="chat-layout">
                 <div className="card col">
                   <span className="kicker">Threads</span>
@@ -4238,138 +5374,1345 @@ export default function App() {
             </section>
           )}
 
-          {screen === "social" && (
-            <section className="col">
-              <div className="page-header">
-                <div className="titles">
-                  <span className="kicker">Social</span>
-                  <h2>Draft, approve, publish.</h2>
-                </div>
-                <span className="small muted">Instagram · Facebook · Threads</span>
-              </div>
-
-              <div className="social-layout">
-              <div className="card col">
-                <span className="kicker">New post</span>
-                <div className="col" style={{ gap: 8 }}>
-                  <input
-                    value={draftBrief}
-                    onChange={(event) => setDraftBrief(event.target.value)}
-                    placeholder="Brief: what should this post say?"
-                    style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
-                  />
-                  <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
-                    <button className="ghost" type="button" onClick={onDraft} disabled={drafting || !draftBrief.trim()}>
-                      {drafting ? "Drafting…" : "Draft with AI"}
-                    </button>
-                    <span className="fd-note">Grounded in Memory; nothing posts without approval.</span>
+          {screen === "social" && (() => {
+            const accounts = socialAccounts ?? [];
+            const posts = socialPosts ?? [];
+            const pendingPosts = posts.filter((post) => post.status === "pending_approval").length;
+            const scheduledPosts = posts.filter((post) => post.status === "scheduled").length;
+            const publishedPosts = posts.filter((post) => post.status === "published").length;
+            const newInboxCount = socialStudio?.inbox.filter((item) => item.status === "new").length ?? 0;
+            const newReviewCount = socialStudio?.reviews.filter((item) => item.status === "new").length ?? 0;
+            const platforms = ["instagram", "facebook", "threads", "tiktok"];
+            const formatNumber = (value: string) => value.replace(/(\d)(?=(\d{3})+(?!\d))/g, "$1,");
+            return (
+              <section className="col">
+                <div className="page-header">
+                  <div className="titles">
+                    <span className="kicker">Social Studio</span>
+                    <h2>Your social media assistant — grounded, approved, measured.</h2>
                   </div>
+                  <span className="small muted">Instagram · Facebook · Threads · TikTok · nothing publishes without approval</span>
                 </div>
-                <form className="col" style={{ gap: 10 }} onSubmit={onCreatePost}>
-                  <textarea
-                    rows={4}
-                    value={postBody}
-                    onChange={(event) => setPostBody(event.target.value)}
-                    placeholder="What do you want to say?"
-                    style={{ padding: "10px 12px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)", font: "inherit" }}
-                  />
-                  <div className="row" style={{ gap: 14, flexWrap: "wrap" }}>
-                    {["instagram", "facebook", "threads"].map((platform) => (
-                      <button
-                        key={platform}
-                        type="button"
-                        className={`chip${postPlatforms.includes(platform) ? " on" : ""}`}
-                        aria-pressed={postPlatforms.includes(platform)}
-                        onClick={() =>
-                          setPostPlatforms((rows) =>
-                            rows.includes(platform) ? rows.filter((row) => row !== platform) : [...rows, platform]
-                          )
-                        }
-                      >
-                        {platform}
+
+                <div className="fd-grid">
+                  <div className="card stat"><span className="label">Connected accounts</span><span className="value">{accounts.filter((account) => account.connected).length}</span></div>
+                  <div className="card stat"><span className="label">Pending approval</span><span className="value">{pendingPosts}</span></div>
+                  <div className="card stat"><span className="label">Scheduled</span><span className="value">{scheduledPosts}</span></div>
+                  <div className="card stat"><span className="label">Published</span><span className="value">{publishedPosts}</span></div>
+                  <div className="card stat"><span className="label">New messages</span><span className="value">{newInboxCount}</span></div>
+                </div>
+
+                <div className="studio-tabs" role="tablist" aria-label="Social Studio sections">
+                  {([
+                    ["compose", "Compose"],
+                    ["calendar", "Content calendar"],
+                    ["inbox", `Inbox${newInboxCount ? ` (${newInboxCount})` : ""}`],
+                    ["reviews", `Reviews${newReviewCount ? ` (${newReviewCount})` : ""}`],
+                    ["ads", "Ads planner"],
+                  ] as const).map(([key, label]) => (
+                    <button key={key} type="button" role="tab" aria-selected={socialTab === key} className={"studio-tab" + (socialTab === key ? " on" : "")} onClick={() => setSocialTab(key)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {!live && (
+                  <div className="notice notice--warn"><span>Sign in to use Social Studio. Preview data is not shown for social tools.</span></div>
+                )}
+                {!apiEnabled() && (
+                  <div className="notice notice--warn"><span>This build has no API URL configured, so social tools cannot load.</span></div>
+                )}
+
+                {socialTab === "compose" && (
+                  <div className="fd-split">
+                    <div className="col" style={{ gap: 12 }}>
+                      <div className="card col" style={{ gap: 10 }}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                          <div className="col" style={{ gap: 2 }}>
+                            <span className="kicker">Compose</span>
+                            <b>Write once, adapt per platform — grounded in your profile and Memory.</b>
+                          </div>
+                          <span className="small muted">{socialStudio?.businessName ? `Voice for ${socialStudio.businessName}` : "Add your Brand profile for better drafts"}</span>
+                        </div>
+                        <div className="g-grid-2">
+                          <label className="g-label">
+                            <span>Brief — what should this post say?</span>
+                            <textarea className="g-textarea" rows={2} value={draftBrief} onChange={(event) => setDraftBrief(event.target.value)} placeholder="e.g. This week only: free consultation for first-time clients. Book via WhatsApp or the booking page." />
+                          </label>
+                          <div className="col" style={{ gap: 8 }}>
+                            <label className="g-label">
+                              <span>Call to action (optional)</span>
+                              <input className="g-input" value={socialExtras.cta} onChange={(event) => setSocialExtras({ ...socialExtras, cta: event.target.value })} placeholder="e.g. Book a slot, Reply BOOK, Call us" />
+                            </label>
+                            <label className="g-label">
+                              <span>Visual description if no media selected (optional)</span>
+                              <input className="g-input" value={socialExtras.mediaDescription} onChange={(event) => setSocialExtras({ ...socialExtras, mediaDescription: event.target.value })} placeholder="e.g. 15s clip of clean folded towels on a counter" />
+                            </label>
+                          </div>
+                        </div>
+                        <div className="g-row">
+                          <span className="small muted">Platforms (first selected is used for AI drafting):</span>
+                          {platforms.map((platform) => (
+                            <button
+                              key={platform}
+                              type="button"
+                              className={`chip${postPlatforms.includes(platform) ? " on" : ""}`}
+                              aria-pressed={postPlatforms.includes(platform)}
+                              onClick={() => setPostPlatforms((rows) => rows.includes(platform) ? rows.filter((row) => row !== platform) : [...rows, platform])}
+                            >
+                              {platform}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="g-row">
+                          <button className="ghost" type="button" onClick={() => void onComposeSocialDraft()} disabled={!live || drafting || !draftBrief.trim()}>
+                            {drafting ? "Drafting..." : `Draft with AI for ${postPlatforms[0] ?? "instagram"}`}
+                          </button>
+                          {postPlatforms.includes("tiktok") && <span className="small muted">TikTok drafts include HOOK / CAPTION / SHOTS.</span>}
+                        </div>
+                      </div>
+
+                      <form className="card col" style={{ gap: 10 }} onSubmit={(event) => void onCreatePost(event)}>
+                        <span className="kicker">Draft post</span>
+                        <textarea
+                          className="g-textarea"
+                          rows={7}
+                          value={postBody}
+                          onChange={(event) => setPostBody(event.target.value)}
+                          placeholder="Write or generate the post text. You can edit every line before saving."
+                        />
+                        <div className="g-row" style={{ justifyContent: "space-between" }}>
+                          <span className="small muted">{postBody.trim().length} characters · selected platforms: {postPlatforms.join(", ") || "none"}</span>
+                          <div className="g-row">
+                            {postPlatforms.map((platform) => (
+                              <span key={platform} className="small muted">{platform}</span>
+                            ))}
+                          </div>
+                        </div>
+                        {(socialSelectedMedia || postMedia.trim()) && (
+                          <div className="g-card">
+                            <div className="g-row" style={{ justifyContent: "space-between" }}>
+                              <span className="kicker">Attached media</span>
+                              <button className="ghost" type="button" onClick={() => { setSocialSelectedMedia(null); setPostMedia(""); }} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Clear</button>
+                            </div>
+                            <div className="g-row" style={{ alignItems: "flex-start" }}>
+                              {socialSelectedMedia && (
+                                socialSelectedMedia.mediaKind === "video"
+                                  ? <video className="media-preview" src={socialSelectedMedia.url} muted loop controls playsInline />
+                                  : <img className="media-preview" src={socialSelectedMedia.url} alt={socialSelectedMedia.alt || socialSelectedMedia.filename} />
+                              )}
+                              <div className="col" style={{ gap: 3 }}>
+                                <span className="small">{socialSelectedMedia?.filename ?? postMedia.split("/").pop() ?? "Media URL"}</span>
+                                <span className="small muted">{socialSelectedMedia ? `${socialSelectedMedia.mediaKind} · ${Math.round(socialSelectedMedia.sizeBytes / 1024)} KB` : "External media URL"}</span>
+                                {socialSelectedMedia && !socialSelectedMedia.usableForPublish && <span className="small" style={{ color: "#ffb340" }}>PUBLIC_URL must be https for platforms to fetch this file.</span>}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                        <div className="g-grid-2">
+                          <label className="g-label">
+                            <span>Or paste a public media URL (image or MP4/WebM video)</span>
+                            <input className="g-input" value={postMedia} onChange={(event) => { setPostMedia(event.target.value); if (event.target.value) setSocialSelectedMedia(null); }} placeholder="https://..." />
+                          </label>
+                          <label className="g-label">
+                            <span>Schedule (optional — still needs approval, then publishes at this time)</span>
+                            <input className="g-input" type="datetime-local" value={postWhen} onChange={(event) => setPostWhen(event.target.value)} />
+                          </label>
+                        </div>
+                        <div className="g-row">
+                          <button className="primary" type="submit" disabled={busy || !postBody.trim() || postPlatforms.length === 0}>
+                            Save draft
+                          </button>
+                          <span className="small muted">Saved as draft. Submit → approve → publish. Nothing sends automatically here.</span>
+                        </div>
+                      </form>
+
+                      <div className="card col" style={{ gap: 10 }}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                          <div className="col" style={{ gap: 2 }}>
+                            <span className="kicker">Media library</span>
+                            <b className="small">Upload photos or short video — optimised automatically</b>
+                            <span className="small muted">Select a file to attach it to the post. Descriptions feed the AI draft. Media URLs are public capability links so Meta and TikTok can fetch them.</span>
+                          </div>
+                          <span className="small muted">{(socialStudio?.media.length ?? 0)} file{(socialStudio?.media.length ?? 0) === 1 ? "" : "s"}</span>
+                        </div>
+                        <div className="g-row g-row--end">
+                          <label className="g-label" style={{ flex: 1, minWidth: 190 }}>
+                            <span>Describe this upload (optional)</span>
+                            <input className="g-input" value={socialMediaDesc} onChange={(event) => setSocialMediaDesc(event.target.value)} placeholder="e.g. Before/after balayage in natural light" />
+                          </label>
+                          <label className="ghost" style={{ display: "inline-flex", alignItems: "center", padding: "8px 12px", borderRadius: 10, border: "1px solid var(--border)", cursor: !live || socialBusy === "media" ? "not-allowed" : "pointer", fontSize: 12, opacity: !live || socialBusy === "media" ? 0.55 : 1 }}>
+                            {socialBusy === "media" ? "Uploading..." : "Upload image / video"}
+                            <input type="file" accept="image/png,image/jpeg,image/webp,image/avif,video/mp4,video/webm" multiple disabled={!live || socialBusy === "media"} onChange={(event) => void onUploadSocialMedia(event)} style={{ display: "none" }} />
+                          </label>
+                        </div>
+                        {(socialStudio?.media.length ?? 0) > 0 ? (
+                          <div className="media-grid">
+                            {socialStudio!.media.map((item) => (
+                              <div key={item.id} className={"media-card" + (socialSelectedMedia?.id === item.id ? " on" : "")}>
+                                <button
+                                  type="button"
+                                  aria-label={`Use ${item.filename}`}
+                                  onClick={() => { setSocialSelectedMedia(item); setPostMedia(item.url); setNotice(`Attached ${item.filename}.`); }}
+                                  style={{ border: 0, padding: 0, background: "transparent", display: "block", width: "100%", cursor: "pointer" }}
+                                >
+                                  {item.mediaKind === "video" ? (
+                                    <video className="media-thumb" src={item.url} muted loop playsInline preload="metadata" />
+                                  ) : (
+                                    <img className="media-thumb" src={item.url} alt={item.alt || item.filename} loading="lazy" />
+                                  )}
+                                </button>
+                                <div className="media-meta">
+                                  <span title={item.filename} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.filename}</span>
+                                  <span>{item.mediaKind === "video" ? "video" : "image"}</span>
+                                </div>
+                                <button type="button" className="media-del" aria-label={`Delete ${item.filename}`} disabled={!live || socialBusy === `media:${item.id}`} onClick={() => void onDeleteSocialMedia(item)}>x</button>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="small muted">No media yet. Upload a JPG, PNG, WebP, AVIF or MP4/WebM up to 8MB.</span>
+                        )}
+                      </div>
+
+                      <div className="card col" style={{ gap: 10 }}>
+                        <span className="kicker">Turn a concept into launch posts</span>
+                        <span className="small muted">Uses the concept&apos;s own headline, services, owner-supplied highlights and contact details only. Free and deterministic — no model call needed.</span>
+                        <div className="g-row g-row--end">
+                          <label className="g-label" style={{ flex: 1, minWidth: 220 }}>
+                            <span>Concept</span>
+                            <select className="g-select full" value={socialExtras.fromConceptId} onChange={(event) => setSocialExtras({ ...socialExtras, fromConceptId: event.target.value })}>
+                              <option value="">Choose a concept...</option>
+                              {(socialStudio?.approvedConcepts ?? []).map((concept) => (
+                                <option key={concept.id} value={concept.id}>{concept.business} — {concept.title.slice(0, 58)} ({concept.status})</option>
+                              ))}
+                            </select>
+                          </label>
+                          <button className="ghost" type="button" disabled={!live || !socialExtras.fromConceptId || socialBusy === "from-concept"} onClick={() => void onPostsFromConcept()}>
+                            {socialBusy === "from-concept" ? "Drafting..." : "Draft launch posts"}
+                          </button>
+                        </div>
+                        <div className="g-row">
+                          {platforms.map((platform) => (
+                            <label key={platform} className="g-row" style={{ gap: 4 }}>
+                              <input
+                                type="checkbox"
+                                checked={socialExtras.conceptPlatforms.includes(platform)}
+                                onChange={(event) => setSocialExtras({
+                                  ...socialExtras,
+                                  conceptPlatforms: event.target.checked
+                                    ? [...new Set([...socialExtras.conceptPlatforms, platform])]
+                                    : socialExtras.conceptPlatforms.filter((p) => p !== platform),
+                                })}
+                              />
+                              <span className="small">{platform}</span>
+                            </label>
+                          ))}
+                          <span className="small muted">Drafts appear in the queue on the right; attach media before approval.</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="col" style={{ gap: 12 }}>
+                      <div className="card col" style={{ gap: 10 }}>
+                        <div className="col" style={{ gap: 2 }}>
+                          <span className="kicker">Accounts &amp; connections</span>
+                          <b>Use the business&apos;s own accounts. Tokens stay encrypted server-side.</b>
+                          <span className="small muted">When several accounts are connected for one platform, publishing uses the most recently connected account. Reconnect when a token expires.</span>
+                        </div>
+                        <div className="oauth-grid">
+                          <div className="g-card">
+                            <b className="small">Facebook Page + Instagram</b>
+                            <span className="small muted">One Meta login connects every Page you manage and any linked Instagram Business account.</span>
+                            <button className="primary" type="button" disabled={!live || socialBusy === "oauth:meta"} onClick={() => void onStartOAuth("meta")}>
+                              {socialBusy === "oauth:meta" ? "Opening..." : "Connect Facebook & Instagram"}
+                            </button>
+                            {!socialStudio?.oauth.meta.configured && (
+                              <span className="small muted">OAuth env missing: {socialStudio?.oauth.meta.missing.join(", ") || "META_APP_ID, META_APP_SECRET"}. Manual token connect works meanwhile.</span>
+                            )}
+                          </div>
+                          <div className="g-card">
+                            <b className="small">TikTok</b>
+                            <span className="small muted">Login Kit + Content Posting API. Direct posts default to SELF_ONLY until TikTok approves the app for public posting.</span>
+                            <button className="primary" type="button" disabled={!live || socialBusy === "oauth:tiktok"} onClick={() => void onStartOAuth("tiktok")}>
+                              {socialBusy === "oauth:tiktok" ? "Opening..." : "Connect TikTok"}
+                            </button>
+                            {!socialStudio?.oauth.tiktok.configured && (
+                              <span className="small muted">OAuth env missing: {socialStudio?.oauth.tiktok.missing.join(", ") || "TIKTOK_CLIENT_KEY, TIKTOK_CLIENT_SECRET"}.</span>
+                            )}
+                          </div>
+                        </div>
+
+                        {accounts.length > 0 && (
+                          <div className="col" style={{ gap: 6 }}>
+                            {accounts.map((account) => (
+                              <div key={account.id} className="g-row" style={{ justifyContent: "space-between", padding: "6px 9px", borderRadius: 9, background: "var(--surface-2)" }}>
+                                <span className="small"><b>{account.platform}</b>{account.handle ? ` · ${account.handle}` : ""}</span>
+                                <span className="g-row">
+                                  <Pill tone={account.connected ? "good" : "warn"}>{account.connected ? "connected" : account.status}</Pill>
+                                  <button className="ghost" type="button" disabled={!live || socialBusy === `disconnect:${account.id}`} onClick={() => void onDisconnectSocialAccount(account.id, `${account.platform} ${account.handle ?? ""}`.trim())} style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}>
+                                    Disconnect
+                                  </button>
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <details>
+                          <summary className="small muted">Manual token connect (fallback)</summary>
+                          <form className="col" style={{ gap: 8, marginTop: 8 }} onSubmit={onConnectAccount}>
+                            <div className="g-grid-2">
+                              <label className="g-label">
+                                <span>Platform</span>
+                                <select className="g-select" value={accountPlatform} onChange={(event) => setAccountPlatform(event.target.value)}>
+                                  <option value="instagram">Instagram</option>
+                                  <option value="facebook">Facebook page</option>
+                                  <option value="threads">Threads</option>
+                                  <option value="tiktok">TikTok</option>
+                                </select>
+                              </label>
+                              <label className="g-label">
+                                <span>Handle (optional)</span>
+                                <input className="g-input" value={accountHandle} onChange={(event) => setAccountHandle(event.target.value)} placeholder="@handle" />
+                              </label>
+                              <label className="g-label">
+                                <span>IG user id / Page id / TikTok open_id</span>
+                                <input className="g-input" value={accountExternal} onChange={(event) => setAccountExternal(event.target.value)} placeholder="1784..." />
+                              </label>
+                              <label className="g-label">
+                                <span>Access token</span>
+                                <input className="g-input" type="password" value={accountToken} onChange={(event) => setAccountToken(event.target.value)} placeholder="Paste token — sealed before storage" autoComplete="off" />
+                              </label>
+                            </div>
+                            <button className="ghost" type="submit" disabled={!live || accountBusy || !accountExternal.trim() || !accountToken.trim()}>
+                              {accountBusy ? "Connecting..." : "Connect manually"}
+                            </button>
+                          </form>
+                        </details>
+
+                        {socialStudio && (
+                          <details>
+                            <summary className="small muted">Webhook URLs for DMs &amp; comments</summary>
+                            <div className="col" style={{ gap: 4, marginTop: 8 }}>
+                              <span className="small muted">Meta webhook URL: <code>{socialStudio.webhooks.meta}</code> (verify token configured: {socialStudio.webhooks.metaVerifyConfigured ? "yes" : "no — set META_WEBHOOK_VERIFY_TOKEN"})</span>
+                              <span className="small muted">TikTok webhook URL: <code>{socialStudio.webhooks.tiktok}</code></span>
+                              <span className="small muted">No webhook access yet? Log DMs/comments manually in the Inbox tab — the same reply assistant works.</span>
+                            </div>
+                          </details>
+                        )}
+                      </div>
+
+                      <div className="col" style={{ gap: 10 }}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-end", gap: 8 }}>
+                          <div className="col" style={{ gap: 2 }}>
+                            <span className="kicker">Approval queue</span>
+                            <b className="small">{posts.length} post{posts.length === 1 ? "" : "s"}</b>
+                          </div>
+                          <button className="ghost" type="button" onClick={() => { setSocialTab("calendar"); }} style={{ minHeight: 30, padding: "3px 10px", fontSize: 12 }}>Plan more</button>
+                        </div>
+                        {posts.length === 0 && <div className="empty">Nothing queued yet. Write the first post on the left; it stays a draft until you approve it.</div>}
+                        {posts.map((post) => (
+                          <div className="card col" key={post.id} style={{ gap: 8 }}>
+                            <div className="row" style={{ justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                              <Pill tone={toneForStatus(post.status)}>{post.status.replace(/_/g, " ")}</Pill>
+                              <span className="small muted">{post.platforms.join(" · ")}</span>
+                            </div>
+                            {post.mediaUrl && (
+                              /\.(mp4|webm)(\?|$)|kind=video/i.test(post.mediaUrl)
+                                ? <video className="media-preview" src={post.mediaUrl} muted loop controls playsInline />
+                                : <img className="media-preview" src={post.mediaUrl} alt="Post media" />
+                            )}
+                            <p className="g-copy" style={{ margin: 0 }}>{post.body}</p>
+                            {post.scheduledAt && post.status === "scheduled" && <span className="small muted">Scheduled {new Date(post.scheduledAt).toLocaleString()}</span>}
+                            {post.publishedAt && <span className="small muted">Published {new Date(post.publishedAt).toLocaleString()}</span>}
+                            {post.status === "failed" && (
+                              <span className="small" style={{ color: "#ffb340" }}>
+                                {Object.entries(post.results ?? {}).map(([platform, result]) => `${platform}: ${result && typeof result === "object" && "error" in result ? String(result.error ?? "failed") : "failed"}`).join(" · ")}
+                              </span>
+                            )}
+                            <div className="g-row">
+                              {post.status === "draft" && (
+                                <button className="ghost" type="button" onClick={() => void onPostAction(post.id, "submit")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Submit for approval</button>
+                              )}
+                              {(post.status === "draft" || post.status === "pending_approval") && (
+                                <button className="primary" type="button" onClick={() => void onPostAction(post.id, "approve")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Approve</button>
+                              )}
+                              {["approved", "scheduled", "failed"].includes(post.status) && (
+                                <button className="primary" type="button" onClick={() => void onPostAction(post.id, "publish")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Publish now</button>
+                              )}
+                              <a className="palette-btn" href={`https://x.com/intent/post?text=${encodeURIComponent(post.body)}`} target="_blank" rel="noreferrer">Open on X (manual)</a>
+                              {post.status !== "published" && (
+                                <span className="small muted">Instagram needs media; TikTok needs an MP4/WebM URL; missing channels report honestly.</span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {socialTab === "calendar" && (
+                  <div className="col" style={{ gap: 12 }}>
+                    <div className="card col" style={{ gap: 10 }}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                        <div className="col" style={{ gap: 2 }}>
+                          <span className="kicker">Weekly content plan</span>
+                          <b>Seven grounded post ideas for {socialStudio?.businessName || "your business"}</b>
+                          <span className="small muted">Detected type: {socialStudio?.planKind ?? "general"} · Ideas use only your services, profile and facts. Edit or draft any item, then approve before publishing.</span>
+                        </div>
+                        <div className="g-row g-row--end">
+                          <label className="g-label" style={{ minWidth: 150 }}>
+                            <span>Start date (optional)</span>
+                            <input className="g-input" type="date" value={socialExtras.planDate} onChange={(event) => setSocialExtras({ ...socialExtras, planDate: event.target.value })} />
+                          </label>
+                          <label className="g-label" style={{ minWidth: 190 }}>
+                            <span>Weekly focus (optional)</span>
+                            <input className="g-input" value={socialExtras.planFocus} onChange={(event) => setSocialExtras({ ...socialExtras, planFocus: event.target.value })} placeholder="e.g. weekend bookings, new service" />
+                          </label>
+                          <button className="primary" type="button" disabled={!live || socialBusy === "plan"} onClick={() => void onGenerateSocialPlan()}>
+                            {socialBusy === "plan" ? "Planning..." : socialStudio?.plan.items.length ? "Regenerate plan" : "Generate weekly plan"}
+                          </button>
+                        </div>
+                      </div>
+                      {(socialStudio?.pillars ?? []).length > 0 && (
+                        <div className="g-row">
+                          <span className="small muted">Content pillars:</span>
+                          {socialStudio!.pillars.map((pillar) => (
+                            <span key={pillar.id} className="chip" title={pillar.description}>{pillar.label}</span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {(!socialStudio || socialStudio.plan.items.length === 0) && (
+                      <div className="empty">No plan yet. Generate a weekly plan from your profile, services and opening hours — no model key needed.</div>
+                    )}
+
+                    <div className="g-grid-2">
+                      {(socialStudio?.plan.items ?? []).map((item) => (
+                        <article className="card col" key={item.id} style={{ gap: 8 }}>
+                          <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 6, flexWrap: "wrap" }}>
+                            <div className="col" style={{ gap: 2 }}>
+                              <span className="kicker">{item.dayLabel} · {item.date}</span>
+                              <b>{item.pillar} <span className="small muted">· {item.format}</span></b>
+                            </div>
+                            <Pill tone={item.status === "posted" ? "good" : item.status === "drafted" ? "info" : item.status === "skipped" ? "warn" : "neutral"}>{item.status}</Pill>
+                          </div>
+                          <span className="small">{item.idea}</span>
+                          <textarea
+                            key={item.id + ":" + (item.caption.length > 0 ? item.caption.slice(0, 12) + item.caption.length : "empty")}
+                            className="g-textarea"
+                            rows={4}
+                            defaultValue={item.caption}
+                            onBlur={(event) => {
+                              const next = event.target.value.trim();
+                              if (next !== item.caption && next) void onUpdateSocialPlanItem(item, { caption: next });
+                            }}
+                          />
+                          <div className="g-row" style={{ justifyContent: "space-between" }}>
+                            <span className="small muted">Platforms: {item.platforms.join(", ")}</span>
+                            <div className="g-row">
+                              {item.status !== "skipped" && (
+                                <button className="ghost" type="button" disabled={!live || socialBusy === `plan:${item.id}`} onClick={() => void onUpdateSocialPlanItem(item, { status: "skipped" })} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Skip</button>
+                              )}
+                              {item.status === "skipped" && (
+                                <button className="ghost" type="button" disabled={!live || socialBusy === `plan:${item.id}`} onClick={() => void onUpdateSocialPlanItem(item, { status: "planned" })} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Restore</button>
+                              )}
+                              {item.status !== "posted" && !item.postId && (
+                                <button className="primary" type="button" disabled={!live || socialBusy === `plan-draft:${item.id}`} onClick={() => void onDraftFromPlanItem(item)} style={{ minHeight: 28, padding: "3px 9px", fontSize: 11 }}>
+                                  {socialBusy === `plan-draft:${item.id}` ? "Creating..." : "Draft as post"}
+                                </button>
+                              )}
+                              {item.postId && <span className="small muted">Draft created</span>}
+                            </div>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {socialTab === "inbox" && (
+                  <div className="col" style={{ gap: 12 }}>
+                    <div className="fd-split">
+                      <form className="card col" style={{ gap: 8 }} onSubmit={(event) => void onAddSocialInboxMessage(event)}>
+                        <div className="col" style={{ gap: 2 }}>
+                          <span className="kicker">Log a message</span>
+                          <b>Paste a DM, comment or WhatsApp question to draft a grounded reply</b>
+                          <span className="small muted">Webhooks fill this inbox automatically when configured. Manual logging works right now with no permissions.</span>
+                        </div>
+                        <div className="g-grid-2">
+                          <label className="g-label">
+                            <span>Platform</span>
+                            <select className="g-select" value={socialInboxForm.platform} onChange={(event) => setSocialInboxForm({ ...socialInboxForm, platform: event.target.value })}>
+                              {["instagram", "facebook", "threads", "tiktok", "whatsapp", "manual"].map((platform) => <option key={platform} value={platform}>{platform}</option>)}
+                            </select>
+                          </label>
+                          <label className="g-label">
+                            <span>Type</span>
+                            <select className="g-select" value={socialInboxForm.kind} onChange={(event) => setSocialInboxForm({ ...socialInboxForm, kind: event.target.value as typeof socialInboxForm.kind })}>
+                              <option value="dm">DM / message</option>
+                              <option value="comment">Comment</option>
+                              <option value="mention">Mention</option>
+                              <option value="manual">Other</option>
+                            </select>
+                          </label>
+                          <label className="g-label">
+                            <span>From (name)</span>
+                            <input className="g-input" value={socialInboxForm.fromName} onChange={(event) => setSocialInboxForm({ ...socialInboxForm, fromName: event.target.value })} placeholder="e.g. Ann W." />
+                          </label>
+                          <label className="g-label">
+                            <span>Handle (optional)</span>
+                            <input className="g-input" value={socialInboxForm.handle} onChange={(event) => setSocialInboxForm({ ...socialInboxForm, handle: event.target.value })} placeholder="@ann" />
+                          </label>
+                        </div>
+                        <label className="g-label">
+                          <span>Their message or comment</span>
+                          <textarea className="g-textarea" rows={3} value={socialInboxForm.text} onChange={(event) => setSocialInboxForm({ ...socialInboxForm, text: event.target.value })} placeholder="e.g. How much for braids and do you have a slot on Saturday?" />
+                        </label>
+                        <div className="g-row">
+                          <button className="primary" type="submit" disabled={!live || socialBusy === "inbox-add" || !socialInboxForm.text.trim()}>
+                            {socialBusy === "inbox-add" ? "Saving..." : "Add to inbox"}
+                          </button>
+                        </div>
+                      </form>
+
+                      <div className="card col" style={{ gap: 8 }}>
+                        <span className="kicker">How replies stay safe</span>
+                        <span className="small muted">Reply drafts use only your Front Desk services, prices, hours, contact details, FAQ answers, Brand profile and Memory facts. They never send automatically: copy the draft into the app yourself, then mark it done. Convert genuine enquiries into Desk leads with one click.</span>
+                        {socialStudio && (
+                          <div className="col" style={{ gap: 4 }}>
+                            <span className="small muted">Meta webhook: <code>{socialStudio.webhooks.meta}</code></span>
+                            <span className="small muted">TikTok webhook: <code>{socialStudio.webhooks.tiktok}</code></span>
+                          </div>
+                        )}
+                        <button className="ghost" type="button" onClick={() => { setFrontdeskTab("tools"); setScreen("frontdesk"); }} style={{ alignSelf: "flex-start" }}>Open Front Desk quick replies</button>
+                      </div>
+                    </div>
+
+                    {(!socialStudio || socialStudio.inbox.length === 0) && <div className="empty">Inbox is empty. Add a message above, or connect webhooks so DMs and comments land here automatically.</div>}
+
+                    <div className="col" style={{ gap: 10 }}>
+                      {(socialStudio?.inbox ?? []).map((item) => (
+                        <article className="card col" key={item.id} style={{ gap: 8 }}>
+                          <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 6, flexWrap: "wrap" }}>
+                            <div className="col" style={{ gap: 2 }}>
+                              <span className="kicker">{item.platform} · {item.kind} · {item.source === "webhook" ? "webhook" : "logged"} · {shortDate(item.createdAt)}</span>
+                              <b>{item.fromName}{item.handle ? ` · ${item.handle}` : ""}</b>
+                            </div>
+                            <div className="g-row">
+                              {item.leadId && <Pill tone="good">Lead created</Pill>}
+                              <Pill tone={item.status === "new" ? "warn" : item.status === "drafted" ? "info" : item.status === "ignored" ? "neutral" : "good"}>{item.status}</Pill>
+                            </div>
+                          </div>
+                          <p className="g-copy g-copy--quote" style={{ margin: 0 }}>{item.text}</p>
+                          {item.permalink && <a className="small" href={item.permalink} target="_blank" rel="noreferrer">Open original</a>}
+                          <textarea
+                            key={item.id + ":" + (item.replyDraft?.length ?? 0)}
+                            className="g-textarea"
+                            rows={item.replyDraft ? 3 : 1}
+                            defaultValue={item.replyDraft ?? ""}
+                            placeholder="Reply draft will appear here. You can also write your own."
+                            onBlur={(event) => {
+                              const next = event.target.value.trim();
+                              if (next && next !== (item.replyDraft ?? "")) void onUpdateInboxDraft(item, next);
+                            }}
+                          />
+                          <div className="g-row">
+                            <button className="primary" type="button" disabled={!live || socialBusy === `inbox-reply:${item.id}`} onClick={() => void onDraftInboxReply(item)} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                              {socialBusy === `inbox-reply:${item.id}` ? "Drafting..." : item.replyDraft ? "Redraft with AI" : "Draft reply"}
+                            </button>
+                            {item.replyDraft && (
+                              <button className="ghost" type="button" onClick={() => { void navigator.clipboard.writeText(item.replyDraft ?? "").then(() => setNotice("Reply copied. Paste it in the platform, then mark done.")).catch(() => setNotice("Could not copy automatically — select the reply text and copy it.")); }} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                                Copy reply
+                              </button>
+                            )}
+                            {!item.leadId && (
+                              <button className="ghost" type="button" disabled={!live || socialBusy === `inbox-lead:${item.id}`} onClick={() => void onConvertInboxLead(item)} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                                {socialBusy === `inbox-lead:${item.id}` ? "Creating..." : "Create lead"}
+                              </button>
+                            )}
+                            {item.status !== "done" && (
+                              <button className="ghost" type="button" disabled={!live || socialBusy === `inbox:${item.id}`} onClick={() => void onInboxStatus(item, "done")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                                Mark done
+                              </button>
+                            )}
+                            {item.status === "new" && (
+                              <button className="ghost" type="button" disabled={!live || socialBusy === `inbox:${item.id}`} onClick={() => void onInboxStatus(item, "ignored")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                                Ignore
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {socialTab === "reviews" && (
+                  <div className="col" style={{ gap: 12 }}>
+                    <div className="fd-split">
+                      <form className="card col" style={{ gap: 8 }} onSubmit={(event) => void onAddSocialReview(event)}>
+                        <div className="col" style={{ gap: 2 }}>
+                          <span className="kicker">Reviews assistant</span>
+                          <b>Log a Google / Facebook / TikTok review and draft a calm, grounded reply</b>
+                          <span className="small muted">Copy the reply onto the review platform yourself. Desk never auto-posts reviews or invents offers.</span>
+                        </div>
+                        <div className="g-grid-2">
+                          <label className="g-label">
+                            <span>Platform</span>
+                            <select className="g-select" value={socialReviewForm.platform} onChange={(event) => setSocialReviewForm({ ...socialReviewForm, platform: event.target.value })}>
+                              <option value="google">Google</option>
+                              <option value="facebook">Facebook</option>
+                              <option value="tiktok">TikTok</option>
+                              <option value="other">Other</option>
+                            </select>
+                          </label>
+                          <label className="g-label">
+                            <span>Reviewer name</span>
+                            <input className="g-input" value={socialReviewForm.author} onChange={(event) => setSocialReviewForm({ ...socialReviewForm, author: event.target.value })} placeholder="e.g. Ann W." />
+                          </label>
+                          <label className="g-label">
+                            <span>Rating</span>
+                            <select className="g-select" value={socialReviewForm.rating} onChange={(event) => setSocialReviewForm({ ...socialReviewForm, rating: Number(event.target.value) })}>
+                              {[5, 4, 3, 2, 1].map((rating) => <option key={rating} value={rating}>{rating} star{rating === 1 ? "" : "s"}</option>)}
+                            </select>
+                          </label>
+                          <label className="g-label">
+                            <span>Review date</span>
+                            <input className="g-input" type="date" value={socialReviewForm.reviewedAt} onChange={(event) => setSocialReviewForm({ ...socialReviewForm, reviewedAt: event.target.value })} />
+                          </label>
+                        </div>
+                        <label className="g-label">
+                          <span>Review text</span>
+                          <textarea className="g-textarea" rows={3} value={socialReviewForm.text} onChange={(event) => setSocialReviewForm({ ...socialReviewForm, text: event.target.value })} placeholder="Paste the review exactly as written." />
+                        </label>
+                        <button className="primary" type="submit" disabled={!live || socialBusy === "review-add" || !socialReviewForm.text.trim()}>
+                          {socialBusy === "review-add" ? "Saving..." : "Add review"}
+                        </button>
+                      </form>
+
+                      <form className="card col" style={{ gap: 8 }} onSubmit={(event) => void onCreateReviewRequest(event)}>
+                        <div className="col" style={{ gap: 2 }}>
+                          <span className="kicker">Ask for a review</span>
+                          <b>Draft a personal request with your real review link</b>
+                          <span className="small muted">Set your review link in Front Desk Setup. Nothing is sent automatically — open WhatsApp/Email/SMS, send it yourself, then mark it sent.</span>
+                        </div>
+                        <div className="g-grid-2">
+                          <label className="g-label">
+                            <span>Customer name</span>
+                            <input className="g-input" value={socialReviewRequestForm.customerName} onChange={(event) => setSocialReviewRequestForm({ ...socialReviewRequestForm, customerName: event.target.value })} placeholder="e.g. Ann W." />
+                          </label>
+                          <label className="g-label">
+                            <span>Service (optional)</span>
+                            <input className="g-input" value={socialReviewRequestForm.service} onChange={(event) => setSocialReviewRequestForm({ ...socialReviewRequestForm, service: event.target.value })} placeholder="e.g. Haircut & styling" />
+                          </label>
+                          <label className="g-label">
+                            <span>Phone / email</span>
+                            <input className="g-input" value={socialReviewRequestForm.contact} onChange={(event) => setSocialReviewRequestForm({ ...socialReviewRequestForm, contact: event.target.value })} placeholder="+254... or email" />
+                          </label>
+                          <label className="g-label">
+                            <span>Channel</span>
+                            <select className="g-select" value={socialReviewRequestForm.channel} onChange={(event) => setSocialReviewRequestForm({ ...socialReviewRequestForm, channel: event.target.value as "whatsapp" | "email" })}>
+                              <option value="whatsapp">WhatsApp / SMS</option>
+                              <option value="email">Email</option>
+                            </select>
+                          </label>
+                        </div>
+                        <button className="primary" type="submit" disabled={!live || socialBusy === "review-request" || !socialReviewRequestForm.customerName.trim()}>
+                          {socialBusy === "review-request" ? "Preparing..." : "Draft review request"}
+                        </button>
+                        {!socialStudio?.reviewLink && <span className="small muted">No review link set yet — add your Google/Facebook review URL in Front Desk Setup first.</span>}
+                      </form>
+                    </div>
+
+                    <div className="col" style={{ gap: 10 }}>
+                      <span className="kicker">Review queue ({(socialStudio?.reviews.length ?? 0)})</span>
+                      {(!socialStudio || socialStudio.reviews.length === 0) && <div className="empty">No reviews logged yet. Add one above when a customer leaves feedback.</div>}
+                      {(socialStudio?.reviews ?? []).map((review) => (
+                        <article className="card col" key={review.id} style={{ gap: 8 }}>
+                          <div className="row" style={{ justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                            <b>{review.author} <span className="small muted">· {review.platform} · {review.reviewedAt}</span></b>
+                            <span className="g-row">
+                              <Pill tone={review.rating >= 4 ? "good" : review.rating <= 2 ? "warn" : "neutral"}>{"★".repeat(review.rating)}{"☆".repeat(5 - review.rating)}</Pill>
+                              <Pill tone={review.status === "replied" ? "good" : review.status === "drafted" ? "info" : review.status === "ignored" ? "neutral" : "warn"}>{review.status}</Pill>
+                            </span>
+                          </div>
+                          <p className="g-copy g-copy--quote" style={{ margin: 0 }}>{review.text}</p>
+                          <textarea
+                            key={review.id + ":" + (review.replyDraft?.length ?? 0)}
+                            className="g-textarea"
+                            rows={review.replyDraft ? 3 : 1}
+                            defaultValue={review.replyDraft ?? ""}
+                            placeholder="Reply draft appears here after you press Draft reply."
+                            onBlur={(event) => {
+                              const next = event.target.value.trim();
+                              if (next && next !== (review.replyDraft ?? "")) void updateSocialReview(review.id, { replyDraft: next }).then(() => refreshSocialStudio(false));
+                            }}
+                          />
+                          <div className="g-row">
+                            <button className="primary" type="button" disabled={!live || socialBusy === `review-reply:${review.id}`} onClick={() => void onDraftReviewReply(review)} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                              {socialBusy === `review-reply:${review.id}` ? "Drafting..." : review.replyDraft ? "Redraft reply" : "Draft reply"}
+                            </button>
+                            {review.replyDraft && (
+                              <button className="ghost" type="button" onClick={() => { void navigator.clipboard.writeText(review.replyDraft ?? "").then(() => setNotice("Review reply copied.")).catch(() => setNotice("Select and copy the reply manually.")); }} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Copy reply</button>
+                            )}
+                            {review.status !== "replied" && (
+                              <button className="ghost" type="button" disabled={!live || socialBusy === `review:${review.id}`} onClick={() => void onReviewStatus(review, "replied")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Mark replied</button>
+                            )}
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+
+                    <div className="col" style={{ gap: 10 }}>
+                      <span className="kicker">Review requests ({(socialStudio?.reviewRequests.length ?? 0)})</span>
+                      {(!socialStudio || socialStudio.reviewRequests.length === 0) && <span className="small muted">No review requests yet.</span>}
+                      {(socialStudio?.reviewRequests ?? []).map((request) => (
+                        <div className="g-card" key={request.id}>
+                          <div className="row" style={{ justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                            <b className="small">{request.customerName} · {request.channel} {request.service ? `· ${request.service}` : ""}</b>
+                            <Pill tone={request.status === "done" ? "good" : request.status === "sent" ? "info" : "neutral"}>{request.status}</Pill>
+                          </div>
+                          <p className="g-copy" style={{ margin: 0 }}>{request.message}</p>
+                          <div className="g-row">
+                            {(socialReviewRequestLinks[request.id] ?? []).map((link) => (
+                              <a key={link.label} className="palette-btn" href={link.href} target="_blank" rel="noreferrer">{link.label}</a>
+                            ))}
+                            <button className="ghost" type="button" onClick={() => { void navigator.clipboard.writeText(request.message).then(() => setNotice("Review request message copied.")).catch(() => setNotice("Select and copy the message manually.")); }} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Copy message</button>
+                            {request.status === "draft" && (
+                              <button className="ghost" type="button" disabled={!live || socialBusy === `review-request:${request.id}`} onClick={() => void onReviewRequestStatus(request, "sent")} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Mark sent</button>
+                            )}
+                            {request.status !== "done" && (
+                              <button className="ghost" type="button" disabled={!live || socialBusy === `review-request:${request.id}`} onClick={() => void onReviewRequestStatus(request, "done")} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Mark done</button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {socialTab === "ads" && (
+                  <div className="col" style={{ gap: 12 }}>
+                    <div className="notice">
+                      <span>
+                        Ads stay in your own ad account with your own payment method. Desk plans, enforces your budget guardrails and can create a <b>PAUSED</b> campaign shell only — it never activates ads, stores ad payment details or spends money.
+                      </span>
+                    </div>
+                    <div className="fd-split">
+                      <form className="card col" style={{ gap: 8 }} onSubmit={(event) => void onSaveAdsSettings(event)}>
+                        <div className="col" style={{ gap: 2 }}>
+                          <span className="kicker">Guardrails</span>
+                          <b>Hard budget caps for this workspace</b>
+                          <span className="small muted">Ready and pushed campaigns must fit inside the daily and monthly caps. Lowering a cap does not stop ads already running in Meta Ads Manager — use the kill switch there.</span>
+                        </div>
+                        <div className="g-grid-2">
+                          <label className="g-label">
+                            <span>Currency</span>
+                            <input className="g-input" value={socialAdsSettings.currency} onChange={(event) => setSocialAdsSettings({ ...socialAdsSettings, currency: event.target.value })} placeholder="KES" />
+                          </label>
+                          <label className="g-label">
+                            <span>Max active daily budget</span>
+                            <input className="g-input" type="number" min={0} value={socialAdsSettings.maxDailyBudget} onChange={(event) => setSocialAdsSettings({ ...socialAdsSettings, maxDailyBudget: event.target.value })} />
+                          </label>
+                          <label className="g-label">
+                            <span>Max monthly budget</span>
+                            <input className="g-input" type="number" min={0} value={socialAdsSettings.maxMonthlyBudget} onChange={(event) => setSocialAdsSettings({ ...socialAdsSettings, maxMonthlyBudget: event.target.value })} />
+                          </label>
+                          <label className="g-label">
+                            <span>Meta ad account ID (act_...) for paused push</span>
+                            <input className="g-input" value={socialAdsSettings.metaAdAccountId} onChange={(event) => setSocialAdsSettings({ ...socialAdsSettings, metaAdAccountId: event.target.value })} placeholder="act_1234567890" />
+                          </label>
+                        </div>
+                        <button className="ghost" type="submit" disabled={!live || socialBusy === "ads-settings"}>
+                          {socialBusy === "ads-settings" ? "Saving..." : "Save guardrails"}
+                        </button>
+                      </form>
+
+                      <form className="card col" style={{ gap: 8 }} onSubmit={(event) => void onCreateAd(event)}>
+                        <div className="col" style={{ gap: 2 }}>
+                          <span className="kicker">Plan a campaign</span>
+                          <b>Local objective, audience, creative and budget</b>
+                        </div>
+                        <div className="g-grid-2">
+                          <label className="g-label">
+                            <span>Campaign name</span>
+                            <input className="g-input" value={socialAdForm.name} onChange={(event) => setSocialAdForm({ ...socialAdForm, name: event.target.value })} placeholder="e.g. Weekend wash & fold offer" />
+                          </label>
+                          <label className="g-label">
+                            <span>Objective</span>
+                            <select className="g-select" value={socialAdForm.objective} onChange={(event) => setSocialAdForm({ ...socialAdForm, objective: event.target.value })}>
+                              {(socialStudio?.adObjectives ?? []).map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}
+                            </select>
+                          </label>
+                          <label className="g-label">
+                            <span>Platform</span>
+                            <select className="g-select" value={socialAdForm.platform} onChange={(event) => setSocialAdForm({ ...socialAdForm, platform: event.target.value })}>
+                              <option value="meta">Meta (Facebook + Instagram)</option>
+                              <option value="facebook">Facebook</option>
+                              <option value="instagram">Instagram</option>
+                              <option value="tiktok">TikTok (plan only)</option>
+                            </select>
+                          </label>
+                          <label className="g-label">
+                            <span>Use an existing post as creative (optional)</span>
+                            <select className="g-select" value={socialAdForm.postId} onChange={(event) => setSocialAdForm({ ...socialAdForm, postId: event.target.value })}>
+                              <option value="">Write custom creative below</option>
+                              {posts.map((post) => <option key={post.id} value={post.id}>{post.status} · {post.body.slice(0, 48)}...</option>)}
+                            </select>
+                          </label>
+                          <label className="g-label">
+                            <span>Daily budget ({socialAdsSettings.currency})</span>
+                            <input className="g-input" type="number" min={1} value={socialAdForm.dailyBudget} onChange={(event) => setSocialAdForm({ ...socialAdForm, dailyBudget: event.target.value })} />
+                          </label>
+                          <label className="g-label">
+                            <span>Days</span>
+                            <input className="g-input" type="number" min={1} max={365} value={socialAdForm.durationDays} onChange={(event) => setSocialAdForm({ ...socialAdForm, durationDays: event.target.value })} />
+                          </label>
+                          <label className="g-label">
+                            <span>Location</span>
+                            <input className="g-input" value={socialAdForm.location} onChange={(event) => setSocialAdForm({ ...socialAdForm, location: event.target.value })} placeholder="e.g. Westlands, Nairobi" />
+                          </label>
+                          <label className="g-label">
+                            <span>Radius (km)</span>
+                            <input className="g-input" type="number" min={1} max={80} value={socialAdForm.radiusKm} onChange={(event) => setSocialAdForm({ ...socialAdForm, radiusKm: event.target.value })} />
+                          </label>
+                          <label className="g-label">
+                            <span>Age min / max</span>
+                            <div className="g-row" style={{ flexWrap: "nowrap" }}>
+                              <input className="g-input" type="number" min={13} max={65} value={socialAdForm.ageMin} onChange={(event) => setSocialAdForm({ ...socialAdForm, ageMin: event.target.value })} style={{ width: 80 }} />
+                              <input className="g-input" type="number" min={13} max={65} value={socialAdForm.ageMax} onChange={(event) => setSocialAdForm({ ...socialAdForm, ageMax: event.target.value })} style={{ width: 80 }} />
+                            </div>
+                          </label>
+                          <label className="g-label">
+                            <span>Interests (comma separated)</span>
+                            <input className="g-input" value={socialAdForm.interests} onChange={(event) => setSocialAdForm({ ...socialAdForm, interests: event.target.value })} placeholder="e.g. laundry, home cleaning, Airbnb hosts" />
+                          </label>
+                        </div>
+                        <label className="g-label">
+                          <span>Ad text / creative</span>
+                          <textarea className="g-textarea" rows={2} value={socialAdForm.creativeBody} onChange={(event) => setSocialAdForm({ ...socialAdForm, creativeBody: event.target.value })} placeholder="What should the ad say? Use only real offers and facts." />
+                        </label>
+                        <div className="g-row">
+                          <button className="primary" type="submit" disabled={!live || socialBusy === "ad-create"}>
+                            {socialBusy === "ad-create" ? "Saving..." : "Save campaign draft"}
+                          </button>
+                          <span className="small muted">Draft only. Mark ready after review; push creates a paused shell in Meta.</span>
+                        </div>
+                      </form>
+                    </div>
+
+                    <div className="col" style={{ gap: 10 }}>
+                      <span className="kicker">Campaigns ({(socialStudio?.ads.campaigns.length ?? 0)})</span>
+                      {(!socialStudio || socialStudio.ads.campaigns.length === 0) && <div className="empty">No ad campaigns planned yet. Start with a small daily budget and one clear offer.</div>}
+                      {(socialStudio?.ads.campaigns ?? []).map((campaign) => (
+                        <article className="card col" key={campaign.id} style={{ gap: 8 }}>
+                          <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 6, flexWrap: "wrap" }}>
+                            <div className="col" style={{ gap: 2 }}>
+                              <span className="kicker">{campaign.platform} · {campaign.objective} · {campaign.durationDays} day{campaign.durationDays === 1 ? "" : "s"}</span>
+                              <b>{campaign.name}</b>
+                            </div>
+                            <div className="g-row">
+                              <Pill tone={campaign.status === "pushed_paused" ? "info" : campaign.status === "ready" ? "good" : campaign.status === "archived" ? "neutral" : "neutral"}>{campaign.status.replace("_", " ")}</Pill>
+                              <Pill tone="neutral">{campaign.currency} {formatNumber(String(Math.round(campaign.dailyBudget)))}/day</Pill>
+                            </div>
+                          </div>
+                          <div className="g-grid-3">
+                            <span className="small muted">Audience: {campaign.audience.location || "location not set"} · {campaign.audience.ageMin}–{campaign.audience.ageMax}{campaign.audience.radiusKm ? ` · ${campaign.audience.radiusKm}km` : ""}</span>
+                            <span className="small muted">Interests: {campaign.audience.interests.join(", ") || "broad"}</span>
+                            <span className="small muted">Total cap: {campaign.currency} {formatNumber(String(Math.round(campaign.dailyBudget * campaign.durationDays)))}</span>
+                          </div>
+                          {campaign.creative.body && <p className="g-copy g-copy--quote" style={{ margin: 0 }}>{campaign.creative.body}</p>}
+                          {campaign.creative.mediaUrl && <span className="small muted">Media: {campaign.creative.mediaUrl}</span>}
+                          {campaign.notes && <span className="small muted">{campaign.notes}</span>}
+                          {campaign.externalId && <span className="small muted">Meta campaign id: {campaign.externalId}</span>}
+                          <div className="g-row">
+                            {campaign.status === "draft" && (
+                              <button className="primary" type="button" disabled={!live || socialBusy === `ad:${campaign.id}`} onClick={() => void onUpdateAd(campaign, { status: "ready" })} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Mark ready</button>
+                            )}
+                            {campaign.status === "ready" && (
+                              <>
+                                <button className="primary" type="button" disabled={!live || socialBusy === `ad-push:${campaign.id}`} onClick={() => void onPushAd(campaign)} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                                  {socialBusy === `ad-push:${campaign.id}` ? "Pushing paused shell..." : "Push PAUSED to Meta"}
+                                </button>
+                                <button className="ghost" type="button" disabled={!live || socialBusy === `ad:${campaign.id}`} onClick={() => void onUpdateAd(campaign, { status: "draft" })} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Back to draft</button>
+                              </>
+                            )}
+                            {campaign.status !== "archived" && (
+                              <button className="ghost" type="button" disabled={!live || socialBusy === `ad:${campaign.id}`} onClick={() => void onUpdateAd(campaign, { status: "archived" })} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Archive</button>
+                            )}
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
+          {screen === "frontdesk" && (() => {
+            const draft = frontdeskDraft;
+            const activeServices = draft?.services.filter((service) => service.active) ?? [];
+            const updateDraft = (patch: Partial<LocalConfigInfo>) => setFrontdeskDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+            const updateService = (id: string, patch: Partial<LocalServiceInfo>) => setFrontdeskDraft((prev) => prev ? { ...prev, services: prev.services.map((service) => service.id === id ? { ...service, ...patch } : service) } : prev);
+            const addService = () => setFrontdeskDraft((prev) => prev ? {
+              ...prev,
+              services: [...prev.services, {
+                id: `svc_new_${Math.random().toString(36).slice(2, 8)}`,
+                name: "",
+                description: "",
+                price: "",
+                durationMinutes: 30,
+                kind: "service",
+                active: true,
+                cycleDays: null,
+                depositPct: null,
+              }],
+            } : prev);
+            const removeService = (id: string) => setFrontdeskDraft((prev) => prev ? { ...prev, services: prev.services.filter((service) => service.id !== id) } : prev);
+            const updateFaq = (id: string, patch: Partial<LocalFaqInfo>) => setFrontdeskDraft((prev) => prev ? { ...prev, faq: prev.faq.map((item) => item.id === id ? { ...item, ...patch } : item) } : prev);
+            const addFaq = () => setFrontdeskDraft((prev) => prev ? {
+              ...prev,
+              faq: [...prev.faq, { id: `faq_new_${Math.random().toString(36).slice(2, 8)}`, q: "", a: "" }],
+            } : prev);
+            const removeFaq = (id: string) => setFrontdeskDraft((prev) => prev ? { ...prev, faq: prev.faq.filter((item) => item.id !== id) } : prev);
+            const updateHour = (day: keyof LocalConfigInfo["hours"], patch: { open?: string; close?: string; closed?: boolean }) => setFrontdeskDraft((prev) => prev ? {
+              ...prev,
+              hours: { ...prev.hours, [day]: { ...prev.hours[day], ...patch } },
+            } : prev);
+            const dayKeys: Array<{ key: keyof LocalConfigInfo["hours"]; label: string }> = [
+              { key: "mon", label: "Monday" }, { key: "tue", label: "Tuesday" }, { key: "wed", label: "Wednesday" },
+              { key: "thu", label: "Thursday" }, { key: "fri", label: "Friday" }, { key: "sat", label: "Saturday" }, { key: "sun", label: "Sunday" },
+            ];
+            return (
+              <section className="col">
+                <div className="page-header">
+                  <div className="titles">
+                    <span className="kicker">Front Desk</span>
+                    <h2>Bookings, services and reminders for local service businesses.</h2>
+                  </div>
+                  <span className="small muted">Salons · laundromats · clinics · any service business or meeting booking</span>
+                </div>
+
+                <div className="studio-tabs" role="tablist" aria-label="Front Desk sections">
+                  {([
+                    ["bookings", "Bookings"],
+                    ["setup", "Setup & services"],
+                    ["customers", "Customers"],
+                    ["tools", "Quick replies & tasks"],
+                  ] as const).map(([key, label]) => (
+                    <button key={key} type="button" role="tab" aria-selected={frontdeskTab === key} className={"studio-tab" + (frontdeskTab === key ? " on" : "")} onClick={() => setFrontdeskTab(key)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {!live && <div className="notice notice--warn"><span>Sign in to use Front Desk. Live bookings and services load from your workspace.</span></div>}
+
+                {frontdesk && draft && (
+                  <div className="card col" style={{ gap: 8 }}>
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                      <div className="col" style={{ gap: 2 }}>
+                        <span className="kicker">Public booking page</span>
+                        <b>Share this link with customers — bookings flow straight into Desk and Leads</b>
+                        <span className="small muted">Customers pick a service, choose an available time and get a reference. Nothing is confirmed or messaged automatically; you confirm in Desk and send reminders yourself.</span>
+                      </div>
+                      <div className="g-row">
+                        <button className="ghost" type="button" onClick={() => { void navigator.clipboard.writeText(frontdesk.publicUrl).then(() => setNotice("Booking link copied.")).catch(() => setNotice("Copy the booking link manually.")); }}>Copy link</button>
+                        <a className="ghost" href={frontdesk.publicUrl} target="_blank" rel="noreferrer" style={{ padding: "8px 12px", borderRadius: 10, border: "1px solid var(--border)", fontSize: 12 }}>Open page</a>
+                        <button className="ghost" type="button" disabled={frontdeskBusy === "token"} onClick={() => void onRegenerateBookingToken()}>{frontdeskBusy === "token" ? "Regenerating..." : "New link"}</button>
+                      </div>
+                    </div>
+                    <input className="g-input full" readOnly value={frontdesk.publicUrl} aria-label="Public booking page URL" />
+                  </div>
+                )}
+
+                {frontdeskMessage && (
+                  <div className="card col g-card--accent" style={{ gap: 8 }}>
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <b>{frontdeskMessage.title}</b>
+                      <div className="g-row">
+                        <button className="ghost" type="button" onClick={() => { void navigator.clipboard.writeText(frontdeskMessage.text).then(() => setNotice("Message copied.")).catch(() => setNotice("Select and copy the message manually.")); }}>Copy message</button>
+                        <button className="ghost" type="button" onClick={() => setFrontdeskMessage(null)}>Close</button>
+                      </div>
+                    </div>
+                    <p className="g-copy g-copy--quote" style={{ margin: 0 }}>{frontdeskMessage.text}</p>
+                    <div className="link-row">
+                      {frontdeskMessage.links.length === 0 && <span className="small muted">Add a phone number or email in Setup so WhatsApp / SMS / Email links appear.</span>}
+                      {frontdeskMessage.links.map((link) => (
+                        <a key={link.label} className="palette-btn" href={link.href} target="_blank" rel="noreferrer">{link.label}</a>
+                      ))}
+                      <span className="small muted">Nothing was sent. Open the channel, send it yourself, then mark it sent.</span>
+                    </div>
+                  </div>
+                )}
+
+                {frontdeskTab === "bookings" && (
+                  <>
+                    {!frontdesk && <div className="empty">No Front Desk data loaded yet. Sign in or finish setup to see bookings.</div>}
+                    {frontdesk && draft && (
+                      <>
+                        <div className="fd-grid">
+                          <div className="card stat"><span className="label">Today</span><span className="value">{frontdesk.counts.today}</span></div>
+                          <div className="card stat"><span className="label">Upcoming</span><span className="value">{frontdesk.counts.upcoming}</span></div>
+                          <div className="card stat"><span className="label">Customers</span><span className="value">{frontdesk.counts.customers}</span></div>
+                          <div className="card stat"><span className="label">Open tasks</span><span className="value">{frontdesk.counts.openTasks}</span></div>
+                        </div>
+
+                        <div className="fd-split">
+                          <div className="col" style={{ gap: 10 }}>
+                            <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+                              <span className="kicker">Upcoming appointments</span>
+                              <span className="small muted">{frontdesk.upcoming.length} scheduled</span>
+                            </div>
+                            {frontdesk.upcoming.length === 0 && (
+                              <div className="empty">No upcoming bookings yet. Share your booking page or add a manual booking on the right.</div>
+                            )}
+                            {frontdesk.upcoming.map((booking) => (
+                              <article className="card col" key={booking.id} style={{ gap: 8 }}>
+                                <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                                  <div className="col" style={{ gap: 2 }}>
+                                    <b>{booking.customerName} <span className="small muted">· {booking.serviceName}</span></b>
+                                    <span className="small">{booking.date} at {booking.time} · {booking.durationMinutes} min · ref {booking.ref}{booking.kind === "meeting" ? " · meeting" : ""}</span>
+                                    <span className="small muted">{[booking.phone, booking.email].filter(Boolean).join(" · ") || "No contact details"}</span>
+                                  </div>
+                                  <div className="g-row">
+                                    <Pill tone={booking.status === "confirmed" ? "good" : booking.status === "pending" ? "warn" : "neutral"}>{booking.status.replace("_", " ")}</Pill>
+                                    {booking.reminderSentAt && <Pill tone="info">reminder logged</Pill>}
+                                  </div>
+                                </div>
+                                {booking.notes && <span className="small muted">Notes: {booking.notes}</span>}
+                                <div className="g-row">
+                                  {booking.status === "pending" && (
+                                    <button className="primary" type="button" disabled={!live || frontdeskBusy === `booking:${booking.id}`} onClick={() => void onBookingStatus(booking, "confirmed")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Confirm</button>
+                                  )}
+                                  {["pending", "confirmed"].includes(booking.status) && (
+                                    <button className="ghost" type="button" disabled={!live || frontdeskBusy === `booking:${booking.id}`} onClick={() => void onBookingStatus(booking, "completed")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Complete</button>
+                                  )}
+                                  <button className="ghost" type="button" disabled={!live || frontdeskBusy === `reminder:${booking.id}`} onClick={() => void onBookingReminder(booking)} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                                    {frontdeskBusy === `reminder:${booking.id}` ? "Preparing..." : "Reminder draft"}
+                                  </button>
+                                  {!booking.reminderSentAt && (
+                                    <button className="ghost" type="button" disabled={!live || frontdeskBusy === `reminder-sent:${booking.id}`} onClick={() => void onMarkReminderSent(booking)} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Mark reminder sent</button>
+                                  )}
+                                  <button className="ghost" type="button" disabled={!live || frontdeskBusy === `booking:${booking.id}`} onClick={() => void onBookingStatus(booking, "cancelled")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Cancel</button>
+                                  <button className="ghost" type="button" disabled={!live || frontdeskBusy === `booking:${booking.id}`} onClick={() => void onBookingStatus(booking, "no_show")} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>No-show</button>
+                                </div>
+                              </article>
+                            ))}
+                          </div>
+
+                          <div className="col" style={{ gap: 10 }}>
+                            <form className="card col" style={{ gap: 8 }} onSubmit={(event) => void onCreateFrontdeskBooking(event)}>
+                              <div className="col" style={{ gap: 2 }}>
+                                <span className="kicker">Add a booking manually</span>
+                                <b>Phone-in, walk-in or WhatsApp appointment</b>
+                              </div>
+                              <div className="g-grid-2">
+                                <label className="g-label">
+                                  <span>Service</span>
+                                  <select className="g-select" value={frontdeskBookingForm.serviceId} onChange={(event) => setFrontdeskBookingForm({ ...frontdeskBookingForm, serviceId: event.target.value })}>
+                                    <option value="">Choose a service...</option>
+                                    {activeServices.map((service) => <option key={service.id} value={service.id}>{service.name} · {service.durationMinutes} min{service.price ? ` · ${service.price}` : ""}</option>)}
+                                  </select>
+                                </label>
+                                <label className="g-label">
+                                  <span>Customer name</span>
+                                  <input className="g-input" value={frontdeskBookingForm.customerName} onChange={(event) => setFrontdeskBookingForm({ ...frontdeskBookingForm, customerName: event.target.value })} placeholder="Full name" />
+                                </label>
+                                <label className="g-label">
+                                  <span>Date</span>
+                                  <input className="g-input" type="date" value={frontdeskBookingForm.date} min={frontdesk.today} onChange={(event) => setFrontdeskBookingForm({ ...frontdeskBookingForm, date: event.target.value })} />
+                                </label>
+                                <label className="g-label">
+                                  <span>Time (24h EAT, e.g. 10:30)</span>
+                                  <input className="g-input" value={frontdeskBookingForm.time} onChange={(event) => setFrontdeskBookingForm({ ...frontdeskBookingForm, time: event.target.value })} placeholder="09:30" />
+                                </label>
+                                <label className="g-label">
+                                  <span>Phone</span>
+                                  <input className="g-input" value={frontdeskBookingForm.phone} onChange={(event) => setFrontdeskBookingForm({ ...frontdeskBookingForm, phone: event.target.value })} placeholder="+254..." />
+                                </label>
+                                <label className="g-label">
+                                  <span>Email (optional)</span>
+                                  <input className="g-input" value={frontdeskBookingForm.email} onChange={(event) => setFrontdeskBookingForm({ ...frontdeskBookingForm, email: event.target.value })} placeholder="name@example.com" />
+                                </label>
+                              </div>
+                              <label className="g-label">
+                                <span>Notes</span>
+                                <input className="g-input" value={frontdeskBookingForm.notes} onChange={(event) => setFrontdeskBookingForm({ ...frontdeskBookingForm, notes: event.target.value })} placeholder="Anything the team should know" />
+                              </label>
+                              <label className="row" style={{ gap: 6, alignItems: "center" }}>
+                                <input type="checkbox" checked={frontdeskBookingForm.override} onChange={(event) => setFrontdeskBookingForm({ ...frontdeskBookingForm, override: event.target.checked })} />
+                                <span className="small muted">Override availability (book outside normal slots)</span>
+                              </label>
+                              <button className="primary" type="submit" disabled={!live || frontdeskBusy === "booking-create" || activeServices.length === 0}>
+                                {frontdeskBusy === "booking-create" ? "Saving..." : "Add booking"}
+                              </button>
+                              {activeServices.length === 0 && <span className="small muted">Add or activate at least one service in Setup first.</span>}
+                            </form>
+
+                            <form className="card col" style={{ gap: 8 }} onSubmit={(event) => void onCreateTask(event)}>
+                              <div className="col" style={{ gap: 2 }}>
+                                <span className="kicker">Tasks &amp; follow-ups</span>
+                                <b>Reminders that appear on Today</b>
+                              </div>
+                              <div className="g-row g-row--end">
+                                <label className="g-label" style={{ flex: 1, minWidth: 150 }}>
+                                  <span>Task</span>
+                                  <input className="g-input" value={frontdeskTaskForm.title} onChange={(event) => setFrontdeskTaskForm({ ...frontdeskTaskForm, title: event.target.value })} placeholder="e.g. Call Ann about Saturday slot" />
+                                </label>
+                                <label className="g-label" style={{ minWidth: 130 }}>
+                                  <span>Due</span>
+                                  <input className="g-input" type="date" value={frontdeskTaskForm.dueDate} onChange={(event) => setFrontdeskTaskForm({ ...frontdeskTaskForm, dueDate: event.target.value })} />
+                                </label>
+                                <button className="ghost" type="submit" disabled={!live || frontdeskBusy === "task-create" || !frontdeskTaskForm.title.trim()}>Add task</button>
+                              </div>
+                              <div className="col" style={{ gap: 4 }}>
+                                {frontdesk.tasks.filter((task) => !task.done).length === 0 && <span className="small muted">No open tasks.</span>}
+                                {frontdesk.tasks.map((task) => (
+                                  <div key={task.id} className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", padding: "6px 8px", borderRadius: 9, background: "var(--surface-2)" }}>
+                                    <label className="row" style={{ gap: 7, alignItems: "center" }}>
+                                      <input type="checkbox" checked={task.done} disabled={!live || frontdeskBusy === `task:${task.id}`} onChange={() => void onToggleTask(task)} />
+                                      <span className="small" style={{ textDecoration: task.done ? "line-through" : undefined, opacity: task.done ? 0.55 : 1 }}>{task.title}{task.dueDate ? ` · due ${task.dueDate}` : ""}</span>
+                                    </label>
+                                    <button className="ghost" type="button" disabled={!live || frontdeskBusy === `task-del:${task.id}`} onClick={() => void onDeleteTask(task)} style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}>Delete</button>
+                                  </div>
+                                ))}
+                              </div>
+                            </form>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+
+                {frontdeskTab === "setup" && frontdesk && draft && (
+                  <div className="col" style={{ gap: 12 }}>
+                    <div className="card col" style={{ gap: 8 }}>
+                      <div className="col" style={{ gap: 2 }}>
+                        <span className="kicker">Start from a playbook</span>
+                        <b>Seed a service menu, hours and FAQ questions for your kind of business</b>
+                        <span className="small muted">Templates only seed names, durations and hours — never prices, claims or reviews. Set your own prices and write FAQ answers, then save.</span>
+                      </div>
+                      <div className="g-grid-2">
+                        {frontdesk.templates.map((template) => (
+                          <div key={template.key} className="g-card">
+                            <b className="small">{template.label}{frontdesk.suggestedTemplate === template.key ? " (suggested)" : ""}</b>
+                            <span className="small muted">{template.description}</span>
+                            <span className="small muted">{template.services.length} sample services · {template.faqQuestions.length} FAQ questions</span>
+                            <button className="ghost" type="button" disabled={!live || Boolean(frontdeskBusy)} onClick={() => void onSaveFrontdeskConfig(template.key)} style={{ alignSelf: "flex-start" }}>
+                              {frontdeskBusy === `template:${template.key}` ? "Applying..." : `Apply ${template.label}`}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="card col" style={{ gap: 10 }}>
+                      <span className="kicker">Business details</span>
+                      <div className="g-grid-2">
+                        <label className="g-label"><span>Business name (shown on booking page)</span><input className="g-input" value={draft.displayName} onChange={(event) => updateDraft({ displayName: event.target.value })} placeholder="e.g. Tidy Touch Salon" /></label>
+                        <label className="g-label"><span>Category</span><input className="g-input" value={draft.category} onChange={(event) => updateDraft({ category: event.target.value })} placeholder="e.g. Salon & beauty / Laundry & dry cleaning" /></label>
+                        <label className="g-label"><span>Phone</span><input className="g-input" value={draft.phone} onChange={(event) => updateDraft({ phone: event.target.value })} placeholder="+254..." /></label>
+                        <label className="g-label"><span>WhatsApp number</span><input className="g-input" value={draft.whatsapp} onChange={(event) => updateDraft({ whatsapp: event.target.value })} placeholder="+254..." /></label>
+                        <label className="g-label"><span>Email</span><input className="g-input" value={draft.email} onChange={(event) => updateDraft({ email: event.target.value })} placeholder="hello@business.co.ke" /></label>
+                        <label className="g-label"><span>Review link (Google / Facebook)</span><input className="g-input" value={draft.reviewLink} onChange={(event) => updateDraft({ reviewLink: event.target.value })} placeholder="https://g.page/r/.../review" /></label>
+                        <label className="g-label"><span>Address</span><input className="g-input" value={draft.address} onChange={(event) => updateDraft({ address: event.target.value })} placeholder="Street, area, town" /></label>
+                        <label className="g-label"><span>Map link (optional)</span><input className="g-input" value={draft.mapUrl} onChange={(event) => updateDraft({ mapUrl: event.target.value })} placeholder="https://maps.google.com/..." /></label>
+                      </div>
+                      <label className="g-label"><span>Tagline (hero headline)</span><input className="g-input" value={draft.tagline} onChange={(event) => updateDraft({ tagline: event.target.value })} placeholder="e.g. Fresh laundry, folded and delivered on time." /></label>
+                      <label className="g-label"><span>About (short paragraph)</span><textarea className="g-textarea" rows={3} value={draft.about} onChange={(event) => updateDraft({ about: event.target.value })} placeholder="What you do, who you serve, pickup/delivery area, anything customers should know." /></label>
+                    </div>
+
+                    <div className="card col" style={{ gap: 10 }}>
+                      <span className="kicker">Opening hours &amp; booking rules (East Africa Time)</span>
+                      <div className="hours-grid">
+                        {dayKeys.map(({ key, label }) => (
+                          <div className="hours-row-edit" key={key}>
+                            <span className="day-label">{label}</span>
+                            <input className="g-input" type="time" value={draft.hours[key].open} disabled={draft.hours[key].closed} onChange={(event) => updateHour(key, { open: event.target.value })} aria-label={`${label} opening time`} />
+                            <input className="g-input" type="time" value={draft.hours[key].close} disabled={draft.hours[key].closed} onChange={(event) => updateHour(key, { close: event.target.value })} aria-label={`${label} closing time`} />
+                            <label className="row" style={{ gap: 4, alignItems: "center" }}>
+                              <input type="checkbox" checked={draft.hours[key].closed} onChange={(event) => updateHour(key, { closed: event.target.checked })} />
+                              <span className="small muted">Closed</span>
+                            </label>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="g-grid-3">
+                        <label className="g-label"><span>Slot step (minutes)</span><input className="g-input" type="number" min={10} max={240} value={draft.slotStepMinutes} onChange={(event) => updateDraft({ slotStepMinutes: numberOrZero(event.target.value) })} /></label>
+                        <label className="g-label"><span>Buffer between bookings (min)</span><input className="g-input" type="number" min={0} max={240} value={draft.bufferMinutes} onChange={(event) => updateDraft({ bufferMinutes: numberOrZero(event.target.value) })} /></label>
+                        <label className="g-label"><span>Capacity per slot</span><input className="g-input" type="number" min={1} max={20} value={draft.capacity} onChange={(event) => updateDraft({ capacity: numberOrZero(event.target.value) })} /></label>
+                        <label className="g-label"><span>Minimum notice (hours)</span><input className="g-input" type="number" min={0} max={336} value={draft.leadTimeHours} onChange={(event) => updateDraft({ leadTimeHours: numberOrZero(event.target.value) })} /></label>
+                        <label className="g-label"><span>Book up to (days ahead)</span><input className="g-input" type="number" min={1} max={180} value={draft.maxDaysAhead} onChange={(event) => updateDraft({ maxDaysAhead: numberOrZero(event.target.value) })} /></label>
+                        <label className="g-label"><span>Currency label</span><input className="g-input" value={draft.currency} onChange={(event) => updateDraft({ currency: event.target.value })} placeholder="KES" /></label>
+                      </div>
+                    </div>
+
+                    <div className="card col" style={{ gap: 10 }}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <div className="col" style={{ gap: 2 }}>
+                          <span className="kicker">Services &amp; meeting types</span>
+                          <span className="small muted">Use a service for appointments (cut, wash &amp; fold, check-up). Use a meeting type for B2B discovery calls — bookings there update the lead stage to Call booked.</span>
+                        </div>
+                        <button className="ghost" type="button" onClick={addService}>Add service</button>
+                      </div>
+                      {draft.services.length === 0 && <span className="small muted">No services yet. Apply a template above or add your first service.</span>}
+                      {draft.services.map((service) => (
+                        <div className="g-card" key={service.id}>
+                          <div className="g-grid-3">
+                            <label className="g-label" style={{ gridColumn: "1 / -1" }}><span>Name</span><input className="g-input" value={service.name} onChange={(event) => updateService(service.id, { name: event.target.value })} placeholder="e.g. Haircut & styling / Wash & fold pickup / Discovery call" /></label>
+                            <label className="g-label" style={{ gridColumn: "1 / -1" }}><span>Description</span><input className="g-input" value={service.description} onChange={(event) => updateService(service.id, { description: event.target.value })} placeholder="What is included" /></label>
+                            <label className="g-label"><span>Price label (optional)</span><input className="g-input" value={service.price} onChange={(event) => updateService(service.id, { price: event.target.value })} placeholder="e.g. KES 1,500 or From KES 2,000" /></label>
+                            <label className="g-label"><span>Duration (minutes)</span><input className="g-input" type="number" min={10} max={720} value={service.durationMinutes} onChange={(event) => updateService(service.id, { durationMinutes: numberOrZero(event.target.value) })} /></label>
+                            <label className="g-label"><span>Type</span>
+                              <select className="g-select" value={service.kind} onChange={(event) => updateService(service.id, { kind: event.target.value === "meeting" ? "meeting" : "service" })}>
+                                <option value="service">Service appointment</option>
+                                <option value="meeting">Meeting / discovery call</option>
+                              </select>
+                            </label>
+                            <label className="g-label"><span>Rebook cycle (days, optional)</span><input className="g-input" type="number" min={1} max={730} value={service.cycleDays ?? ""} onChange={(event) => updateService(service.id, { cycleDays: event.target.value ? numberOrZero(event.target.value) : null })} placeholder="e.g. 28 for haircuts" /></label>
+                            <label className="g-label"><span>Deposit % (optional)</span><input className="g-input" type="number" min={0} max={100} value={service.depositPct ?? ""} onChange={(event) => updateService(service.id, { depositPct: event.target.value ? numberOrZero(event.target.value) : null })} placeholder="e.g. 50" /></label>
+                          </div>
+                          <div className="g-row" style={{ justifyContent: "space-between" }}>
+                            <label className="row" style={{ gap: 6, alignItems: "center" }}>
+                              <input type="checkbox" checked={service.active} onChange={(event) => updateService(service.id, { active: event.target.checked })} />
+                              <span className="small">Active (visible on booking page)</span>
+                            </label>
+                            <button className="ghost" type="button" onClick={() => removeService(service.id)} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Remove</button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="card col" style={{ gap: 10 }}>
+                      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <div className="col" style={{ gap: 2 }}>
+                          <span className="kicker">FAQ &amp; quick reply facts</span>
+                          <span className="small muted">Answered questions appear on your public booking page and feed quick replies. Leave an answer empty to answer it later.</span>
+                        </div>
+                        <button className="ghost" type="button" onClick={addFaq}>Add question</button>
+                      </div>
+                      {draft.faq.map((item) => (
+                        <div className="g-card" key={item.id}>
+                          <div className="g-grid-2">
+                            <label className="g-label"><span>Question</span><input className="g-input" value={item.q} onChange={(event) => updateFaq(item.id, { q: event.target.value })} placeholder="e.g. Do I need to book in advance?" /></label>
+                            <label className="g-label"><span>Answer</span><textarea className="g-textarea" rows={2} value={item.a} onChange={(event) => updateFaq(item.id, { a: event.target.value })} placeholder="Write your real answer — only facts you can stand behind." /></label>
+                          </div>
+                          <button className="ghost" type="button" onClick={() => removeFaq(item.id)} style={{ alignSelf: "flex-start", minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Remove</button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="g-row">
+                      <button className="primary" type="button" disabled={!live || frontdeskBusy === "save-config"} onClick={() => void onSaveFrontdeskConfig()}>
+                        {frontdeskBusy === "save-config" ? "Saving..." : "Save Front Desk setup"}
                       </button>
+                      <span className="small muted">The public booking page updates immediately after saving.</span>
+                    </div>
+                  </div>
+                )}
+
+                {frontdeskTab === "customers" && frontdesk && (
+                  <div className="col" style={{ gap: 10 }}>
+                    {frontdesk.customers.length === 0 && <div className="empty">No customers yet. Public and manual bookings automatically build your customer list.</div>}
+                    {frontdesk.customers.map((customer) => (
+                      <article className="card col" key={customer.id} style={{ gap: 8 }}>
+                        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                          <div className="col" style={{ gap: 2 }}>
+                            <b>{customer.name}</b>
+                            <span className="small muted">{customer.totalBookings} booking{customer.totalBookings === 1 ? "" : "s"}{customer.lastVisitDate ? ` · last completed ${customer.lastVisitDate}` : ""} · {[customer.phone, customer.email].filter(Boolean).join(" · ") || "no contact"}</span>
+                          </div>
+                          <div className="g-row">
+                            <button className="ghost" type="button" disabled={!live || frontdeskBusy === `rebook:${customer.id}`} onClick={() => void onRebookCustomer(customer)} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                              {frontdeskBusy === `rebook:${customer.id}` ? "Preparing..." : "Rebooking message"}
+                            </button>
+                            <button className="ghost" type="button" onClick={() => { setSocialReviewRequestForm({ customerName: customer.name, contact: customer.phone || customer.email, channel: customer.email && !customer.phone ? "email" : "whatsapp", service: "" }); setSocialTab("reviews"); setScreen("social"); }} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
+                              Ask for review
+                            </button>
+                          </div>
+                        </div>
+                        <label className="g-label">
+                          <span>Private notes (allergies, preferences, regulars — visible only to your team)</span>
+                          <textarea
+                            className="g-textarea"
+                            rows={2}
+                            value={frontdeskCustomerNote?.id === customer.id ? frontdeskCustomerNote.notes : customer.notes}
+                            onChange={(event) => setFrontdeskCustomerNote({ id: customer.id, notes: event.target.value })}
+                            placeholder="e.g. Prefers Saturday mornings, sensitive scalp, pays by M-PESA"
+                          />
+                        </label>
+                        <div className="g-row">
+                          <button className="ghost" type="button" disabled={!live || frontdeskBusy === `customer:${customer.id}`} onClick={() => void onSaveCustomerNote(customer)} style={{ minHeight: 28, padding: "2px 9px", fontSize: 11 }}>
+                            {frontdeskBusy === `customer:${customer.id}` ? "Saving..." : "Save note"}
+                          </button>
+                        </div>
+                      </article>
                     ))}
                   </div>
-                  <input
-                    value={postMedia}
-                    onChange={(event) => setPostMedia(event.target.value)}
-                    placeholder="Image URL (Instagram requires one)"
-                    style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
-                  />
-                  <input
-                    type="datetime-local"
-                    value={postWhen}
-                    onChange={(event) => setPostWhen(event.target.value)}
-                    style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
-                  />
-                  <div className="row">
-                    <button className="primary" type="submit" disabled={busy || !postBody.trim() || postPlatforms.length === 0}>
-                      Save draft
-                    </button>
-                  </div>
-                </form>
-                {socialAccounts && socialAccounts.length > 0 && (
-                  <span className="fd-note">
-                    Connected: {socialAccounts.filter((account) => account.connected).map((account) => account.platform).join(", ") || "none"}
-                  </span>
                 )}
-              </div>
 
-              <div className="col">
-                {(socialPosts ?? []).map((post) => (
-                  <div className="card col" key={post.id}>
-                    <div className="row" style={{ justifyContent: "space-between" }}>
-                      <Pill tone={toneForStatus(post.status)}>{post.status.replace("_", " ")}</Pill>
-                      <span className="small muted">{post.platforms.join(" · ")}</span>
+                {frontdeskTab === "tools" && (
+                  <div className="fd-split">
+                    <div className="card col" style={{ gap: 8 }}>
+                      <div className="col" style={{ gap: 2 }}>
+                        <span className="kicker">Quick reply for WhatsApp / calls</span>
+                        <b>Paste a customer question — get an answer built only from your Front Desk facts</b>
+                        <span className="small muted">Uses your services, prices you entered, hours, FAQ answers, address and contact details. Nothing is invented and nothing is sent.</span>
+                      </div>
+                      <textarea className="g-textarea" rows={3} value={frontdeskQuickQuestion} onChange={(event) => setFrontdeskQuickQuestion(event.target.value)} placeholder="e.g. How much for a wash and fold pickup in Kilimani and are you open on Sunday?" />
+                      <div className="g-row">
+                        <button className="primary" type="button" disabled={!live || frontdeskBusy === "quick-reply" || !frontdeskQuickQuestion.trim()} onClick={() => void onQuickReply()}>
+                          {frontdeskBusy === "quick-reply" ? "Drafting..." : "Draft quick reply"}
+                        </button>
+                      </div>
+                      {frontdeskQuickResult && (
+                        <div className="g-card g-card--accent">
+                          <p className="g-copy" style={{ margin: 0 }}>{frontdeskQuickResult.reply}</p>
+                          <div className="g-row">
+                            <button className="ghost" type="button" onClick={() => { void navigator.clipboard.writeText(frontdeskQuickResult.reply).then(() => setNotice("Quick reply copied.")).catch(() => setNotice("Select and copy the reply manually.")); }} style={{ minHeight: 28, padding: "2px 9px", fontSize: 11 }}>Copy reply</button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <p style={{ whiteSpace: "pre-wrap" }}>{post.body}</p>
-                    {post.scheduledAt && post.status === "scheduled" && (
-                      <span className="small muted">Scheduled {new Date(post.scheduledAt).toLocaleString()}</span>
-                    )}
-                    {post.status === "failed" && (
-                      <span className="fd-note">
-                        {Object.entries(post.results ?? {})
-                          .map(([platform, result]) => `${platform}: ${result.error ?? "failed"}`)
-                          .join(" · ")}
-                      </span>
-                    )}
-                    <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                      {post.status === "draft" && (
-                        <button className="ghost" type="button" onClick={() => onPostAction(post.id, "submit")}>
-                          Submit for approval
-                        </button>
+                    <div className="col" style={{ gap: 10 }}>
+                      <div className="card col" style={{ gap: 8 }}>
+                        <span className="kicker">Local growth loop</span>
+                        <b className="small">From first enquiry to repeat customer</b>
+                        <div className="col" style={{ gap: 6 }}>
+                          <span className="small muted">1. Share your booking page (Bookings tab) on WhatsApp status, Instagram bio and Google Business Profile.</span>
+                          <span className="small muted">2. Every booking creates or links a lead; use Front Desk to confirm and reminder drafts to reduce no-shows.</span>
+                          <span className="small muted">3. After the visit, mark the booking completed and send a review request from Social Studio → Reviews.</span>
+                          <span className="small muted">4. Use Rebooking message in Customers to bring regulars back, and Social Studio → Calendar for weekly content.</span>
+                          <span className="small muted">5. Use Concept Studio to publish a matching website with a real enquiry form; enquiries create leads automatically.</span>
+                        </div>
+                        <div className="g-row">
+                          <button className="ghost" type="button" onClick={() => { setSocialTab("reviews"); setScreen("social"); }}>Open Reviews assistant</button>
+                          <button className="ghost" type="button" onClick={() => { setSocialTab("calendar"); setScreen("social"); }}>Open content calendar</button>
+                        </div>
+                      </div>
+                      {frontdesk && frontdesk.past.length > 0 && (
+                        <div className="card col" style={{ gap: 6 }}>
+                          <span className="kicker">Recent past bookings</span>
+                          {frontdesk.past.slice(0, 8).map((booking) => (
+                            <div key={booking.id} className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                              <span className="small">{booking.date} {booking.time} · {booking.customerName} · {booking.serviceName}</span>
+                              <Pill tone={booking.status === "completed" ? "good" : booking.status === "cancelled" || booking.status === "no_show" ? "warn" : "neutral"}>{booking.status.replace("_", " ")}</Pill>
+                            </div>
+                          ))}
+                        </div>
                       )}
-                      {(post.status === "draft" || post.status === "pending_approval") && (
-                        <button className="primary" type="button" onClick={() => onPostAction(post.id, "approve")}>
-                          Approve
-                        </button>
-                      )}
-                      {["approved", "scheduled", "failed"].includes(post.status) && (
-                        <button className="primary" type="button" onClick={() => onPostAction(post.id, "publish")}>
-                          Publish now
-                        </button>
-                      )}
-                      <a
-                        className="ghost"
-                        href={`https://x.com/intent/post?text=${encodeURIComponent(post.body)}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        Open on X (manual)
-                      </a>
                     </div>
-                  </div>
-                ))}
-                {socialPosts && socialPosts.length === 0 && (
-                  <div className="empty">
-                    Nothing queued yet. Write the first post on the left; it stays a draft until you approve it.
                   </div>
                 )}
-                {!live && <p className="small muted">Sign in from Settings to load live posts.</p>}
-              </div>
-              </div>
-            </section>
-          )}
+              </section>
+            );
+          })()}
 
           {screen === "memory" && (
             <section className="col">
@@ -5439,7 +7782,7 @@ export default function App() {
                       />
                       <span className="small">Prefer best free model (auto-scan if stale)</span>
                     </label>
-                    <span className="small muted">Draft preview → QA → your approval. Nothing is sent to the lead.</span>
+                    <span className="small muted">Draft preview → QA → approval → publish or share. Nothing is sent to the lead automatically.</span>
                   </div>
                 </div>
 
@@ -5668,6 +8011,113 @@ export default function App() {
                             Export HTML
                           </button>
                           <span className="small muted">ZIP: HTML, copy, tokens, brief, QA, assets and revision snapshots.</span>
+                        </div>
+                        <div className="g-card" style={{ gap: 8 }}>
+                          <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+                            <div className="col" style={{ gap: 2 }}>
+                              <span className="kicker">Live website</span>
+                              <span className="small muted">Publish an approved concept as a live page with a real enquiry form. Enquiries land in Leads automatically. Publish never shares the page until you send the link.</span>
+                            </div>
+                            <div className="g-row">
+                              {project.site?.status === "live" ? (
+                                <Pill tone="good">Live</Pill>
+                              ) : approved ? (
+                                <button className="ghost" type="button" disabled={!live || conceptBusy} onClick={() => void onPublishConcept(project)}>
+                                  {conceptBusy ? "Working..." : "Publish live site"}
+                                </button>
+                              ) : (
+                                <Pill tone="warn">Approve first to publish</Pill>
+                              )}
+                              <button className="ghost" type="button" disabled={!live || conceptBusy} onClick={() => conceptCopyEditId === project.id ? setConceptCopyEditId(null) : openConceptCopyEditor(project)}>
+                                {conceptCopyEditId === project.id ? "Close editor" : "Edit copy & contact"}
+                              </button>
+                            </div>
+                          </div>
+                          {project.site?.status === "live" && (() => {
+                            const url = project.site?.url || conceptSiteLinks[project.id] || `${apiUrl()}/sites/${project.site?.slug ?? ""}`;
+                            return (
+                              <div className="g-row">
+                                <input className="g-input" style={{ flex: 1, minWidth: 210 }} readOnly value={url} aria-label="Live website URL" />
+                                <button className="ghost" type="button" onClick={() => { void navigator.clipboard.writeText(url).then(() => setNotice("Live website link copied.")).catch(() => setNotice("Copy the site link manually.")); }}>Copy link</button>
+                                <a className="palette-btn" href={url} target="_blank" rel="noreferrer">Open site</a>
+                                <button className="ghost" type="button" disabled={!live || conceptBusy} onClick={() => void onUnpublishConcept(project)}>Unpublish</button>
+                              </div>
+                            );
+                          })()}
+                          {project.site && project.site.status !== "live" && (
+                            <span className="small muted">Unpublished. Publish again to reuse the same slug ({project.site.slug}).</span>
+                          )}
+                          {conceptCopyEditId === project.id && (
+                            <div className="col" style={{ gap: 8, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+                              <span className="kicker">Quick copy &amp; contact edit</span>
+                              <div className="g-grid-2">
+                                <label className="g-label"><span>Business name</span><input className="g-input" value={conceptCopyBrief.business} onChange={(event) => setConceptCopyBrief({ ...conceptCopyBrief, business: event.target.value })} /></label>
+                                <label className="g-label"><span>Category</span><input className="g-input" value={conceptCopyBrief.category} onChange={(event) => setConceptCopyBrief({ ...conceptCopyBrief, category: event.target.value })} /></label>
+                                <label className="g-label"><span>City / area</span><input className="g-input" value={conceptCopyBrief.city} onChange={(event) => setConceptCopyBrief({ ...conceptCopyBrief, city: event.target.value })} /></label>
+                                <label className="g-label"><span>Email</span><input className="g-input" value={conceptCopyBrief.email} onChange={(event) => setConceptCopyBrief({ ...conceptCopyBrief, email: event.target.value })} /></label>
+                                <label className="g-label"><span>Phone / WhatsApp</span><input className="g-input" value={conceptCopyBrief.phone} onChange={(event) => setConceptCopyBrief({ ...conceptCopyBrief, phone: event.target.value })} /></label>
+                                <label className="g-label"><span>Website (optional)</span><input className="g-input" value={conceptCopyBrief.website} onChange={(event) => setConceptCopyBrief({ ...conceptCopyBrief, website: event.target.value })} /></label>
+                              </div>
+                              <div className="g-grid-2">
+                                {([
+                                  ["eyebrow", "Eyebrow"],
+                                  ["headline", "Headline"],
+                                  ["headlineAccent", "Headline accent"],
+                                  ["subheadline", "Subheadline"],
+                                  ["primaryCta", "Primary button"],
+                                  ["secondaryCta", "Secondary button"],
+                                  ["statementTitle", "Story title"],
+                                  ["servicesTitle", "Services title"],
+                                  ["servicesIntro", "Services intro"],
+                                  ["approachTitle", "Approach title"],
+                                  ["approachIntro", "Approach intro"],
+                                  ["closingTitle", "Closing title"],
+                                ] as const).map(([key, label]) => (
+                                  <label key={key} className="g-label">
+                                    <span>{label}</span>
+                                    <input className="g-input" value={conceptCopyEdit[key] ?? ""} onChange={(event) => setConceptCopyEdit({ ...conceptCopyEdit, [key]: event.target.value })} />
+                                  </label>
+                                ))}
+                              </div>
+                              <div className="g-grid-2">
+                                <label className="g-label"><span>Story paragraph</span><textarea className="g-textarea" rows={2} value={conceptCopyEdit.statementBody ?? ""} onChange={(event) => setConceptCopyEdit({ ...conceptCopyEdit, statementBody: event.target.value })} /></label>
+                                <label className="g-label"><span>Closing paragraph</span><textarea className="g-textarea" rows={2} value={conceptCopyEdit.closingBody ?? ""} onChange={(event) => setConceptCopyEdit({ ...conceptCopyEdit, closingBody: event.target.value })} /></label>
+                              </div>
+                              <div className="col" style={{ gap: 6 }}>
+                                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                                  <span className="small muted">Services (at least 3)</span>
+                                  <button className="ghost" type="button" onClick={() => setConceptCopyServices([...conceptCopyServices, { title: "", body: "" }])} style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}>Add service</button>
+                                </div>
+                                {conceptCopyServices.map((service, index) => (
+                                  <div className="g-row" key={index}>
+                                    <input className="g-input" style={{ width: 170 }} value={service.title} placeholder="Service title" onChange={(event) => setConceptCopyServices(conceptCopyServices.map((item, i) => i === index ? { ...item, title: event.target.value } : item))} />
+                                    <input className="g-input" style={{ flex: 1, minWidth: 180 }} value={service.body} placeholder="One clear sentence" onChange={(event) => setConceptCopyServices(conceptCopyServices.map((item, i) => i === index ? { ...item, body: event.target.value } : item))} />
+                                    <button className="ghost" type="button" onClick={() => setConceptCopyServices(conceptCopyServices.filter((_, i) => i !== index))} style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}>Remove</button>
+                                  </div>
+                                ))}
+                              </div>
+                              <div className="col" style={{ gap: 6 }}>
+                                <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                                  <span className="small muted">Approach steps (at least 3)</span>
+                                  <button className="ghost" type="button" onClick={() => setConceptCopyApproach([...conceptCopyApproach, { title: "", body: "" }])} style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}>Add step</button>
+                                </div>
+                                {conceptCopyApproach.map((step, index) => (
+                                  <div className="g-row" key={index}>
+                                    <input className="g-input" style={{ width: 170 }} value={step.title} placeholder="Step title" onChange={(event) => setConceptCopyApproach(conceptCopyApproach.map((item, i) => i === index ? { ...item, title: event.target.value } : item))} />
+                                    <input className="g-input" style={{ flex: 1, minWidth: 180 }} value={step.body} placeholder="What happens" onChange={(event) => setConceptCopyApproach(conceptCopyApproach.map((item, i) => i === index ? { ...item, body: event.target.value } : item))} />
+                                    <button className="ghost" type="button" onClick={() => setConceptCopyApproach(conceptCopyApproach.filter((_, i) => i !== index))} style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}>Remove</button>
+                                  </div>
+                                ))}
+                              </div>
+                              <div className="g-row">
+                                <button className="primary" type="button" disabled={!live || conceptBusy} onClick={() => void onSaveConceptCopy(project)}>
+                                  {conceptBusy ? "Saving..." : "Save copy & rebuild preview"}
+                                </button>
+                                <button className="ghost" type="button" onClick={() => setConceptCopyEditId(null)}>Cancel</button>
+                                <span className="small muted">Runs QA again and marks the concept as a draft needing approval. A live site reflects the new copy immediately.</span>
+                              </div>
+                            </div>
+                          )}
                         </div>
                         {(() => {
                           const feedback = (project.feedbackJson ?? {}) as Record<string, unknown>;
@@ -6715,6 +9165,7 @@ export default function App() {
                       <option value="instagram">Instagram</option>
                       <option value="facebook">Facebook page</option>
                       <option value="threads">Threads</option>
+                      <option value="tiktok">TikTok</option>
                     </select>
                     <input
                       placeholder="Handle (optional)"
@@ -6723,7 +9174,7 @@ export default function App() {
                       style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
                     />
                     <input
-                      placeholder="IG user id / Page id"
+                      placeholder="IG user id / Page id / TikTok open_id"
                       value={accountExternal}
                       onChange={(event) => setAccountExternal(event.target.value)}
                       style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(0,0,0,0.15)" }}
@@ -6748,6 +9199,54 @@ export default function App() {
                   </span>
                 </div>
               </div>
+
+              <div className="card col" style={{ gap: 10 }}>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
+                  <div className="col" style={{ gap: 3 }}>
+                    <span className="kicker">Suppression list</span>
+                    <b>Never email these addresses again</b>
+                    <span className="small muted">Bounces and complaints are added automatically from Resend webhooks. You can also add an address manually if someone asked not to be contacted or you know it is invalid. Matching leads are marked and open email drafts are rejected.</span>
+                  </div>
+                  <Pill tone={suppressions.length > 0 ? "warn" : "neutral"}>{suppressions.length} suppressed</Pill>
+                </div>
+                <form className="g-row g-row--end" onSubmit={(event) => void onAddSuppression(event)}>
+                  <label className="g-label" style={{ flex: 1, minWidth: 230 }}>
+                    <span>Email address</span>
+                    <input className="g-input" type="email" value={suppressionEmail} onChange={(event) => setSuppressionEmail(event.target.value)} placeholder="name@example.com" autoComplete="off" />
+                  </label>
+                  <button className="ghost" type="submit" disabled={!live || suppressionBusy || !suppressionEmail.trim()}>
+                    {suppressionBusy ? "Saving..." : "Suppress address"}
+                  </button>
+                </form>
+                {suppressions.length === 0 && <span className="small muted">No suppressed addresses. This is a good sign.</span>}
+                {suppressions.length > 0 && (
+                  <div className="col" style={{ gap: 5, maxHeight: 240, overflowY: "auto" }}>
+                    {suppressions.map((item) => (
+                      <div key={item.id} className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", padding: "7px 9px", borderRadius: 9, background: "var(--surface-2)" }}>
+                        <div className="col" style={{ gap: 1 }}>
+                          <span className="small"><b>{item.email}</b></span>
+                          <span className="small muted">{item.reason} · {item.createdAt ? shortDate(item.createdAt) : ""}</span>
+                        </div>
+                        <button className="ghost" type="button" disabled={!live || suppressionBusy} onClick={() => void onDeleteSuppression(item)} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Remove</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="card col" style={{ gap: 10 }}>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
+                  <div className="col" style={{ gap: 3 }}>
+                    <span className="kicker">Your data</span>
+                    <b>Export everything in this workspace</b>
+                    <span className="small muted">Download a JSON file with your profile, workspace policy (sending, Front Desk, Social Studio), leads, threads and messages, drafts, social posts, concepts, assets metadata, playbooks and suppressions. API keys and binary files are never included. Use Concept Studio ZIP export for full concept files and assets.</span>
+                  </div>
+                  <button className="primary" type="button" disabled={!live || exportBusy} onClick={() => void onExportWorkspace()}>
+                    {exportBusy ? "Preparing export..." : "Download workspace JSON"}
+                  </button>
+                </div>
+                <span className="small muted">Your data belongs to you. Nothing is shared with anyone else; external AI providers only receive the context needed for the request you trigger.</span>
+              </div>
             </section>
           )}
 
@@ -6756,6 +9255,65 @@ export default function App() {
           </footer>
         </div>
       </main>
+      {paletteOpen && (() => {
+        const navItems = NAV_GROUPS.flatMap((group) => group.items.map((item) => ({
+          label: item.label,
+          hint: item.hint,
+          group: group.label,
+          run: () => setScreen(item.id),
+        })));
+        const quickActions = [
+          { label: "Social inbox — draft a reply", hint: "Social Studio · Inbox", group: "Action", run: () => { setScreen("social"); setSocialTab("inbox"); } },
+          { label: "Generate weekly content plan", hint: "Social Studio · Content calendar", group: "Action", run: () => { setScreen("social"); setSocialTab("calendar"); } },
+          { label: "Plan an ad campaign", hint: "Social Studio · Ads planner", group: "Action", run: () => { setScreen("social"); setSocialTab("ads"); } },
+          { label: "Public booking page", hint: "Front Desk · Bookings", group: "Action", run: () => { setScreen("frontdesk"); setFrontdeskTab("bookings"); } },
+          { label: "Edit services, hours & FAQ", hint: "Front Desk · Setup", group: "Action", run: () => { setScreen("frontdesk"); setFrontdeskTab("setup"); } },
+          { label: "Import leads from CSV", hint: "Leads · Import", group: "Action", run: () => { setScreen("pipeline"); setImportOpen(true); } },
+          { label: "Publish a live website", hint: "Concept Studio", group: "Action", run: () => setScreen("concepts") },
+        ];
+        const query = paletteQuery.trim().toLowerCase();
+        const all = [...quickActions, ...navItems];
+        const filtered = (query ? all.filter((item) => `${item.label} ${item.hint} ${item.group}`.toLowerCase().includes(query)) : all).slice(0, 18);
+        return (
+          <div className="palette-backdrop" onClick={() => setPaletteOpen(false)}>
+            <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette" onClick={(event) => event.stopPropagation()}>
+              <input
+                autoFocus
+                value={paletteQuery}
+                onChange={(event) => setPaletteQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && filtered[0]) {
+                    event.preventDefault();
+                    filtered[0].run();
+                    setPaletteOpen(false);
+                    setPaletteQuery("");
+                  }
+                }}
+                placeholder="Jump to a screen or action..."
+                aria-label="Search screens and actions"
+              />
+              <div className="palette-list">
+                {filtered.length === 0 && <span className="small muted" style={{ padding: 10 }}>No matches. Try "social", "booking", "import" or "concept".</span>}
+                {filtered.map((item, index) => (
+                  <button
+                    key={item.group + ":" + item.label}
+                    type="button"
+                    className="palette-item"
+                    onClick={() => { item.run(); setPaletteOpen(false); setPaletteQuery(""); if (item.label === "Front Desk" || item.label === "Social Studio" || item.label === "Concept Studio") { /* screen already set by run */ } }}
+                  >
+                    <span className="col" style={{ gap: 1 }}>
+                      <b className="small">{item.label}</b>
+                      <span className="small muted">{item.hint}</span>
+                    </span>
+                    <span className="small muted">{index === 0 && query ? "Enter" : item.group}</span>
+                  </button>
+                ))}
+              </div>
+              <span className="small muted">Ctrl / Cmd + K opens this anywhere · Esc closes</span>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

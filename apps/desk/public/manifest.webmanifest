@@ -14,6 +14,26 @@
   "theme_color": "#f6f2ea",
   "categories": ["business", "productivity"],
   "prefer_related_applications": false,
+  "shortcuts": [
+    {
+      "name": "Concept Studio",
+      "short_name": "Studio",
+      "description": "Build a website concept, revise in chat and publish",
+      "url": "/studio"
+    },
+    {
+      "name": "Social Studio",
+      "short_name": "Social",
+      "description": "Plan, approve, connect accounts and reply",
+      "url": "/social"
+    },
+    {
+      "name": "Front Desk",
+      "short_name": "Front Desk",
+      "description": "Bookings, reminders and local service tools",
+      "url": "/frontdesk"
+    }
+  ],
   "icons": [
     {
       "src": "/icons/icon-192.png",

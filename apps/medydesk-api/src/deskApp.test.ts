@@ -25,6 +25,12 @@ test("standalone MedyDesk API mounts Desk routes and guards them", async () => {
       "/v1/recon/discovery/queue?workspaceId=ws_test",
       "/v1/workspaces/ws_test/sending",
       "/v1/closing/lead_test?workspaceId=ws_test",
+      "/v1/social/studio?workspaceId=ws_test",
+      "/v1/social/media?workspaceId=ws_test",
+      "/v1/social/oauth/meta/start?workspaceId=ws_test",
+      "/v1/local/overview?workspaceId=ws_test",
+      "/v1/desk/suppressions?workspaceId=ws_test",
+      "/v1/desk/workspace-export?workspaceId=ws_test",
     ]) {
       const res = await app.inject({ method: "GET", url });
       assert.equal(res.statusCode, 401, `${url} should be auth-guarded, got ${res.statusCode}`);

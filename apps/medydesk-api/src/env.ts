@@ -65,6 +65,20 @@ export const env = {
   geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.8-flash",
   openrouterApiKey: process.env.OPENROUTER_API_KEY ?? "",
   openrouterModel: process.env.OPENROUTER_MODEL ?? "google/gemma-4-31b-it:free",
+  /** Meta (Facebook Page + Instagram Business) OAuth app. Empty disables OAuth connect. */
+  metaAppId: process.env.META_APP_ID ?? "",
+  metaAppSecret: process.env.META_APP_SECRET ?? "",
+  metaRedirectUri: process.env.META_REDIRECT_URI ?? "",
+  /** TikTok Login Kit + Content Posting app. Empty disables OAuth connect. */
+  tiktokClientKey: process.env.TIKTOK_CLIENT_KEY ?? "",
+  tiktokClientSecret: process.env.TIKTOK_CLIENT_SECRET ?? "",
+  tiktokRedirectUri: process.env.TIKTOK_REDIRECT_URI ?? "",
+  /** Where OAuth callbacks send the browser back to (defaults to the Desk PWA). */
+  socialOAuthReturnUrl: process.env.SOCIAL_OAUTH_RETURN_URL ?? "",
+  /** Meta webhook verification token for comments/DMs ingestion. */
+  metaWebhookVerifyToken: process.env.META_WEBHOOK_VERIFY_TOKEN ?? "",
+  /** Optional shared secret for TikTok webhook ingestion. */
+  tiktokWebhookSecret: process.env.TIKTOK_WEBHOOK_SECRET ?? "",
 } as const;
 
 if (env.nodeEnv === "production") {

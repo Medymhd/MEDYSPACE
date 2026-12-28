@@ -71,3 +71,17 @@ services:
         sync: false
       - key: OPENROUTER_MODEL
         value: google/gemma-4-31b-it:free
+      # Optional free social integrations: add the app's own free-tier credentials.
+      # Missing values are reported as oauth_not_configured with the exact names.
+      - key: META_APP_ID
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: TIKTOK_CLIENT_KEY
+        sync: false
+      - key: TIKTOK_CLIENT_SECRET
+        sync: false
+      - key: SOCIAL_OAUTH_RETURN_URL
+        value: https://desk.medyspace.co.ke/
+      - key: META_WEBHOOK_VERIFY_TOKEN
+        sync: false

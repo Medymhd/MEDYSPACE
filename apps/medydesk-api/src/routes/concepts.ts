@@ -43,8 +43,20 @@ import {
   buildConceptPreviewHtml,
   buildFallbackCopy,
   inspectConceptPreview,
+  validateConceptCopy,
   type ConceptCopy,
 } from "../concepts/previewBuilder.js";
+import {
+  enquiryReference,
+  liveSiteHeaders,
+  newSiteSlug,
+  parseConceptCopy,
+  parseEnquiryContact,
+  readSiteState,
+  renderProjectHtml,
+  sitePublicUrl,
+} from "../concepts/site.js";
+import { pushWorkspaceNotification } from "../workspaceState.js";
 import { buildConceptCopyPrompts, parseAndCleanConceptCopy } from "../concepts/copy.js";
 import { isVideoUpload, prepareUploadVideo } from "../concepts/videoAssets.js";
 import { selectBestFreeModel } from "../modelIntelligence/selector.js";
@@ -57,6 +69,9 @@ import {
   readConversation,
   type ConceptChatMessage,
 } from "../concepts/revisionChat.js";
+
+/** Public site enquiry rate limiter (per site + IP). */
+const siteEnquiryHits = new Map<string, { count: number; resetAt: number }>();
 
 type Json = Record<string, unknown>;
 
@@ -118,6 +133,7 @@ function compactProject(row: Record<string, unknown>) {
     approvedAt: row.approvedAt instanceof Date ? row.approvedAt.toISOString() : row.approvedAt ?? null,
     approvedBy: row.approvedBy ?? null,
     briefJson: row.briefJson,
+    copyJson: row.copyJson,
     storyboardJson: row.storyboardJson,
     tokensJson: row.tokensJson,
     modelRoutingJson: row.modelRoutingJson,
@@ -130,6 +146,10 @@ function compactProject(row: Record<string, unknown>) {
     hasPreview: Boolean(String(row.previewHtml ?? "").length),
     shareLinkActive: Boolean(row.shareStatus === "approved_to_share" && row.shareTokenHash && shareExpires && Number.isFinite(shareExpires.getTime()) && shareExpires.getTime() > Date.now()),
     shareLinkExpiresAt: shareExpires && Number.isFinite(shareExpires.getTime()) ? shareExpires.toISOString() : null,
+    site: (() => {
+      const site = readSiteState(row.feedbackJson);
+      return site ? { ...site, url: site.status === "live" ? sitePublicUrl(site.slug, env.publicUrl) : null } : null;
+    })(),
   };
 }
 
@@ -384,10 +404,10 @@ async function reviseProjectInternal(
   const priorConversation = readConversation(prevFeedback, 10).map((message) => ({ role: message.role, content: message.content }));
   const selectedAssetIds = (params.assetIds ?? []).map((value) => str(value, 80)).filter(Boolean).slice(0, 12);
   let assetRows = selectedAssetIds.length
-    ? await db.conceptAsset.findMany({ where: { workspaceId, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
-    : await db.conceptAsset.findMany({ where: { workspaceId, projectId: id }, orderBy: { createdAt: "asc" }, take: 12 });
+    ? await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
+    : await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, projectId: id }, orderBy: { createdAt: "asc" }, take: 12 });
   if (!assetRows.length && project.leadId) {
-    assetRows = await db.conceptAsset.findMany({ where: { workspaceId, leadId: String(project.leadId) }, orderBy: { createdAt: "asc" }, take: 12 });
+    assetRows = await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, leadId: String(project.leadId) }, orderBy: { createdAt: "asc" }, take: 12 });
   }
   const assetRank = (asset: (typeof assetRows)[number]) => {
     const meta = assetMeta(asset as unknown as Record<string, unknown>);
@@ -553,6 +573,8 @@ async function reviseProjectInternal(
 export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
   /** Upload + validate a client image asset (logo/photo/brand) for previews. */
   app.post("/v1/concepts/assets", { bodyLimit: 16 * 1024 * 1024 }, async (req, reply) => {
+    // Social Studio media is stored in the same table with kind "social" and
+    // filtered out of Concept Studio listings below.
     const body = bodyOf(req);
     const workspaceId = workspaceOf(req, body);
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
@@ -633,7 +655,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     const leadId = str(q.leadId, 80) || null;
     const projectId = str(q.projectId, 80) || null;
     const rows = await db.conceptAsset.findMany({
-      where: { workspaceId, ...(leadId ? { leadId } : {}), ...(projectId ? { projectId } : {}) },
+      where: { workspaceId, kind: { not: "social" }, ...(leadId ? { leadId } : {}), ...(projectId ? { projectId } : {}) },
       orderBy: { createdAt: "desc" },
       take: 80,
       select: { id: true, leadId: true, projectId: true, kind: true, filename: true, mimeType: true, sizeBytes: true, width: true, height: true, validationJson: true, createdAt: true },
@@ -768,7 +790,7 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
       select: {
         id: true, leadId: true, business: true, category: true, city: true, title: true,
         artDirection: true, signatureMoment: true, tier: true, status: true, shareStatus: true,
-        approvedAt: true, approvedBy: true, briefJson: true, storyboardJson: true, tokensJson: true,
+        approvedAt: true, approvedBy: true, briefJson: true, copyJson: true, storyboardJson: true, tokensJson: true,
         modelRoutingJson: true, memoryJson: true, similarityJson: true, qaJson: true,
         feedbackJson: true, createdAt: true, updatedAt: true, previewHtml: true,
         shareTokenHash: true, shareTokenExpiresAt: true,
@@ -875,9 +897,9 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
     const requestedDefaultTheme = str(body.defaultTheme ?? body.themeDefault, 10).toLowerCase();
     const selectedAssetIds = asArray(body.assetIds).map((v) => str(v, 80)).filter(Boolean).slice(0, 12);
     const assetRows = selectedAssetIds.length
-      ? await db.conceptAsset.findMany({ where: { workspaceId, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
+      ? await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, id: { in: selectedAssetIds } }, orderBy: { createdAt: "asc" }, take: 12 })
       : leadId
-        ? await db.conceptAsset.findMany({ where: { workspaceId, leadId }, orderBy: { createdAt: "asc" }, take: 12 })
+        ? await db.conceptAsset.findMany({ where: { workspaceId, kind: { not: "social" }, leadId }, orderBy: { createdAt: "asc" }, take: 12 })
         : [];
     const assetMetaOf = (asset: (typeof assetRows)[number]) => {
       const validation = asRecord(asset.validationJson);
@@ -1434,6 +1456,248 @@ export function conceptRoutes(app: FastifyInstance, db: PrismaClient): void {
       restoredVersion: revision.version,
       note: "Revision restored as a new draft. Owner approval is required again before sharing.",
     });
+  });
+
+  /** Owner quick-edit of approved copy and contact facts. Rebuilds preview deterministically. */
+  app.patch("/v1/concepts/projects/:id/copy", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const row = await db.conceptProject.findFirst({ where: { id, workspaceId } });
+    if (!row) return reply.status(404).send({ error: "concept_not_found" });
+    const currentCopy = parseConceptCopy(row.copyJson);
+    if (!currentCopy) return reply.status(500).send({ error: "copy_unavailable" });
+    const patch = asRecord(body.copy);
+    const merged: ConceptCopy = { ...currentCopy };
+    const stringFields = [
+      "eyebrow", "headline", "headlineAccent", "subheadline", "primaryCta", "secondaryCta",
+      "statementTitle", "statementBody", "servicesTitle", "servicesIntro",
+      "approachTitle", "approachIntro", "closingTitle", "closingBody",
+    ] as const;
+    for (const field of stringFields) {
+      if (typeof patch[field] === "string") {
+        (merged as unknown as Record<string, string>)[field] = str(patch[field], field === "statementBody" ? 700 : 400);
+      }
+    }
+    const listPatch = (raw: unknown, max: number): Array<{ title: string; body: string }> | null => {
+      if (!Array.isArray(raw)) return null;
+      return raw.slice(0, max).map((item) => {
+        const entry = asRecord(item);
+        return { title: str(entry.title, 120), body: str(entry.body, 400) };
+      });
+    };
+    const servicesPatch = listPatch(patch.services, 4);
+    if (servicesPatch) merged.services = servicesPatch;
+    const approachPatch = listPatch(patch.approach, 4);
+    if (approachPatch) merged.approach = approachPatch;
+    const valid = validateConceptCopy(merged);
+    if (!valid.ok) {
+      return reply.status(422).send({ error: "copy_invalid", reason: valid.reason, hint: "Keep the headline, subheadline, at least three services and three approach steps; no prices, guarantees or placeholder brackets." });
+    }
+    const briefPatch = asRecord(body.brief);
+    const brief = { ...asRecord(row.briefJson) };
+    for (const field of ["business", "category", "city", "email", "phone", "website"] as const) {
+      if (typeof briefPatch[field] === "string") brief[field] = str(briefPatch[field], field === "website" ? 300 : field === "business" ? 160 : 160);
+    }
+    const rendered = await renderProjectHtml({ db, project: { ...(row as unknown as Record<string, unknown>), briefJson: brief }, copy: merged });
+    const feedback = asRecord(row.feedbackJson);
+    const now = new Date().toISOString();
+    const site = readSiteState(feedback);
+    const nextFeedback = {
+      ...feedback,
+      ...(site ? { site: { ...site, updatedAt: now } } : {}),
+      copyEditedAt: now,
+    };
+    const updated = await db.conceptProject.update({
+      where: { id: row.id },
+      data: {
+        business: str(brief.business, 160) || row.business,
+        category: str(brief.category, 120) || null,
+        city: str(brief.city, 120) || null,
+        title: `${str(brief.business, 160) || row.business} - ${merged.headline} ${merged.headlineAccent}`.replace(/\s+/g, " ").trim(),
+        briefJson: brief as never,
+        copyJson: merged as never,
+        previewHtml: rendered.html,
+        qaJson: rendered.qa as never,
+        status: "draft",
+        shareStatus: "not_shared",
+        approvedAt: null,
+        approvedBy: null,
+        shareTokenHash: null,
+        shareTokenIssuedAt: null,
+        shareTokenExpiresAt: null,
+        feedbackJson: nextFeedback as never,
+      },
+    });
+    const nextSite = readSiteState(nextFeedback);
+    return reply.send({
+      project: compactProject(updated as unknown as Record<string, unknown>),
+      qa: rendered.qa,
+      site: nextSite && nextSite.status === "live" ? { ...nextSite, url: sitePublicUrl(nextSite.slug, env.publicUrl) } : nextSite,
+      note: "Copy updated and preview rebuilt. The concept needs approval again before client sharing; a live published site reflects the new copy.",
+    });
+  });
+
+  /** Publish an approved concept as a live page with a real enquiry form. */
+  app.post("/v1/concepts/projects/:id/publish", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const row = await db.conceptProject.findFirst({ where: { id, workspaceId } });
+    if (!row) return reply.status(404).send({ error: "concept_not_found" });
+    if (row.status !== "approved" || row.shareStatus !== "approved_to_share") {
+      return reply.status(409).send({ error: "not_approved", hint: "Approve the concept before publishing the live site." });
+    }
+    const existing = readSiteState(row.feedbackJson);
+    const slug = existing && body.regenerate !== true ? existing.slug : newSiteSlug();
+    const rendered = await renderProjectHtml({
+      db,
+      project: row as unknown as Record<string, unknown>,
+      formEndpoint: `/sites/${slug}/enquiry`,
+    });
+    if (!rendered.qa.passed) {
+      return reply.status(422).send({ error: "qa_failed", qa: rendered.qa, hint: "Fix the failing QA checks before publishing." });
+    }
+    const now = new Date().toISOString();
+    const feedback = asRecord(row.feedbackJson);
+    const site = {
+      slug,
+      status: "live" as const,
+      publishedAt: existing?.slug === slug && existing.publishedAt ? existing.publishedAt : now,
+      updatedAt: now,
+    };
+    const updated = await db.conceptProject.update({
+      where: { id: row.id },
+      data: { feedbackJson: { ...feedback, site } as never },
+    });
+    void pushWorkspaceNotification(db, workspaceId, {
+      kind: "site_published",
+      title: "Concept published live",
+      detail: `${row.business} · ${sitePublicUrl(slug, env.publicUrl)}`,
+      href: "concepts",
+    });
+    return reply.send({
+      project: compactProject(updated as unknown as Record<string, unknown>),
+      site: { ...site, url: sitePublicUrl(slug, env.publicUrl) },
+      qa: rendered.qa,
+      note: "Live page published. Enquiries from its form create leads in this workspace.",
+    });
+  });
+
+  app.post("/v1/concepts/projects/:id/unpublish", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const id = String((req.params as { id?: string })?.id ?? "");
+    const row = await db.conceptProject.findFirst({ where: { id, workspaceId } });
+    if (!row) return reply.status(404).send({ error: "concept_not_found" });
+    const existing = readSiteState(row.feedbackJson);
+    if (!existing) return reply.status(409).send({ error: "not_published" });
+    const now = new Date().toISOString();
+    const feedback = asRecord(row.feedbackJson);
+    const site = { slug: existing.slug, status: "unpublished" as const, publishedAt: existing.publishedAt, updatedAt: now, unpublishedAt: now };
+    const updated = await db.conceptProject.update({
+      where: { id: row.id },
+      data: { feedbackJson: { ...feedback, site } as never },
+    });
+    return reply.send({ project: compactProject(updated as unknown as Record<string, unknown>), site, note: "The live page is now unpublished." });
+  });
+
+  // -------------------------------------------------------------------------
+  // Public live site + real enquiry form (outside /v1 so no auth cookie needed)
+  // -------------------------------------------------------------------------
+
+  app.get("/sites/:slug", async (req, reply) => {
+    const slug = String((req.params as { slug?: string })?.slug ?? "").trim();
+    if (!/^[A-Za-z0-9_-]{4,60}$/.test(slug)) return reply.status(404).type("text/html").send("<h1>Page not found</h1>");
+    const row = await db.conceptProject.findFirst({
+      where: { feedbackJson: { path: ["site", "slug"], equals: slug } } as never,
+    }).catch(() => null);
+    if (!row) return reply.status(404).type("text/html").send("<h1>Page not found</h1>");
+    const site = readSiteState(row.feedbackJson);
+    if (!site || site.status !== "live") return reply.status(404).type("text/html").send("<h1>This site is not published</h1>");
+    try {
+      const rendered = await renderProjectHtml({
+        db,
+        project: row as unknown as Record<string, unknown>,
+        formEndpoint: `/sites/${slug}/enquiry`,
+      });
+      return reply.headers(liveSiteHeaders()).send(rendered.html);
+    } catch {
+      return reply.status(500).type("text/html").send("<h1>This site could not be rendered</h1>");
+    }
+  });
+
+  app.post("/sites/:slug/enquiry", { bodyLimit: 64 * 1024 }, async (req, reply) => {
+    const slug = String((req.params as { slug?: string })?.slug ?? "").trim();
+    if (!/^[A-Za-z0-9_-]{4,60}$/.test(slug)) return reply.status(404).send({ ok: false, error: "site_not_found" });
+    const body = bodyOf(req);
+    if (str(body._hp, 200)) return reply.send({ ok: true, reference: enquiryReference() });
+    const ip = String(req.ip ?? "unknown");
+    const key = `site:${slug}:${ip}`;
+    const now = Date.now();
+    const seen = siteEnquiryHits.get(key);
+    if (!seen || seen.resetAt < now) siteEnquiryHits.set(key, { count: 1, resetAt: now + 10 * 60 * 1000 });
+    else {
+      seen.count += 1;
+      if (seen.count > 12) return reply.status(429).send({ ok: false, error: "rate_limited", message: "Too many enquiries. Please try again later." });
+    }
+    const name = str(body.name, 140);
+    const contact = str(body.contact, 180);
+    const service = str(body.service, 120);
+    const message = str(body.message, 1500);
+    if (name.length < 2 || !contact) {
+      return reply.status(400).send({ ok: false, error: "invalid_enquiry", message: "Add your name and an email or phone number so the team can reply." });
+    }
+    const row = await db.conceptProject.findFirst({
+      where: { feedbackJson: { path: ["site", "slug"], equals: slug } } as never,
+    }).catch(() => null);
+    if (!row) return reply.status(404).send({ ok: false, error: "site_not_found" });
+    const site = readSiteState(row.feedbackJson);
+    if (!site || site.status !== "live") return reply.status(404).send({ ok: false, error: "site_not_published" });
+    const parsed = parseEnquiryContact(contact);
+    const reference = enquiryReference();
+    const brief = asRecord(row.briefJson);
+    const noteParts = [
+      `Website enquiry via ${row.business} (${reference})`,
+      service ? `Interested in: ${service}` : "",
+      message ? `Message: ${message}` : "",
+      `Contact: ${contact}`,
+    ].filter(Boolean);
+    try {
+      await db.deskLead.create({
+        data: {
+          workspaceId: row.workspaceId,
+          business: name,
+          category: service || row.category || null,
+          area: row.city || null,
+          source: "Website form",
+          stage: "New",
+          contactName: name,
+          email: parsed.email || null,
+          phone: parsed.phone || null,
+          website: str(brief.website, 300) || null,
+          notes: noteParts.join("\n"),
+          qualificationJson: {
+            websiteEnquiry: {
+              reference, projectId: row.id, siteSlug: slug, siteBusiness: row.business,
+              service: service || null, message: message || null, contact,
+            },
+          } as never,
+        },
+      });
+    } catch {
+      return reply.status(503).send({ ok: false, error: "lead_save_failed", message: "Could not deliver the enquiry right now. Please try again or use email / WhatsApp." });
+    }
+    void pushWorkspaceNotification(db, row.workspaceId, {
+      kind: "enquiry",
+      title: `New website enquiry from ${name}`,
+      detail: `${row.business}${service ? ` · ${service}` : ""} · ${contact}`,
+      href: "pipeline",
+    });
+    return reply.status(201).send({ ok: true, reference });
   });
 
   /** Static design system metadata for the studio UI. */

@@ -5,8 +5,9 @@ import { env } from "../env.js";
 import { secretBox } from "../secrets.js";
 import { publishTo } from "../social/meta.js";
 import { draftSocialPost } from "../social/draft.js";
+import { loadProfile } from "../agents/profile.js";
 
-const PLATFORMS = new Set(["instagram", "facebook", "threads"]);
+const PLATFORMS = new Set(["instagram", "facebook", "threads", "tiktok"]);
 const EDITABLE = new Set(["draft", "pending_approval", "scheduled", "failed"]);
 
 /** Simple in-process cap: 30 drafts per workspace per hour. */
@@ -56,6 +57,7 @@ async function publishPost(db: PrismaClient, post: Record<string, any>): Promise
   for (const platform of platforms) {
     const account = await db.socialAccount.findFirst({
       where: { workspaceId: post.workspaceId, platform, status: "connected" },
+      orderBy: { updatedAt: "desc" },
     });
     if (!account?.accessToken) {
       results[platform] = { ok: false, error: "channel_not_connected" };
@@ -111,26 +113,51 @@ export function socialRoutes(app: FastifyInstance, db: PrismaClient): void {
       where: { workspaceId, active: true },
       select: { kind: true, title: true, body: true },
     });
-    if (facts.length === 0) {
+    const profile = await loadProfile(db, workspaceId).catch(() => null);
+    const hasProfileContext = Boolean(
+      profile && (profile.description.trim() || profile.whatWeSell.length || profile.offers.length || profile.proof.length || profile.tone.length || (profile.companyName && profile.companyName !== "Your company")),
+    );
+    if (facts.length === 0 && !hasProfileContext) {
       return reply.status(409).send({
-        error: "memory_empty",
-        hint: "Load the MEDYSPACE defaults in Memory before drafting",
+        error: "context_empty",
+        hint: "Add your business profile in Brand (or load Memory facts) so drafts are grounded in your own services and voice.",
       });
     }
 
     try {
-      const draft = await draftSocialPost({ facts, brief, platform });
+      const draft = await draftSocialPost({
+        facts,
+        brief,
+        platform,
+        ...(profile
+          ? {
+              profile: {
+                companyName: profile.companyName,
+                description: profile.description,
+                whatWeSell: profile.whatWeSell,
+                valueProps: profile.valueProps,
+                offers: profile.offers,
+                proof: profile.proof,
+                bannedClaims: profile.bannedClaims,
+                tone: profile.tone,
+                targetCustomers: profile.targetCustomers,
+                bookingLink: profile.bookingLink,
+              },
+            }
+          : {}),
+        ...(text(body.mediaDescription) ? { mediaDescription: text(body.mediaDescription) } : {}),
+        ...(text(body.cta) ? { cta: text(body.cta) } : {}),
+      });
       return reply.send(draft);
     } catch (error) {
       const message = String((error as Error).message ?? error);
       if (message === "no_llm_configured") {
-        return reply.status(503).send({ error: "no_llm_configured", hint: "set GROQ_API_KEY or GEMINI_API_KEY" });
+        return reply.status(503).send({ error: "no_llm_configured", hint: "Add a free Groq, Gemini or OpenRouter key in Settings (BYOK) or on the API." });
       }
       return reply.status(502).send({ error: "draft_failed", message });
     }
   });
 
-  // ── accounts ──────────────────────────────────────────────────────────
   app.get("/v1/social/accounts", async (req, reply) => {
     const workspaceId = workspaceOf(req, {});
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
@@ -194,6 +221,17 @@ export function socialRoutes(app: FastifyInstance, db: PrismaClient): void {
   });
 
   // ── posts ─────────────────────────────────────────────────────────────
+  app.delete("/v1/social/accounts/:id", async (req, reply) => {
+    const body = bodyOf(req);
+    const workspaceId = workspaceOf(req, body);
+    const id = String((req.params as { id?: string }).id ?? "");
+    if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
+    const row = await db.socialAccount.findFirst({ where: { id, workspaceId }, select: { id: true } });
+    if (!row) return reply.status(404).send({ error: "account not found" });
+    await db.socialAccount.delete({ where: { id: row.id } });
+    return reply.send({ ok: true });
+  });
+
   app.get("/v1/social/posts", async (req, reply) => {
     const workspaceId = workspaceOf(req, {});
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });

@@ -60,6 +60,8 @@ export interface PreviewInput {
   mood?: string | null;
   /** Starting theme; the client can always toggle between light and dark. */
   defaultTheme?: "paper" | "dark" | null;
+  /** Same-origin endpoint for a published site's real enquiry form (POST JSON). */
+  formEndpoint?: string | null;
 }
 
 export interface QaResult {
@@ -510,32 +512,36 @@ function enquiriesMarkup(input: {
   phone: string;
   services: Array<{ title: string }>;
   primaryCta: string;
+  formEndpoint?: string | null;
 }): string {
-  if (!input.email && !input.phone) return "";
+  const formEndpoint = String(input.formEndpoint ?? "").trim();
+  if (!input.email && !input.phone && !formEndpoint) return "";
   const options = input.services.slice(0, 4).map((service) => `<option value="${esc(service.title)}">${esc(service.title)}</option>`).join("");
+  const waPhone = input.phone.replace(/[^\d]/g, "");
   return `
   <section class="section section-rule enquiry-section" id="enquiry" aria-labelledby="enquiry-title">
     <div class="wrap enquiry-layout">
       <div class="reveal">
-        <div class="kicker-row"><span class="mono index">§</span><span class="mono">Start a conversation</span></div>
+        <div class="kicker-row"><span class="mono index"></span><span class="mono">Start a conversation</span></div>
         <h2 id="enquiry-title">Tell us what you have in mind.</h2>
-        <p class="statement-body">Choose what you are interested in and add a short note. This preview prepares the message in your own email app or WhatsApp - nothing is sent from this page.</p>
+        <p class="statement-body">${formEndpoint ? "Choose what you are interested in and add a short note. Your message goes straight to the team, and you can also reach them by email or WhatsApp." : "Choose what you are interested in and add a short note. This preview prepares the message in your own email app or WhatsApp - nothing is sent from this page."}</p>
         <div class="contact-links">
           ${input.email ? `<a href="mailto:${esc(input.email)}">${esc(input.email)}</a>` : ""}
           ${input.phone ? `<a href="tel:${esc(input.phone.replace(/[^\d+]/g, ""))}">${esc(input.phone)}</a>` : ""}
         </div>
       </div>
-      <form class="enquiry-form reveal" id="enquiry-form" novalidate>
+      <form class="enquiry-form reveal" id="enquiry-form"${formEndpoint ? ` data-endpoint="${esc(formEndpoint)}"` : ""} novalidate>
+        <input type="text" name="_hp" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
         <label class="enquiry-field"><span>Your name</span><input name="name" autocomplete="name" placeholder="Your name"></label>
         <label class="enquiry-field"><span>Email or phone</span><input name="contact" autocomplete="email" placeholder="How should they reply?"></label>
         <label class="enquiry-field"><span>I am interested in</span><select name="service">${options}</select></label>
         <label class="enquiry-field enquiry-field--wide"><span>Short note</span><textarea name="message" rows="3" placeholder="A sentence or two about what you need."></textarea></label>
         <div class="enquiry-actions enquiry-field--wide">
-          <button class="btn btn-primary" type="submit">${esc(input.primaryCta)}</button>
+          <button class="btn btn-primary" id="enquiry-submit" type="submit">${esc(input.primaryCta)}</button>
           <a class="btn btn-ghost" id="enquiry-mail" href="${input.email ? `mailto:${esc(input.email)}` : "#contact"}">Open email app</a>
-          ${input.phone ? `<a class="btn btn-ghost" id="enquiry-wa" href="https://wa.me/${esc(input.phone.replace(/[^\d]/g, ""))}" target="_blank" rel="noreferrer">Send on WhatsApp</a>` : ""}
+          ${input.phone ? `<a class="btn btn-ghost" id="enquiry-wa" href="https://wa.me/${esc(waPhone)}" target="_blank" rel="noreferrer">Send on WhatsApp</a>` : ""}
         </div>
-        <span class="enquiry-hint enquiry-field--wide">Your mail app or WhatsApp opens with the message filled in; you stay in control of sending.</span>
+        <span class="enquiry-hint enquiry-field--wide" id="enquiry-hint">${formEndpoint ? "Your message goes directly to the business. Nothing is sent until you press the button." : "Your mail app or WhatsApp opens with the message filled in; you stay in control of sending."}</span>
       </form>
     </div>
   </section>`;
@@ -578,6 +584,7 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
   const brandMark = logoAsset
     ? `<span class="brand-mark brand-mark--asset"><img src="${esc(logoAsset.dataUrl)}" alt="${esc(business)} logo"></span>`
     : `<span class="brand-mark">${esc(business.slice(0, 1).toUpperCase())}</span>`;
+  const formEndpoint = String(input.formEndpoint ?? "").trim();
   const sectionOrder = [
     "quick",
     ...(highlights.length && !useCinematicHero ? ["highlights"] : []),
@@ -589,7 +596,7 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
         : d.key === "cinematic_noir"
           ? ["story", "services", "experience", "gallery", "approach", "faq", "editorial"]
           : ["story", "experience", "services", "approach", "gallery", "faq", "editorial"]),
-    ...((input.email && String(input.email).trim()) || (input.phone && String(input.phone).trim()) ? ["enquiry"] : []),
+    ...((input.email && String(input.email).trim()) || (input.phone && String(input.phone).trim()) || formEndpoint ? ["enquiry"] : []),
     "closing",
   ];
   const secNo = (key: string) => String(Math.max(1, sectionOrder.indexOf(key) + 1)).padStart(2, "0");
@@ -698,6 +705,7 @@ export function buildConceptPreviewHtml(input: PreviewInput): string {
     phone,
     services: copy.services,
     primaryCta: copy.primaryCta,
+    ...(formEndpoint ? { formEndpoint } : {}),
   });
   const sectionHtml: Record<string, string> = {
     quick: quickActionsMarkup,
@@ -1408,8 +1416,11 @@ ${mainSections}
     const businessName = ${jsString(business)};
     const emailTo = ${jsString(email)};
     const phoneRaw = ${jsString(phone)};
+    const formEndpoint = ${jsString(formEndpoint)};
     const mailLink = document.getElementById('enquiry-mail');
     const waLink = document.getElementById('enquiry-wa');
+    const submitBtn = document.getElementById('enquiry-submit');
+    const hintEl = document.getElementById('enquiry-hint');
     const waPhone = String(phoneRaw || '').replace(/[^\\d]/g, '');
     const buildEnquiry = () => {
       const data = new FormData(enquiryForm);
@@ -1424,7 +1435,7 @@ ${mainSections}
         contact ? ['You can reach me at ' + contact + '.'] : [],
         name ? ['', name] : [],
       ).join('\\n');
-      return { subject, body };
+      return { subject, body, name, contact, service, note };
     };
     const refreshEnquiry = () => {
       const { subject, body } = buildEnquiry();
@@ -1435,8 +1446,43 @@ ${mainSections}
     enquiryForm.addEventListener('submit', (e) => {
       e.preventDefault();
       refreshEnquiry();
-      if (mailLink && emailTo) window.location.href = mailLink.href;
-      else if (waLink && waPhone) window.open(waLink.href, '_blank', 'noopener');
+      if (!formEndpoint) {
+        if (mailLink && emailTo) window.location.href = mailLink.href;
+        else if (waLink && waPhone) window.open(waLink.href, '_blank', 'noopener');
+        return;
+      }
+      const data = new FormData(enquiryForm);
+      const name = String(data.get('name') || '').trim();
+      const contact = String(data.get('contact') || '').trim();
+      const service = String(data.get('service') || '').trim();
+      const note = String(data.get('message') || '').trim();
+      const honeypot = String(data.get('_hp') || '').trim();
+      if (honeypot) return;
+      if (!name || !contact) {
+        if (hintEl) hintEl.textContent = 'Add your name and an email or phone number so the team can reply.';
+        return;
+      }
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Sending...'; }
+      fetch(formEndpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, contact, service, message: note, _hp: honeypot }),
+      })
+        .then((res) => res.json().then((json) => ({ ok: res.ok, json })))
+        .then(({ ok, json }) => {
+          if (!ok || !json || !json.ok) {
+            if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = ${jsString(copy.primaryCta)}; }
+            if (hintEl) hintEl.textContent = 'Could not send right now. Please try again or use email / WhatsApp.';
+            return;
+          }
+          enquiryForm.innerHTML = '<div class="enquiry-field--wide" style="padding:18px;border:1px solid var(--line);border-radius:16px">' +
+            '<b>Thank you - your message is with the team.</b>' +
+            '<p style="margin:6px 0 0;color:var(--muted)">They will reply using the contact details you shared. Reference: ' + String(json.reference || '') + '</p></div>';
+        })
+        .catch(() => {
+          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = ${jsString(copy.primaryCta)}; }
+          if (hintEl) hintEl.textContent = 'Network error - your message was not sent. Please try again or use email / WhatsApp.';
+        });
     });
     refreshEnquiry();
   }
@@ -1531,7 +1577,16 @@ export function inspectConceptPreview(
     add("bento_stage", "Bento product stage", has(/bento-stage/) && has(/bento-grid/) && has(/bento-card/), "Layered bento product-stage composition with pointer depth.");
   }
   if (has(/id="enquiry-form"/)) {
-    add("enquiry_builder", "Interactive enquiry builder", has(/buildEnquiry/) && has(/enquiry-mail/) && has(/wa\.me/), "Client-side message builder wires email/WhatsApp links without external scripts.");
+    const linked = has(/buildEnquiry/) && has(/enquiry-mail/) && has(/wa\.me/);
+    const connectedForm = has(/data-endpoint=/) && has(/formEndpoint/) && has(/fetch\(formEndpoint/);
+    add(
+      "enquiry_builder",
+      "Interactive enquiry builder",
+      linked || connectedForm,
+      connectedForm
+        ? "Enquiry form posts to the connected site endpoint; email/WhatsApp fallbacks stay available."
+        : "Client-side message builder wires email/WhatsApp links without external scripts.",
+    );
   }
   if (opts.tier === "flagship") {
     const flagshipOk = has(/tier-flagship/) && has(/cursor-glow/) && has(/tier-flagship \.service-card/) && has(/sound-toggle/) && has(/AudioContext/);
