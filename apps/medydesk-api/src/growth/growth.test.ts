@@ -47,7 +47,7 @@ test("Business Truth derives from profile + local config and preserves existing 
   assert.equal(truth.whatWeSell.includes("Colour"), true);
   assert.equal(truth.tone.includes("warm"), true);
   assert.equal(truth.bookingUrl, "https://tidytouch.example/book");
-  assert.match(truthHoursSummary(truth), /mon:/);
+  assert.match(truthHoursSummary(truth), /Mon 09:00/);
   const existing = deriveBusinessTruth({ profile: null, local: null, existing: { ...truth, tagline: "Owner edited tagline", whatWeSell: ["Only this"] } });
   assert.equal(existing.tagline, "Owner edited tagline");
   assert.deepEqual(existing.whatWeSell, ["Only this"]);

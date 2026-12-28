@@ -22,18 +22,18 @@ export interface VisibilityChecklistItem {
 
 export const VISIBILITY_CHECKLIST: VisibilityChecklistItem[] = [
   { id: "gbp_claim", area: "google_business", title: "Claim and verify your Google Business Profile", detail: "Own the listing customers see in Google Search and Maps.", link: "https://business.google.com/" },
-  { id: "gbp_consistency", area: "google_business", title: "Match name, address, phone and hours to Business Truth", detail: "Keep every place customers look identical to your canonical Business Truth in Desk.", link: "https://business.google.com/" },
+  { id: "gbp_consistency", area: "google_business", title: "Match name, address, phone and hours to Business Truth", detail: "Keep your name, address, phone and hours the same everywhere. Business Truth is your master copy.", link: "https://business.google.com/" },
   { id: "gbp_services", area: "google_business", title: "Add your services and real prices", detail: "List the same services and prices you entered in Front Desk / Business Truth." },
   { id: "gbp_photos", area: "google_business", title: "Upload 10+ real photos", detail: "Exterior, entrance, interior, team and real work examples. Use your Media Studio library." },
   { id: "gbp_post_weekly", area: "google_business", title: "Publish a weekly Google post or update", detail: "Share an offer, new service, hours update or behind-the-scenes post every week." },
-  { id: "gbp_review_requests", area: "google_business", title: "Ask happy customers for reviews every week", detail: "Use Social Studio → Reviews to draft and send personal review requests with your real review link." },
-  { id: "gbp_review_replies", area: "google_business", title: "Reply to every review within 48 hours", detail: "Use grounded review reply drafts; never argue or invent compensation." },
+  { id: "gbp_review_requests", area: "google_business", title: "Ask happy customers for reviews every week", detail: "Use Social Studio → Reviews to draft personal review requests with your review link." },
+  { id: "gbp_review_replies", area: "google_business", title: "Reply to every review within 48 hours", detail: "Keep replies warm, brief and based on the facts of the visit." },
   { id: "gsc_verify", area: "search_console", title: "Verify your website in Google Search Console", detail: "Connect Search Console or add the verification tag for your published site.", link: "https://search.google.com/search-console" },
-  { id: "gsc_sitemap", area: "search_console", title: "Submit your sitemap", detail: "Every published Desk site exposes /sites/:slug/sitemap.xml automatically." },
-  { id: "gsc_queries", area: "search_console", title: "Review top search queries monthly", detail: "See what people actually search; add services or FAQ answers for real queries." },
-  { id: "gsc_local_pages", area: "search_console", title: "Add location and service detail for areas you serve", detail: "Mention real neighbourhoods and landmark directions using your arrival page." },
+  { id: "gsc_sitemap", area: "search_console", title: "Submit your sitemap", detail: "Desk adds a sitemap to every published website automatically." },
+  { id: "gsc_queries", area: "search_console", title: "Review top search queries monthly", detail: "See the searches bringing people to your site, then add relevant services or FAQs." },
+  { id: "gsc_local_pages", area: "search_console", title: "Add location and service detail for areas you serve", detail: "Mention the neighbourhoods you serve and add landmark directions to your arrival page." },
   { id: "presence_consistency", area: "presence", title: "Keep website, booking page, arrival page and social bios consistent", detail: "Same business name, hours, phone, address and services everywhere — all generated from Business Truth." },
-  { id: "presence_utm", area: "presence", title: "Share tagged links for your website, booking page and social bio", detail: "Use the Growth → Attribution link builder so enquiries and bookings show which channel brought them." },
+  { id: "presence_utm", area: "presence", title: "Share tagged links for your website, booking page and social bio", detail: "Use the tracked link builder in Attribution & links to see which channel brings each enquiry or booking." },
 ];
 
 export interface VisibilitySnapshot {

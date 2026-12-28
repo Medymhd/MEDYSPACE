@@ -411,7 +411,7 @@ export function localRoutes(app: FastifyInstance, db: PrismaClient): void {
     return reply.send({
       config: next,
       publicUrl: `${env.publicUrl.replace(/\/$/, "")}/book/${next.bookingToken}`,
-      note: "Saved. The public booking page uses this config immediately and Business Truth stays in sync.",
+      note: "Saved. Your public booking page is up to date.",
     });
   });
 

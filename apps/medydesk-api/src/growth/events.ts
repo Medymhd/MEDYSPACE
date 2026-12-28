@@ -269,7 +269,7 @@ export async function getAttributionSummary(db: PrismaClient, workspaceId: strin
     eventsByType,
     recentEvents: events.slice(0, 40),
     note: leads.length || events.length
-      ? "Sources come from lead attribution (UTM/referrer stored at capture) or the lead's original source. Untagged links show up as Website form, Booking page or Direct."
-      : "No traffic or leads captured yet. Publish a concept or booking page and share its UTM link to see source-to-booking attribution here.",
+      ? "Sources show where each lead came from. Untagged leads appear as Website form, Booking page or Direct."
+      : "No traffic or leads yet. Share a tracked link to your website or booking page to see which channels bring enquiries and bookings.",
   };
 }

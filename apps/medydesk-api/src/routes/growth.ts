@@ -83,7 +83,7 @@ async function visibilityView(db: PrismaClient, workspaceId: string) {
     snapshots: state.snapshots,
     googleBusiness: state.googleBusiness,
     searchConsole: state.searchConsole,
-    note: "Checklist and manual snapshots work with no external account. Google OAuth is optional and needs GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET on the API (free Google Cloud project).",
+    note: "Connect Google for automatic review and search data, or track progress with the checklist and monthly numbers below.",
   };
 }
 
@@ -140,7 +140,7 @@ export function growthRoutes(app: FastifyInstance, db: PrismaClient): void {
       attribution,
       inbox,
       links,
-      note: "Your Growth OS view. Scores and next actions come from real workspace data; nothing here is sent automatically.",
+      note: "Your Growth Score, next steps and customer activity in one place. Nothing is sent automatically.",
     });
   });
 
@@ -157,7 +157,7 @@ export function growthRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
     const checkup = await computeGrowthCheckup(db, workspaceId);
     const history = await recordGrowthSnapshot(db, workspaceId, checkup);
-    return reply.send({ checkup: { ...checkup, history }, note: "Checkup saved to history." });
+    return reply.send({ checkup: { ...checkup, history }, note: "Checkup saved. Your score trend is up to date." });
   });
 
   // ---- Business Truth kernel ----
@@ -186,7 +186,7 @@ export function growthRoutes(app: FastifyInstance, db: PrismaClient): void {
     });
     return reply.send({
       truth,
-      note: "Business Truth saved. Brand profile and Front Desk config were synced from it; concepts, media, social replies and booking pages now use the same facts.",
+      note: "Business Truth saved. Your profile, booking page, concepts and content suggestions now use these details.",
     });
   });
 
@@ -214,7 +214,7 @@ export function growthRoutes(app: FastifyInstance, db: PrismaClient): void {
     await addVisibilitySnapshot(db, workspaceId, body);
     return reply.send({
       ...(await visibilityView(db, workspaceId)),
-      note: "Visibility numbers saved. Use them monthly to watch direction, not as a guarantee of ranking.",
+      note: "Visibility numbers saved. Watch the trend over time to see what's working.",
     });
   });
 
@@ -224,7 +224,7 @@ export function growthRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!workspaceId) return reply.status(400).send({ error: "workspaceId required" });
     const id = String((req.params as { id?: string }).id ?? "");
     await removeVisibilitySnapshot(db, workspaceId, id);
-    return reply.send({ ...(await visibilityView(db, workspaceId)), note: "Snapshot removed." });
+    return reply.send({ ...(await visibilityView(db, workspaceId)), note: "Visibility entry removed." });
   });
 
   app.get("/v1/growth/visibility/oauth/:provider/start", async (req, reply) => {
@@ -240,12 +240,12 @@ export function growthRoutes(app: FastifyInstance, db: PrismaClient): void {
       return reply.status(503).send({
         error: "oauth_not_configured",
         missing: config.missing,
-        hint: `Add ${config.missing.join(" and ")} to the API environment (free Google Cloud OAuth client), then redeploy. The checklist and manual snapshots work without it.`,
+        hint: "Google connection isn't available yet. You can still use the checklist and monthly numbers to track progress.",
       });
     }
     const state = signVisibilityState({ workspaceId, userId: userIdOf(req), provider: config.provider });
     const url = buildGoogleVisibilityAuthUrl(config.provider, state);
-    return reply.send({ url, provider: config.provider, configured: true, redirectUri: googleVisibilityRedirectUri(), note: "Authorise read-only Search Console or Business Profile access. Tokens are encrypted server-side." });
+    return reply.send({ url, provider: config.provider, configured: true, redirectUri: googleVisibilityRedirectUri(), note: "You'll be taken to Google to allow read-only access. You can disconnect at any time." });
   });
 
   app.get("/oauth/google/visibility/callback", async (req, reply) => {
@@ -275,14 +275,14 @@ export function growthRoutes(app: FastifyInstance, db: PrismaClient): void {
     if (!provider) return reply.status(400).send({ error: "invalid_provider", hint: "Use google_business or search_console." });
     const connections = await listGoogleVisibilityConnections(db, workspaceId);
     if (!connections[provider].connected) {
-      return reply.status(409).send({ error: "visibility_not_connected", hint: "Connect Google first or use the guided checklist + manual snapshot." });
+      return reply.status(409).send({ error: "visibility_not_connected", hint: "Connect Google to refresh data. Until then, use the checklist and monthly numbers." });
     }
     const truth = await loadBusinessTruth(db, workspaceId).catch(() => null);
     const state = await syncGoogleVisibility(db, workspaceId, provider, { preferredWebsite: truth?.website ?? null });
     const latest = provider === "search_console" ? state.searchConsole : state.googleBusiness;
     return reply.send({
       ...(await visibilityView(db, workspaceId)),
-      note: latest?.error ? `Sync completed with a provider message: ${latest.error}` : "Visibility data synced.",
+      note: latest?.error ? "Google data couldn't be refreshed. Please try again." : "Google data refreshed.",
     });
   });
 
@@ -296,7 +296,7 @@ export function growthRoutes(app: FastifyInstance, db: PrismaClient): void {
     const provider = visibilityProviderOf((req.params as { provider?: string }).provider);
     if (!provider) return reply.status(400).send({ error: "invalid_provider" });
     await removeGoogleVisibilityConnection(db, workspaceId, provider);
-    return reply.send({ ...(await visibilityView(db, workspaceId)), note: "Google connection removed." });
+    return reply.send({ ...(await visibilityView(db, workspaceId)), note: "Google account disconnected." });
   });
 
   // ---- Attribution + unified inbox ----

@@ -269,7 +269,7 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: Screen; label: strin
     label: "Presence",
     items: [
       { id: "concepts", label: "Concept Studio", hint: "Standalone websites, chat revision, publish & export" },
-      { id: "media", label: "Media Studio", hint: "BYOK product shots, video, offer cards & arrival pages" },
+      { id: "media", label: "Media Studio", hint: "Product shots, video, offer cards & arrival pages" },
       { id: "social", label: "Social Studio", hint: "Plan, compose, connect, inbox, reviews & ads" },
       { id: "frontdesk", label: "Front Desk", hint: "Bookings, services, reminders and local tools" },
     ],
@@ -277,7 +277,7 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ id: Screen; label: strin
   {
     label: "Setup",
     items: [
-      { id: "brand", label: "Brand & playbooks", hint: "Business profile and playbooks (mirrors Business Truth)" },
+      { id: "brand", label: "Brand & playbooks", hint: "Business profile and playbooks" },
       { id: "campaigns", label: "Campaigns", hint: "Sequences and analytics" },
       { id: "settings", label: "Settings", hint: "Sending, mailboxes, BYOK and data" },
     ],
@@ -1484,7 +1484,7 @@ export default function App() {
     setProfileForm(profileToForm(saved));
     const freshFacts = await listMemoryFacts();
     if (freshFacts) setFacts(freshFacts);
-    setNotice("Business profile saved. New drafts and copilot rewrites now use this identity.");
+    setNotice("Business profile saved. New drafts and suggestions will use these details.");
   }
 
   async function onUseTemplate(templateId: string) {
@@ -1561,7 +1561,7 @@ export default function App() {
     const offset = opts.append ? (reconCards?.length ?? 0) : 0;
     const page = await listReconCards({ limit: 100, offset, q, sort, tier });
     if (!page) {
-      setNotice("Could not load candidates. Check the API connection and try again.");
+      setNotice("Could not load candidates. Check your connection and try again.");
       return;
     }
     setReconTotal(page.total);
@@ -1786,7 +1786,7 @@ export default function App() {
       setNotice(
         result.error === "no_email"
           ? "This lead has no email address on file."
-          : draftFailureText(result, "Could not draft an email. Check the API connection and try again."),
+          : draftFailureText(result, "Could not draft an email. Check your connection and try again."),
       );
       return;
     }
@@ -1809,7 +1809,7 @@ export default function App() {
     setDocBusy(null);
     if (!result?.html) {
       popup?.close();
-      setNotice("Could not generate the document. Check the API connection and try again.");
+      setNotice("Could not generate the document. Check your connection and try again.");
       return;
     }
     if (!popup) {
@@ -1941,7 +1941,7 @@ export default function App() {
     const ok = await deleteDraft(draft.id);
     setDeletingDraftId(null);
     if (!ok) {
-      setNotice("Could not delete the draft. Check the API connection and try again.");
+      setNotice("Could not delete the draft. Check your connection and try again.");
       return;
     }
     setConfirmDeleteDraftId(null);
@@ -1960,7 +1960,7 @@ export default function App() {
     const [freshLeads, freshDrafts] = await Promise.all([listLeads(), listDrafts()]);
     setDemotingLeadId(null);
     if (!updated) {
-      setNotice("Could not update target status. Check the API connection and try again.");
+      setNotice("Could not update target status. Check your connection and try again.");
       return;
     }
     if (freshLeads) setLeads(freshLeads);
@@ -2060,7 +2060,7 @@ export default function App() {
       applyGrowthOverview(res.data, syncTruth);
       return res.data;
     }
-    setNotice(res.hint ?? res.error ?? "Could not load Growth OS.");
+    setNotice("Could not load Growth OS right now. Please try again.");
     return null;
   }
 
@@ -2088,7 +2088,7 @@ export default function App() {
     const res = await saveGrowthTruth(payload);
     setGrowthBusy(null);
     if (!res.ok || !res.data) {
-      setNotice(res.hint ?? res.error ?? "Could not save Business Truth.");
+      setNotice("Could not save Business Truth right now. Please try again.");
       return;
     }
     await Promise.all([refreshGrowthOs(true), refreshFrontdesk(true)]);
@@ -2105,7 +2105,7 @@ export default function App() {
     const res = await runGrowthCheckup();
     setGrowthBusy(null);
     if (!res.ok || !res.data) {
-      setNotice(res.hint ?? res.error ?? "Could not run the growth checkup.");
+      setNotice("Could not update your checkup right now. Please try again.");
       return;
     }
     setGrowthOverview((prev) => (prev ? { ...prev, checkup: res.data!.checkup } : prev));
@@ -2117,7 +2117,7 @@ export default function App() {
     const res = await updateVisibilityChecklist(itemId, checked);
     setGrowthBusy(null);
     if (!res.ok || !res.data) {
-      setNotice(res.hint ?? res.error ?? "Could not update the checklist.");
+      setNotice("Could not update the checklist right now. Please try again.");
       return;
     }
     setGrowthOverview((prev) => (prev ? { ...prev, visibility: res.data as GrowthVisibilityInfo } : prev));
@@ -2138,7 +2138,7 @@ export default function App() {
     });
     setGrowthBusy(null);
     if (!res.ok || !res.data) {
-      setNotice(res.hint ?? res.error ?? "Could not save the visibility snapshot.");
+      setNotice("Could not save those numbers right now. Please try again.");
       return;
     }
     setGrowthOverview((prev) => (prev ? { ...prev, visibility: res.data as GrowthVisibilityInfo } : prev));
@@ -2152,7 +2152,7 @@ export default function App() {
     const res = await deleteVisibilitySnapshot(id);
     setGrowthBusy(null);
     if (!res.ok || !res.data) {
-      setNotice(res.hint ?? res.error ?? "Could not delete the snapshot.");
+      setNotice("Could not remove that entry right now. Please try again.");
       return;
     }
     setGrowthOverview((prev) => (prev ? { ...prev, visibility: res.data as GrowthVisibilityInfo } : prev));
@@ -2165,8 +2165,7 @@ export default function App() {
     const res = await startVisibilityOAuth(provider);
     setGrowthBusy(null);
     if (!res.ok || !res.data?.url) {
-      const missing = res.missing?.length ? ` Missing env: ${res.missing.join(", ")}.` : "";
-      setNotice(`${res.hint ?? res.error ?? "Could not start Google visibility OAuth."}${missing}`);
+      setNotice("Google connection isn't available right now. You can still use the checklist and monthly numbers below.");
       return;
     }
     window.location.href = res.data.url;
@@ -2177,7 +2176,7 @@ export default function App() {
     const res = await syncVisibility(provider);
     setGrowthBusy(null);
     if (!res.ok || !res.data) {
-      setNotice(res.hint ?? res.error ?? "Could not sync visibility data.");
+      setNotice("Could not refresh Google data right now. Please try again.");
       return;
     }
     setGrowthOverview((prev) => (prev ? { ...prev, visibility: res.data as GrowthVisibilityInfo } : prev));
@@ -2190,7 +2189,7 @@ export default function App() {
     const res = await disconnectVisibility(provider);
     setGrowthBusy(null);
     if (!res.ok || !res.data) {
-      setNotice(res.hint ?? res.error ?? "Could not disconnect Google.");
+      setNotice("Could not disconnect Google right now. Please try again.");
       return;
     }
     setGrowthOverview((prev) => (prev ? { ...prev, visibility: res.data as GrowthVisibilityInfo } : prev));
@@ -2264,7 +2263,7 @@ export default function App() {
     }
     setMediaProviderForm({ ...mediaProviderForm, secret: "" });
     await refreshMediaStudio(false);
-    setNotice("Media provider key encrypted and saved. It is never returned by the API.");
+    setNotice("Provider key saved securely.");
   }
 
   async function onDeleteMediaProvider(provider: string, label: string) {
@@ -2337,7 +2336,7 @@ export default function App() {
     setArrivalForm((prev) => ({ ...prev, interiorAssetIds: prev.interiorAssetIds.filter((id) => id !== item.id) }));
     await refreshMediaStudio(false);
     await syncConceptAssetsFromLibrary();
-    setNotice("Asset deleted from the workspace library.");
+    setNotice("Asset deleted from your library.");
   }
 
   async function onGenerateMediaJob(event: FormEvent) {
@@ -2550,7 +2549,7 @@ export default function App() {
     if (stage === lead.stage) return;
     const updated = await updateLead(lead.id, { stage });
     if (!updated) {
-      setNotice("Could not update the stage. Check the API connection and try again.");
+      setNotice("Could not update the stage. Check your connection and try again.");
       return;
     }
     setLeads((prev) => (prev ? prev.map((item) => (item.id === lead.id ? { ...item, ...updated } : item)) : prev));
@@ -2600,8 +2599,7 @@ export default function App() {
     const res = await startSocialOAuth(platform);
     setSocialBusy(null);
     if (!res.ok || !res.data?.url) {
-      const missing = res.missing?.length ? ` Missing env: ${res.missing.join(", ")}.` : "";
-      setNotice(`${res.hint ?? res.error ?? "Could not start OAuth."}${missing}`);
+      setNotice(`${platform === "tiktok" ? "TikTok" : "Facebook / Instagram"} connection isn't available right now. You can still add a manual token or publish manually.`);
       return;
     }
     setNotice(res.data.note ?? "Redirecting to connect your account.");
@@ -2616,7 +2614,7 @@ export default function App() {
       setNotice(res.hint ?? res.error ?? "Could not disconnect that account.");
       return;
     }
-    setNotice(`${label} disconnected. Tokens removed from the workspace.`);
+    setNotice(`${label} disconnected.`);
     await refreshSocial();
     await refreshSocialStudio(false);
   }
@@ -2710,7 +2708,7 @@ export default function App() {
       return;
     }
     setPostBody(res.data.text);
-    setNotice(`Drafted for ${platform} with ${res.data.provider ?? "the model"} from your workspace facts. Edit it before saving.`);
+    setNotice(`Draft ready for ${platform}. Review it before saving.`);
   }
 
   async function onGenerateSocialPlan() {
@@ -2801,7 +2799,7 @@ export default function App() {
       return;
     }
     await refreshSocialStudio(false);
-    setNotice(`${res.data.note} (${res.data.provider})`);
+    setNotice(res.data.note);
   }
 
   async function onInboxStatus(item: SocialInboxItemInfo, status: SocialInboxItemInfo["status"]) {
@@ -2868,7 +2866,7 @@ export default function App() {
       return;
     }
     await refreshSocialStudio(false);
-    setNotice(`${res.data.note} (${res.data.provider})`);
+    setNotice(res.data.note);
   }
 
   async function onReviewStatus(review: SocialReviewInfo, status: SocialReviewInfo["status"]) {
@@ -3600,7 +3598,7 @@ export default function App() {
     const saved = await saveAutopilot(autopilotForm);
     setAutopilotBusy(false);
     if (!saved) {
-      setNotice("Could not save the autopilot policy. Check the API connection.");
+      setNotice("Could not save the autopilot policy. Check your connection.");
       return;
     }
     setAutopilotForm(saved);
@@ -3725,7 +3723,7 @@ export default function App() {
     const result = await searchMemory(memoryQuery.trim(), 10);
     setMemorySearching(false);
     if (!result) {
-      setNotice("Memory search failed. Check the API connection.");
+      setNotice("Memory search failed. Check your connection.");
       return;
     }
     setMemoryResults(result.results ?? []);
@@ -3891,7 +3889,7 @@ export default function App() {
   function onExportConcept(project: ConceptProject, format: "zip" | "html") {
     const url = conceptExportUrl(project.id, format);
     if (!url) {
-      setNotice("Export is unavailable. Check the API connection and your session.");
+      setNotice("Export is unavailable. Check your connection and sign in again.");
       return;
     }
     window.open(url, "_blank", "noopener,noreferrer");
@@ -3917,7 +3915,7 @@ export default function App() {
   function onOpenConceptPreview(project: ConceptProject) {
     const url = conceptPreviewUrl(project.id);
     if (!url) {
-      setNotice("Preview is unavailable. Check the API connection and your session.");
+      setNotice("Preview is unavailable. Check your connection and sign in again.");
       return;
     }
     window.open(url, "_blank", "noopener,noreferrer");
@@ -4334,10 +4332,10 @@ export default function App() {
       setGrowthTab("visibility");
       const providerLabel = params.get("provider") === "search_console" ? "Search Console" : "Google Business Profile";
       if (visibilityResult === "connected") {
-        setNotice(`${providerLabel} connected. Use Sync now to pull the latest visibility data.`);
+        setNotice(`${providerLabel} connected. Use Refresh data to pull your latest visibility numbers.`);
         void refreshGrowthOs(false);
       } else {
-        setNotice(`${providerLabel} connection did not complete (${params.get("reason") ?? "unknown"}). Nothing was connected.`);
+        setNotice(`Could not connect ${providerLabel}. Please try again.`);
       }
       for (const key of ["growth", "visibility", "provider", "reason"]) url.searchParams.delete(key);
       window.history.replaceState({}, "", url.toString());
@@ -4347,11 +4345,11 @@ export default function App() {
     if (socialResult === "connected") {
       const platform = params.get("platform") === "tiktok" ? "TikTok" : "Facebook / Instagram";
       const accounts = params.get("accounts") ?? "1";
-      setNotice(`${platform} connected (${accounts} account${accounts === "1" ? "" : "s"}). Tokens are encrypted at rest and never shown again.`);
+      setNotice(`${platform} connected (${accounts} account${accounts === "1" ? "" : "s"}).`);
       void refreshSocial();
       void refreshSocialStudio(false);
     } else {
-      setNotice(`Social connection did not complete (${params.get("reason") ?? "unknown"}). Nothing was connected.`);
+      setNotice(`Could not connect ${params.get("platform") === "tiktok" ? "TikTok" : "Facebook / Instagram"}. Please try again.`);
     }
     for (const key of ["social", "platform", "accounts", "reason"]) url.searchParams.delete(key);
     window.history.replaceState({}, "", url.toString());
@@ -4588,6 +4586,29 @@ export default function App() {
             const attribution = data?.attribution ?? null;
             const inbox = data?.inbox ?? null;
             const links = data?.links ?? null;
+            const titleCase = (value: string) => value.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+            const actionAreaLabel = (area: string): string => (({
+              truth: "Business profile", presence: "Presence", visibility: "Visibility",
+              marketing: "Marketing", conversion: "Bookings", reputation: "Reviews",
+            } as Record<string, string>)[area] ?? titleCase(area));
+            const priorityLabel = (priority: number) => priority >= 85 ? "Top priority" : priority >= 65 ? "Recommended" : "Next step";
+            const eventTypeLabel = (type: string): string => (({
+              site_view: "Website visit", arrival_view: "Arrival page visit", enquiry: "Website enquiry",
+              booking_request: "Booking request", booking_confirmed: "Booking confirmed", social_message: "Social message",
+              review_received: "Review received", post_published: "Post published", concept_shared: "Concept shared",
+              leads_imported: "Leads imported",
+            } as Record<string, string>)[type] ?? titleCase(type));
+            const eventPageLabel = (path: string) => path.startsWith("/sites/") ? "Website"
+              : path.startsWith("/visit/") ? "Arrival page"
+                : path.startsWith("/book/") ? "Booking page"
+                  : path.startsWith("/social") ? "Social Studio"
+                    : path.startsWith("/client/") ? "Concept preview"
+                      : "";
+            const googleErrorMessage = (message: string): string => (({
+              no_search_console_site: "No Search Console site was found for this Google account.",
+              no_google_business_account: "No Google Business Profile was found for this Google account.",
+              no_google_business_location: "No Google Business Profile location was found for this Google account.",
+            } as Record<string, string>)[message] ?? "We couldn't refresh data from Google. Please try again.");
             const updateTruth = (patch: Partial<GrowthTruthInfo>) => setGrowthTruthDraft((prev) => (prev ? { ...prev, ...patch } : prev));
             const updateTruthService = (id: string, patch: Partial<GrowthTruthInfo["services"][number]>) => setGrowthTruthDraft((prev) => prev ? {
               ...prev,
@@ -4632,7 +4653,7 @@ export default function App() {
                     <span className="kicker">Growth OS</span>
                     <h2>Build presence. Get discovered. Turn attention into bookings.</h2>
                   </div>
-                  <span className="small muted">One Business Truth → Presence → Visibility → Leads → Bookings</span>
+                  <span className="small muted">Your reputation, visibility, leads and bookings in one place.</span>
                 </div>
 
                 <div className="studio-tabs" role="tablist" aria-label="Growth OS sections">
@@ -4650,7 +4671,7 @@ export default function App() {
 
                 {!live && (
                   <div className="notice notice--warn">
-                    <span>Sign in to use Growth OS. The score, Business Truth, visibility, attribution and inbox use your live workspace data.</span>
+                    <span>Sign in to open Growth OS and see your Growth Score, Business Truth and visibility.</span>
                   </div>
                 )}
 
@@ -4665,7 +4686,7 @@ export default function App() {
                         <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
                           <div className="col" style={{ gap: 2 }}>
                             <span className="kicker">Growth score</span>
-                            <b className="small">Computed from your real workspace — no invented benchmarks.</b>
+                            <b className="small">Built from your profile, presence, visibility and reviews.</b>
                           </div>
                           <Pill tone={checkup.grade === "A" || checkup.grade === "B" ? "good" : checkup.grade === "C" ? "info" : "warn"}>Grade {checkup.grade}</Pill>
                         </div>
@@ -4688,11 +4709,11 @@ export default function App() {
                         )}
                         <div className="g-row">
                           <button className="primary" type="button" disabled={!live || growthBusy === "checkup"} onClick={() => void onRunGrowthCheckup()}>
-                            {growthBusy === "checkup" ? "Checking..." : "Run checkup & save"}
+                            {growthBusy === "checkup" ? "Saving..." : "Save checkup"}
                           </button>
                           <button className="ghost" type="button" disabled={!live} onClick={() => void refreshGrowthOs(false)}>Refresh</button>
                         </div>
-                        <span className="small muted">Updated {shortDate(checkup.computedAt)}. Actions update automatically as you fix gaps.</span>
+                        <span className="small muted">Updated {shortDate(checkup.computedAt)} · Next steps refresh as you make progress.</span>
                       </div>
 
                       <div className="card col" style={{ gap: 12 }}>
@@ -4717,17 +4738,17 @@ export default function App() {
                       <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                         <div className="col" style={{ gap: 2 }}>
                           <span className="kicker">Next best actions</span>
-                          <b className="small">Do these in order — each one raises your Growth Score.</b>
+                          <b className="small">Your next steps, in order of impact.</b>
                         </div>
                         <span className="small muted">{checkup.actions.length} action{checkup.actions.length === 1 ? "" : "s"}</span>
                       </div>
-                      {checkup.actions.length === 0 && <span className="small muted">You are in great shape. Keep posting, answering reviews and reviewing attribution weekly.</span>}
+                      {checkup.actions.length === 0 && <span className="small muted">You are in great shape. Keep your content fresh, answer reviews and check your numbers monthly.</span>}
                       <div className="g-grid-2">
                         {checkup.actions.slice(0, 6).map((action) => (
                           <div key={action.id} className="g-card g-card--accent" style={{ gap: 6 }}>
                             <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                              <Pill tone={action.priority >= 85 ? "warn" : action.priority >= 65 ? "info" : "neutral"}>{action.area}</Pill>
-                              <span className="small muted">Priority {action.priority}</span>
+                              <Pill tone={action.priority >= 85 ? "warn" : action.priority >= 65 ? "info" : "neutral"}>{actionAreaLabel(action.area)}</Pill>
+                              <span className="small muted">{priorityLabel(action.priority)}</span>
                             </div>
                             <b className="small">{action.title}</b>
                             <span className="small muted">{action.why}</span>
@@ -4780,20 +4801,20 @@ export default function App() {
                             <div className="col" style={{ gap: 2, minWidth: 0, flex: 1 }}>
                               <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                                 <b className="small">{item.fromName}</b>
-                                <Pill tone={item.channel === "email" ? "neutral" : item.channel === "website" ? "info" : "info"}>{item.channel}</Pill>
-                                <Pill tone={item.status === "needs_reply" ? "warn" : item.status === "done" ? "good" : "neutral"}>{item.status.replace("_", " ")}</Pill>
+                                <Pill tone={item.channel === "email" ? "neutral" : "info"}>{titleCase(item.channel)}</Pill>
+                                <Pill tone={item.status === "needs_reply" ? "warn" : item.status === "done" ? "good" : "neutral"}>{titleCase(item.status)}</Pill>
                               </span>
                               <span className="small muted" style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{item.preview}</span>
                             </div>
                             <button className="ghost" type="button" onClick={() => onGrowthInboxItem(item)} style={{ minHeight: 28, padding: "2px 9px", fontSize: 11 }}>{item.action.label}</button>
                           </div>
                         ))}
-                        {inbox && inbox.items.length > 8 && <span className="small muted">Showing 8 of {inbox.items.length}. Open the relevant module to see the rest.</span>}
+                        {inbox && inbox.items.length > 8 && <span className="small muted">Showing 8 of {inbox.items.length}. Open the related inbox for the rest.</span>}
                       </div>
 
                       <div className="card col" style={{ gap: 8 }}>
                         <span className="kicker">Live presence</span>
-                        <span className="small muted">Everything customers can see right now, generated from Business Truth.</span>
+                        <span className="small muted">Your live pages, all built from Business Truth.</span>
                         {links?.booking && (
                           <div className="g-card">
                             <b className="small">Booking page</b>
@@ -4853,7 +4874,7 @@ export default function App() {
                         <div aria-hidden="true" style={{ height: 7, borderRadius: 999, background: "rgba(127,127,127,0.18)", overflow: "hidden" }}>
                           <div style={{ width: `${checkup.metrics.truthCompleteness}%`, height: "100%", borderRadius: 999, background: "linear-gradient(90deg, #2d63ff, #e0a074)" }} />
                         </div>
-                        {checkup.metrics.truthGaps.length > 0 && <span className="small muted">Gaps: {checkup.metrics.truthGaps.join(" · ")}</span>}
+                        {checkup.metrics.truthGaps.length > 0 && <span className="small muted">To finish: {checkup.metrics.truthGaps.join(" · ")}</span>}
                         <span className="small muted">Hours: {checkup.metrics.hoursSummary}</span>
                       </div>
                     )}
@@ -4864,7 +4885,7 @@ export default function App() {
                   <div className="col" style={{ gap: 12 }}>
                     <div className="notice">
                       <span>
-                        <b>Business Truth is the kernel of the Growth OS.</b> One saved record feeds your Brand profile, Front Desk booking page, Concept Studio prompts, Media Studio generation, Social Studio plans/replies and the Growth Score. Saving here updates those modules; edits in Brand profile and Front Desk setup sync back here automatically.
+                        <b>One reliable source for your business details.</b> Keep your services, hours, voice, proof and contact details up to date here — your website concepts, booking page, media, social posts and Growth Score will use them. Changes made in Brand profile or Front Desk setup also appear here.
                       </span>
                     </div>
                     {!truth && <div className="empty">Sign in to edit Business Truth.</div>}
@@ -4873,13 +4894,13 @@ export default function App() {
                         {checkup && (
                           <div className="card col" style={{ gap: 6 }}>
                             <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                              <span className="small"><b>Truth completeness: {checkup.metrics.truthCompleteness}%</b></span>
+                              <span className="small"><b>Business Truth {checkup.metrics.truthCompleteness}% complete</b></span>
                               <span className="small muted">Hours: {checkup.metrics.hoursSummary}</span>
                             </div>
-                            {checkup.metrics.truthGaps.length > 0 && <span className="small" style={{ color: "#ffb340" }}>Still missing: {checkup.metrics.truthGaps.join(" · ")}</span>}
+                            {checkup.metrics.truthGaps.length > 0 && <span className="small" style={{ color: "#ffb340" }}>To finish: {checkup.metrics.truthGaps.join(" · ")}</span>}
                             <div className="g-row">
                               <button className="ghost" type="button" onClick={() => { setScreen("frontdesk"); setFrontdeskTab("setup"); }} style={{ minHeight: 28, padding: "2px 9px", fontSize: 11 }}>Edit hours, FAQ &amp; templates in Front Desk</button>
-                              <span className="small muted">Front Desk hours, FAQ and booking rules sync into Business Truth when saved.</span>
+                              <span className="small muted">Hours, FAQs and booking rules edited in Front Desk appear here automatically.</span>
                             </div>
                           </div>
                         )}
@@ -4896,7 +4917,7 @@ export default function App() {
                               <label className="g-label"><span>Phone</span><input className="g-input" value={truth.phone} onChange={(event) => updateTruth({ phone: event.target.value })} placeholder="+254..." /></label>
                               <label className="g-label"><span>WhatsApp</span><input className="g-input" value={truth.whatsapp} onChange={(event) => updateTruth({ whatsapp: event.target.value })} placeholder="+254..." /></label>
                               <label className="g-label"><span>Address / area</span><input className="g-input" value={truth.address} onChange={(event) => updateTruth({ address: event.target.value })} placeholder="Street, area, town" /></label>
-                              <label className="g-label"><span>Currency label</span><input className="g-input" value={truth.currency} onChange={(event) => updateTruth({ currency: event.target.value })} placeholder="KES" /></label>
+                              <label className="g-label"><span>Currency</span><input className="g-input" value={truth.currency} onChange={(event) => updateTruth({ currency: event.target.value })} placeholder="KES" /></label>
                               <label className="g-label"><span>Map link (optional)</span><input className="g-input" value={truth.mapUrl} onChange={(event) => updateTruth({ mapUrl: event.target.value })} placeholder="https://maps.google.com/..." /></label>
                               <label className="g-label"><span>Review link (Google / Facebook)</span><input className="g-input" value={truth.reviewLink} onChange={(event) => updateTruth({ reviewLink: event.target.value })} placeholder="https://g.page/r/.../review" /></label>
                               <label className="g-label" style={{ gridColumn: "1 / -1" }}><span>Booking link (if you use an external booking tool)</span><input className="g-input" value={truth.bookingUrl} onChange={(event) => updateTruth({ bookingUrl: event.target.value })} placeholder="https://..." /></label>
@@ -4908,12 +4929,12 @@ export default function App() {
                             <div className="g-grid-2">
                               <label className="g-label"><span>What you sell (one per line)</span><textarea className="g-textarea" rows={3} value={growthTruthText.whatWeSell} onChange={(event) => setGrowthTruthText({ ...growthTruthText, whatWeSell: event.target.value })} /></label>
                               <label className="g-label"><span>Value propositions (one per line)</span><textarea className="g-textarea" rows={3} value={growthTruthText.valueProps} onChange={(event) => setGrowthTruthText({ ...growthTruthText, valueProps: event.target.value })} /></label>
-                              <label className="g-label"><span>Real offers (one per line — leave blank if none)</span><textarea className="g-textarea" rows={3} value={growthTruthText.offers} onChange={(event) => setGrowthTruthText({ ...growthTruthText, offers: event.target.value })} /></label>
-                              <label className="g-label"><span>Verified proof points (one per line — never invent)</span><textarea className="g-textarea" rows={3} value={growthTruthText.proof} onChange={(event) => setGrowthTruthText({ ...growthTruthText, proof: event.target.value })} /></label>
+                              <label className="g-label"><span>Current offers (one per line — leave blank if none)</span><textarea className="g-textarea" rows={3} value={growthTruthText.offers} onChange={(event) => setGrowthTruthText({ ...growthTruthText, offers: event.target.value })} /></label>
+                              <label className="g-label"><span>Proof points you can stand behind (one per line)</span><textarea className="g-textarea" rows={3} value={growthTruthText.proof} onChange={(event) => setGrowthTruthText({ ...growthTruthText, proof: event.target.value })} /></label>
                               <label className="g-label"><span>Hero highlights (one per line: value | label)</span><textarea className="g-textarea" rows={2} value={growthTruthText.highlights} onChange={(event) => setGrowthTruthText({ ...growthTruthText, highlights: event.target.value })} placeholder={"6 days | Open Mon-Sat\nWestlands | Free parking"} /></label>
                               <label className="g-label"><span>Who you serve (one per line)</span><textarea className="g-textarea" rows={2} value={growthTruthText.targetCustomers} onChange={(event) => setGrowthTruthText({ ...growthTruthText, targetCustomers: event.target.value })} /></label>
                               <label className="g-label"><span>Brand voice words (one per line or commas)</span><textarea className="g-textarea" rows={2} value={growthTruthText.tone} onChange={(event) => setGrowthTruthText({ ...growthTruthText, tone: event.target.value })} placeholder={"warm\ncalm\nclear"} /></label>
-                              <label className="g-label"><span>Never say / banned claims (one per line)</span><textarea className="g-textarea" rows={2} value={growthTruthText.bannedClaims} onChange={(event) => setGrowthTruthText({ ...growthTruthText, bannedClaims: event.target.value })} placeholder={"guaranteed\n100% results"} /></label>
+                              <label className="g-label"><span>Phrases to avoid (one per line)</span><textarea className="g-textarea" rows={2} value={growthTruthText.bannedClaims} onChange={(event) => setGrowthTruthText({ ...growthTruthText, bannedClaims: event.target.value })} placeholder={"guaranteed\n100% results"} /></label>
                               <label className="g-label" style={{ gridColumn: "1 / -1" }}><span>Email signature</span><textarea className="g-textarea" rows={2} value={growthTruthText.signature} onChange={(event) => setGrowthTruthText({ ...growthTruthText, signature: event.target.value })} /></label>
                             </div>
                           </div>
@@ -4922,7 +4943,7 @@ export default function App() {
                             <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                               <div className="col" style={{ gap: 2 }}>
                                 <span className="kicker">Bookable services &amp; meeting types</span>
-                                <span className="small muted">These power the public booking page, concept briefs, pricing labels and Growth Score. Keep durations and prices real.</span>
+                                <span className="small muted">Shown on your booking page and used in your website concepts, social posts and Growth Score. Use accurate durations and prices.</span>
                               </div>
                               <button className="ghost" type="button" onClick={addTruthService}>Add service</button>
                             </div>
@@ -4944,7 +4965,7 @@ export default function App() {
                                 <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
                                   <label className="row" style={{ gap: 6, alignItems: "center" }}>
                                     <input type="checkbox" checked={service.active} onChange={(event) => updateTruthService(service.id, { active: event.target.checked })} />
-                                    <span className="small">Active (shown on booking page and in prompts)</span>
+                                    <span className="small">Active — visible to customers</span>
                                   </label>
                                   <button className="ghost" type="button" onClick={() => removeTruthService(service.id)} style={{ minHeight: 28, padding: "2px 8px", fontSize: 11 }}>Remove</button>
                                 </div>
@@ -4954,9 +4975,9 @@ export default function App() {
 
                           <div className="g-row">
                             <button className="primary" type="submit" disabled={!live || growthBusy === "truth-save"}>
-                              {growthBusy === "truth-save" ? "Saving..." : "Save Business Truth & sync everything"}
+                              {growthBusy === "truth-save" ? "Saving..." : "Save Business Truth"}
                             </button>
-                            <span className="small muted">Syncs Brand profile, Front Desk config, hours/services, and recomputes downstream modules.</span>
+                            <span className="small muted">Updates your profile, booking page, services and Growth Score.</span>
                           </div>
                         </form>
                       </>
@@ -4977,31 +4998,28 @@ export default function App() {
                                 <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
                                   <div className="col" style={{ gap: 2 }}>
                                     <b>{provider.label}</b>
-                                    <span className="small muted">{provider.provider === "google_business" ? "Reviews, posts and profile visibility data from your own Google Business Profile." : "Top search queries and website impressions from Search Console."}</span>
+                                    <span className="small muted">{provider.provider === "google_business" ? "Your Google reviews, profile details and search performance." : "The searches and queries bringing visitors to your website."}</span>
                                   </div>
-                                  <Pill tone={provider.connected ? "good" : "neutral"}>{provider.connected ? "connected" : "not connected"}</Pill>
+                                  <Pill tone={provider.connected ? "good" : "neutral"}>{provider.connected ? "Connected" : "Not connected"}</Pill>
                                 </div>
                                 {provider.connected ? (
                                   <div className="g-row">
                                     <button className="primary" type="button" disabled={!live || growthBusy === `sync:${provider.provider}`} onClick={() => void onSyncVisibility(provider.provider)} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>
-                                      {growthBusy === `sync:${provider.provider}` ? "Syncing..." : "Sync now"}
+                                      {growthBusy === `sync:${provider.provider}` ? "Refreshing..." : "Refresh data"}
                                     </button>
                                     <button className="ghost" type="button" disabled={!live || growthBusy === `disconnect:${provider.provider}`} onClick={() => void onDisconnectVisibility(provider.provider)} style={{ minHeight: 30, padding: "4px 10px", fontSize: 12 }}>Disconnect</button>
                                     {provider.connectedAt && <span className="small muted">Connected {shortDate(provider.connectedAt)}</span>}
                                   </div>
+                                ) : provider.configured ? (
+                                  <div className="g-row">
+                                    <button className="ghost" type="button" disabled={!live || growthBusy === `oauth:${provider.provider}`} onClick={() => void onStartVisibilityOAuth(provider.provider)}>
+                                      {growthBusy === `oauth:${provider.provider}` ? "Opening..." : `Connect ${provider.label}`}
+                                    </button>
+                                  </div>
                                 ) : (
-                                  <>
-                                    <div className="g-row">
-                                      <button className="ghost" type="button" disabled={!live || growthBusy === `oauth:${provider.provider}`} onClick={() => void onStartVisibilityOAuth(provider.provider)}>
-                                        {growthBusy === `oauth:${provider.provider}` ? "Opening..." : `Connect ${provider.label}`}
-                                      </button>
-                                    </div>
-                                    {!provider.configured && (
-                                      <span className="small muted">OAuth env missing: {provider.missing.join(", ")}. Connect only works after a free Google Cloud OAuth client is added to the API. Use the checklist and manual numbers below meanwhile — they work now.</span>
-                                    )}
-                                  </>
+                                  <span className="small muted">Automatic Google connection isn't available yet. Use the checklist and monthly numbers below to track progress.</span>
                                 )}
-                                {providerData?.error && <span className="small" style={{ color: "#ffb340" }}>Provider message: {providerData.error}</span>}
+                                {providerData?.error && <span className="small" style={{ color: "#ffb340" }}>{googleErrorMessage(providerData.error)}</span>}
                                 {provider.provider === "google_business" && visibility.googleBusiness && !visibility.googleBusiness.error && (
                                   <div className="col" style={{ gap: 4 }}>
                                     <span className="small"><b>{visibility.googleBusiness.title || visibility.googleBusiness.locationName || "Google location"}</b>{visibility.googleBusiness.averageRating != null ? ` · ${visibility.googleBusiness.averageRating}★ (${visibility.googleBusiness.reviewCount ?? 0} reviews)` : ""}</span>
@@ -5016,7 +5034,7 @@ export default function App() {
                                   <div className="col" style={{ gap: 4 }}>
                                     <span className="small"><b>{visibility.searchConsole.siteUrl}</b> · {visibility.searchConsole.totals.clicks} clicks / {visibility.searchConsole.totals.impressions} impressions (28 days)</span>
                                     {visibility.searchConsole.topQueries.slice(0, 5).map((row, index) => (
-                                      <span key={index} className="small muted">“{row.query}” — {row.clicks} clicks · {row.impressions} impressions · pos {row.position.toFixed(1)}</span>
+                                      <span key={index} className="small muted">“{row.query}” — {row.clicks} clicks · {row.impressions} impressions · avg. position {row.position.toFixed(1)}</span>
                                     ))}
                                   </div>
                                 )}
@@ -5028,30 +5046,30 @@ export default function App() {
                         <div className="fd-split">
                           <form className="card col" style={{ gap: 8 }} onSubmit={(event) => void onAddVisibilitySnapshot(event)}>
                             <div className="col" style={{ gap: 2 }}>
-                              <span className="kicker">Manual visibility snapshot</span>
-                              <b className="small">Log this month’s numbers from Google Business Profile Insights + your website analytics</b>
-                              <span className="small muted">Works without any API keys. Use the same date to update; one snapshot per day. These are real numbers you enter, not estimates.</span>
+                              <span className="kicker">Visibility numbers</span>
+                              <b className="small">Add this month’s Google and website numbers</b>
+                              <span className="small muted">Pull views, searches, calls and visits from your Google Business Profile and website analytics. Saving the same date again updates that entry.</span>
                             </div>
                             <div className="g-grid-3">
                               <label className="g-label"><span>Date</span><input className="g-input" type="date" value={visibilitySnapshotForm.date} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, date: event.target.value })} /></label>
-                              <label className="g-label"><span>GBP views</span><input className="g-input" type="number" min={0} value={visibilitySnapshotForm.gbpViews} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, gbpViews: event.target.value })} /></label>
-                              <label className="g-label"><span>GBP searches</span><input className="g-input" type="number" min={0} value={visibilitySnapshotForm.gbpSearches} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, gbpSearches: event.target.value })} /></label>
-                              <label className="g-label"><span>GBP calls</span><input className="g-input" type="number" min={0} value={visibilitySnapshotForm.gbpCalls} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, gbpCalls: event.target.value })} /></label>
+                              <label className="g-label"><span>Google profile views</span><input className="g-input" type="number" min={0} value={visibilitySnapshotForm.gbpViews} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, gbpViews: event.target.value })} /></label>
+                              <label className="g-label"><span>Google searches</span><input className="g-input" type="number" min={0} value={visibilitySnapshotForm.gbpSearches} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, gbpSearches: event.target.value })} /></label>
+                              <label className="g-label"><span>Google calls</span><input className="g-input" type="number" min={0} value={visibilitySnapshotForm.gbpCalls} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, gbpCalls: event.target.value })} /></label>
                               <label className="g-label"><span>Direction requests</span><input className="g-input" type="number" min={0} value={visibilitySnapshotForm.gbpDirections} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, gbpDirections: event.target.value })} /></label>
                               <label className="g-label"><span>Website visits</span><input className="g-input" type="number" min={0} value={visibilitySnapshotForm.websiteVisits} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, websiteVisits: event.target.value })} /></label>
                             </div>
-                            <label className="g-label"><span>Notes (optional — e.g. week of promo, new photos added)</span><input className="g-input" value={visibilitySnapshotForm.notes} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, notes: event.target.value })} /></label>
+                            <label className="g-label"><span>Notes (optional — for example, a promotion or new photos)</span><input className="g-input" value={visibilitySnapshotForm.notes} onChange={(event) => setVisibilitySnapshotForm({ ...visibilitySnapshotForm, notes: event.target.value })} /></label>
                             <button className="primary" type="submit" disabled={!live || growthBusy === "visibility-snapshot"} style={{ alignSelf: "flex-start" }}>
-                              {growthBusy === "visibility-snapshot" ? "Saving..." : "Save visibility snapshot"}
+                              {growthBusy === "visibility-snapshot" ? "Saving..." : "Save numbers"}
                             </button>
                           </form>
 
                           <div className="card col" style={{ gap: 8 }}>
                             <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                              <span className="kicker">Saved snapshots</span>
-                              <span className="small muted">{visibility.snapshots.length} logged</span>
+                              <span className="kicker">Visibility history</span>
+                              <span className="small muted">{visibility.snapshots.length} {visibility.snapshots.length === 1 ? "entry" : "entries"}</span>
                             </div>
-                            {visibility.snapshots.length === 0 && <span className="small muted">No snapshots yet. Log last month’s numbers to start tracking direction.</span>}
+                            {visibility.snapshots.length === 0 && <span className="small muted">No numbers saved yet. Add last month’s figures to start tracking progress.</span>}
                             {visibility.snapshots.length > 0 && (
                               <div className="fd-table-wrap">
                                 <table className="fd-table">
@@ -5080,7 +5098,7 @@ export default function App() {
                           <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                             <div className="col" style={{ gap: 2 }}>
                               <span className="kicker">Local visibility checklist</span>
-                              <b className="small">{visibility.checklist.filter((item) => item.checked).length}/{visibility.checklist.length} steps done — check them off as you complete each one.</b>
+                              <b className="small">{visibility.checklist.filter((item) => item.checked).length} of {visibility.checklist.length} completed</b>
                             </div>
                           </div>
                           {visibilityGroups.map((group) => (
@@ -5106,7 +5124,7 @@ export default function App() {
 
                 {growthTab === "attribution" && (
                   <div className="col" style={{ gap: 12 }}>
-                    {!attribution && <div className="empty">Sign in to see attribution.</div>}
+                    {!attribution && <div className="empty">Sign in to see where your leads come from.</div>}
                     {attribution && (
                       <>
                         <div className="fd-grid">
@@ -5120,33 +5138,33 @@ export default function App() {
 
                         <div className="card col" style={{ gap: 8 }}>
                           <div className="col" style={{ gap: 2 }}>
-                            <span className="kicker">Tracked link builder</span>
-                            <b className="small">Share a tagged link so enquiries and bookings show which channel brought them</b>
-                            <span className="small muted">Tagged links work on the public booking page, published concept websites and arrival pages. When someone submits an enquiry or booking, the UTM source is saved with the lead and shown below.</span>
+                            <span className="kicker">Tracked links</span>
+                            <b className="small">Share a tracked link so you know which channel brings each enquiry and booking</b>
+                            <span className="small muted">Use these links on your booking page, website and arrival pages. Every enquiry or booking keeps the source that brought the customer.</span>
                           </div>
                           <div className="g-grid-3">
                             <label className="g-label">
-                              <span>Link to tag</span>
+                              <span>Page to share</span>
                               <select className="g-select" value={growthUtmForm.base} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, base: event.target.value as typeof growthUtmForm.base })}>
-                                <option value="booking">Booking page{links?.booking ? "" : " (not ready)"}</option>
-                                <option value="site">Live website{links?.sites?.length ? ` (${links.sites[0]!.business})` : " (none yet)"}</option>
-                                <option value="arrival">Arrival page{links?.arrivals?.length ? ` (${links.arrivals[0]!.businessName})` : " (none yet)"}</option>
+                                <option value="booking">Booking page{links?.booking ? "" : " (not published yet)"}</option>
+                                <option value="site">Live website{links?.sites?.length ? ` (${links.sites[0]!.business})` : " (not published yet)"}</option>
+                                <option value="arrival">Arrival page{links?.arrivals?.length ? ` (${links.arrivals[0]!.businessName})` : " (not published yet)"}</option>
                                 <option value="custom">Custom URL</option>
                               </select>
                             </label>
                             {growthUtmForm.base === "custom" && (
                               <label className="g-label" style={{ gridColumn: "span 2" }}><span>Custom URL</span><input className="g-input" value={growthUtmForm.customUrl} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, customUrl: event.target.value })} placeholder="https://..." /></label>
                             )}
-                            <label className="g-label"><span>Source (utm_source)</span><input className="g-input" value={growthUtmForm.source} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, source: event.target.value })} placeholder="instagram, google, whatsapp..." /></label>
-                            <label className="g-label"><span>Medium (utm_medium)</span><input className="g-input" value={growthUtmForm.medium} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, medium: event.target.value })} placeholder="social, bio, print, email..." /></label>
-                            <label className="g-label"><span>Campaign (utm_campaign)</span><input className="g-input" value={growthUtmForm.campaign} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, campaign: event.target.value })} placeholder="launch, weekend-offer..." /></label>
-                            <label className="g-label"><span>Content (utm_content, optional)</span><input className="g-input" value={growthUtmForm.content} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, content: event.target.value })} placeholder="story, bio-link, qr..." /></label>
+                            <label className="g-label"><span>Source</span><input className="g-input" value={growthUtmForm.source} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, source: event.target.value })} placeholder="e.g. instagram, google, whatsapp" /></label>
+                            <label className="g-label"><span>Medium</span><input className="g-input" value={growthUtmForm.medium} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, medium: event.target.value })} placeholder="e.g. social, email, print" /></label>
+                            <label className="g-label"><span>Campaign</span><input className="g-input" value={growthUtmForm.campaign} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, campaign: event.target.value })} placeholder="e.g. launch, weekend-offer" /></label>
+                            <label className="g-label"><span>Content (optional)</span><input className="g-input" value={growthUtmForm.content} onChange={(event) => setGrowthUtmForm({ ...growthUtmForm, content: event.target.value })} placeholder="e.g. story, bio link, QR code" /></label>
                           </div>
                           <div className="g-row">
                             <input className="g-input" style={{ flex: 1, minWidth: 220 }} readOnly value={utmPreview} aria-label="Tracked link" placeholder="Choose a live link or enter a custom URL" />
                             <button className="ghost" type="button" disabled={!utmPreview} onClick={() => mediaCopy(utmPreview, "Tracked link")}>Copy tracked link</button>
                           </div>
-                          {!utmBaseValue && <span className="small muted">That destination is not live yet. Publish a concept/booking/arrival page or choose Custom URL.</span>}
+                          {!utmBaseValue && <span className="small muted">That page isn't live yet. Publish a website, booking page or arrival page, or choose Custom URL.</span>}
                         </div>
 
                         <div className="card col" style={{ gap: 8 }}>
@@ -5154,7 +5172,7 @@ export default function App() {
                             <span className="kicker">Leads by source</span>
                             <span className="small muted">{attribution.note}</span>
                           </div>
-                          {attribution.sources.length === 0 ? <span className="small muted">No leads yet.</span> : (
+                          {attribution.sources.length === 0 ? <span className="small muted">No leads yet. Share a tracked link to see where enquiries come from.</span> : (
                             <div className="fd-table-wrap">
                               <table className="fd-table">
                                 <thead><tr><th>Source</th><th>Medium</th><th>Campaign</th><th>Leads</th><th>Enquiries</th><th>Bookings</th><th>Won</th></tr></thead>
@@ -5194,16 +5212,19 @@ export default function App() {
 
                         <div className="card col" style={{ gap: 8 }}>
                           <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                            <span className="kicker">Recent growth events</span>
-                            <span className="small muted">{attribution.recentEvents.length} shown</span>
+                            <span className="kicker">Recent activity</span>
+                            {attribution.recentEvents.length > 0 && <span className="small muted">{Math.min(20, attribution.recentEvents.length)} of {attribution.recentEvents.length} events</span>}
                           </div>
-                          {attribution.recentEvents.length === 0 && <span className="small muted">No tracked events yet. Views, enquiries, bookings, social messages, reviews and publishes appear here automatically.</span>}
-                          {attribution.recentEvents.slice(0, 20).map((event) => (
-                            <div key={event.id} className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", padding: "5px 0", borderTop: "1px solid var(--border)" }}>
-                              <span className="small"><Pill tone="info">{event.type}</Pill> <b>{event.source}</b>{event.medium ? ` · ${event.medium}` : ""}{event.campaign ? ` · ${event.campaign}` : ""}{event.path ? ` · ${event.path}` : ""}</span>
-                              <span className="small muted">{shortDate(event.createdAt)}</span>
-                            </div>
-                          ))}
+                          {attribution.recentEvents.length === 0 && <span className="small muted">No activity yet. Website visits, enquiries, bookings, messages, reviews and published posts will appear here.</span>}
+                          {attribution.recentEvents.slice(0, 20).map((event) => {
+                            const pageLabel = eventPageLabel(event.path);
+                            return (
+                              <div key={event.id} className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap", padding: "5px 0", borderTop: "1px solid var(--border)" }}>
+                                <span className="small"><Pill tone="info">{eventTypeLabel(event.type)}</Pill> <b>{event.source}</b>{event.campaign ? ` · ${event.campaign}` : ""}{pageLabel ? ` · ${pageLabel}` : ""}</span>
+                                <span className="small muted">{shortDate(event.createdAt)}</span>
+                              </div>
+                            );
+                          })}
                         </div>
                       </>
                     )}
@@ -6961,7 +6982,7 @@ export default function App() {
                         <div className="col" style={{ gap: 2 }}>
                           <span className="kicker">Accounts &amp; connections</span>
                           <b>Use the business&apos;s own accounts. Tokens stay encrypted server-side.</b>
-                          <span className="small muted">When several accounts are connected for one platform, publishing uses the most recently connected account. Reconnect when a token expires.</span>
+                          <span className="small muted">When several accounts are connected for one platform, publishing uses the most recently connected account. Reconnect if your account ever disconnects.</span>
                         </div>
                         <div className="oauth-grid">
                           <div className="g-card">
@@ -6971,17 +6992,17 @@ export default function App() {
                               {socialBusy === "oauth:meta" ? "Opening..." : "Connect Facebook & Instagram"}
                             </button>
                             {!socialStudio?.oauth.meta.configured && (
-                              <span className="small muted">OAuth env missing: {socialStudio?.oauth.meta.missing.join(", ") || "META_APP_ID, META_APP_SECRET"}. Manual token connect works meanwhile.</span>
+                              <span className="small muted">Automatic connection isn't available yet. You can still connect with a manual token.</span>
                             )}
                           </div>
                           <div className="g-card">
                             <b className="small">TikTok</b>
-                            <span className="small muted">Login Kit + Content Posting API. Direct posts default to SELF_ONLY until TikTok approves the app for public posting.</span>
+                            <span className="small muted">Direct posts stay private until TikTok approves the app for public posting.</span>
                             <button className="primary" type="button" disabled={!live || socialBusy === "oauth:tiktok"} onClick={() => void onStartOAuth("tiktok")}>
                               {socialBusy === "oauth:tiktok" ? "Opening..." : "Connect TikTok"}
                             </button>
                             {!socialStudio?.oauth.tiktok.configured && (
-                              <span className="small muted">OAuth env missing: {socialStudio?.oauth.tiktok.missing.join(", ") || "TIKTOK_CLIENT_KEY, TIKTOK_CLIENT_SECRET"}.</span>
+                              <span className="small muted">Automatic connection isn't available yet. You can still connect with a manual token.</span>
                             )}
                           </div>
                         </div>
@@ -8666,7 +8687,7 @@ export default function App() {
                               <b>{provider.label}</b>
                               <span className="g-row">
                                 {provider.capabilities.map((capability) => <Pill key={capability} tone="neutral">{capability}</Pill>)}
-                                <Pill tone={provider.connected ? "good" : "neutral"}>{provider.connected ? "connected" : "not connected"}</Pill>
+                                <Pill tone={provider.connected ? "good" : "neutral"}>{provider.connected ? "Connected" : "Not connected"}</Pill>
                               </span>
                             </div>
                             {provider.connected && (
@@ -11284,7 +11305,7 @@ export default function App() {
           { label: "Edit Business Truth", hint: "Growth OS · one source of truth", group: "Action", run: () => { setScreen("growth"); setGrowthTab("truth"); } },
           { label: "Google visibility checklist & numbers", hint: "Growth OS · Visibility", group: "Action", run: () => { setScreen("growth"); setGrowthTab("visibility"); } },
           { label: "Attribution & UTM link builder", hint: "Growth OS · Source-to-booking", group: "Action", run: () => { setScreen("growth"); setGrowthTab("attribution"); } },
-          { label: "Generate product shot / video (BYOK)", hint: "Media Studio · Image & video", group: "Action", run: () => { setScreen("media"); setMediaTab("generate"); } },
+          { label: "Generate product shot or video", hint: "Media Studio · Image & video", group: "Action", run: () => { setScreen("media"); setMediaTab("generate"); } },
           { label: "Create free offer cards", hint: "Media Studio · Offer cards", group: "Action", run: () => { setScreen("media"); setMediaTab("offercards"); } },
           { label: "Build a how-to-find-us arrival page", hint: "Media Studio · How to find us", group: "Action", run: () => { setScreen("media"); setMediaTab("arrival"); } },
           { label: "Social inbox — draft a reply", hint: "Social Studio · Inbox", group: "Action", run: () => { setScreen("social"); setSocialTab("inbox"); } },
